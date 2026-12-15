@@ -166,8 +166,8 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
             <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
               {(activeChannelStat ? activeChannelStat.count : totalOrders).toLocaleString('en-IN')} Orders
               {hasPrevData && (activeChannelStat ? activeChannelStat.prevSales : totalPrevSales) !== null && (
-                <span className="hidden sm:inline text-slate-400">
-                  {' '}· yest {formatINR((activeChannelStat ? activeChannelStat.prevSales : totalPrevSales) || 0)}
+                <span className="text-slate-400">
+                  {' '}· {comparisonLabel === 'vs yest' ? 'yest' : 'prev'} {formatINR((activeChannelStat ? activeChannelStat.prevSales : totalPrevSales) || 0)}
                 </span>
               )}
             </div>
@@ -273,18 +273,26 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2 font-mono-num shrink-0 ml-auto flex-wrap justify-end">
-                      <span className="text-xs sm:text-sm font-medium text-slate-500">
-                        {ch.count.toLocaleString('en-IN')} {ch.count === 1 ? 'order' : 'orders'}
-                      </span>
-                      <span className="text-sm sm:text-base font-extrabold text-slate-900">
-                        {formatINR(ch.sales)}
-                      </span>
-                      <DeltaBadge
-                        current={ch.sales}
-                        previous={ch.prevSales}
-                        titlePrefix={comparisonLabel}
-                      />
+                    <div className="flex flex-col items-end shrink-0 ml-auto font-mono-num">
+                      <div className="flex items-center gap-2 flex-wrap justify-end">
+                        <span className="text-xs sm:text-sm font-medium text-slate-500">
+                          {ch.count.toLocaleString('en-IN')} {ch.count === 1 ? 'order' : 'orders'}
+                        </span>
+                        <span className="text-sm sm:text-base font-extrabold text-slate-900">
+                          {formatINR(ch.sales)}
+                        </span>
+                        <DeltaBadge
+                          current={ch.sales}
+                          previous={ch.prevSales}
+                          titlePrefix={comparisonLabel}
+                        />
+                      </div>
+                      {hasPrevData && ch.prevSales !== null && (
+                        <div className="text-[11px] text-slate-400 leading-tight mt-0.5">
+                          {comparisonLabel === 'vs yest' ? 'yest' : 'prev'} {formatINR(ch.prevSales)}
+                          {ch.prevCount !== null ? ` · ${ch.prevCount.toLocaleString('en-IN')} ord` : ''}
+                        </div>
+                      )}
                     </div>
                   </div>
 
