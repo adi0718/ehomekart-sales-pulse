@@ -248,6 +248,62 @@ export function App() {
     });
   }, [dateFilteredOrders, selectedBrand, statusMode]);
 
+  const { previousHeroOrders, comparisonLabel } = useMemo(() => {
+    if (datePreset === 'all' || datePreset === 'custom') {
+      return { previousHeroOrders: [] as OmsOrder[], comparisonLabel: '' };
+    }
+    const now = new Date();
+    const matchBrandStatus = (o: OmsOrder) => {
+      if (selectedBrand !== 'ALL' && (o.brand || '') !== selectedBrand) return false;
+      if (statusMode === 'active' && isCancelledOrReturned(o.order_status)) return false;
+      return true;
+    };
+
+    if (datePreset === 'today') {
+      const yestStr = getIstDateString(new Date(now.getTime() - 86400000));
+      return {
+        previousHeroOrders: orders.filter(
+          (o) => o.order_date && getIstDateString(new Date(o.order_date)) === yestStr && matchBrandStatus(o)
+        ),
+        comparisonLabel: 'vs yest',
+      };
+    }
+    if (datePreset === 'yesterday') {
+      const prevDayStr = getIstDateString(new Date(now.getTime() - 2 * 86400000));
+      return {
+        previousHeroOrders: orders.filter(
+          (o) => o.order_date && getIstDateString(new Date(o.order_date)) === prevDayStr && matchBrandStatus(o)
+        ),
+        comparisonLabel: 'vs prev day',
+      };
+    }
+    if (datePreset === '7d') {
+      const start = getIstDateString(new Date(now.getTime() - 13 * 86400000));
+      const end = getIstDateString(new Date(now.getTime() - 7 * 86400000));
+      return {
+        previousHeroOrders: orders.filter((o) => {
+          if (!o.order_date) return false;
+          const d = getIstDateString(new Date(o.order_date));
+          return d >= start && d <= end && matchBrandStatus(o);
+        }),
+        comparisonLabel: 'vs prev 7d',
+      };
+    }
+    if (datePreset === '30d') {
+      const start = getIstDateString(new Date(now.getTime() - 59 * 86400000));
+      const end = getIstDateString(new Date(now.getTime() - 30 * 86400000));
+      return {
+        previousHeroOrders: orders.filter((o) => {
+          if (!o.order_date) return false;
+          const d = getIstDateString(new Date(o.order_date));
+          return d >= start && d <= end && matchBrandStatus(o);
+        }),
+        comparisonLabel: 'vs prev 30d',
+      };
+    }
+    return { previousHeroOrders: [] as OmsOrder[], comparisonLabel: '' };
+  }, [orders, datePreset, selectedBrand, statusMode]);
+
   const finalOrders = useMemo(() => {
     if (statusMode === 'all') return channelFilteredOrders;
     return channelFilteredOrders.filter((o) => !isCancelledOrReturned(o.order_status));
@@ -315,6 +371,8 @@ export function App() {
 
         <ChannelHero
           orders={heroChannelOrders}
+          previousOrders={previousHeroOrders}
+          comparisonLabel={comparisonLabel}
           selectedChannel={selectedChannel}
           onSelectChannel={setSelectedChannel}
         />

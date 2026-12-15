@@ -120,8 +120,13 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                     : 'bg-slate-300';
                 const skuKey = o.product_sku_code || '';
                 const baseKey = skuKey.split(' | ')[0];
+                const rawKey = o.channel_sku_raw || '';
+                const rawCat = rawKey ? skuCatalog[rawKey] : undefined;
                 const cat = skuCatalog[skuKey] || skuCatalog[baseKey];
-                const thumb = cat?.image_url || getPlaceholderThumb(skuKey);
+                const thumb =
+                  (rawCat?.image_url && !rawCat.image_url.includes('placehold.co') ? rawCat.image_url : '') ||
+                  cat?.image_url ||
+                  getPlaceholderThumb(skuKey);
                 const cityState = [o.buyer_city, o.buyer_state].filter(Boolean).join(', ') || '—';
                 const payLabel = normalizePaymentType(o.order_type);
 

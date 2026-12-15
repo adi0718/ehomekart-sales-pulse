@@ -11,6 +11,7 @@ import argparse
 import io
 import os
 import re
+import time
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
@@ -151,22 +152,48 @@ def load_master_mapping(
     return by_sku, by_ek_sku, by_final_ek
 
 
-def score_image_candidate(path: Path) -> tuple[int, str]:
-    """Lower score = better hero/main image."""
+def score_image_candidate(path: Path, with_mtime: bool = False) -> tuple[int, float, str]:
+    """Lower score = better hero/main image, strongly preferring 2026 > 2025 > NEW > ZZ > avoiding OLD."""
     p_str = str(path).lower()
     name = path.stem.lower()
     score = 50
-    if "\\new\\" in p_str or "/new/" in p_str:
+    if "2026" in p_str:
+        score -= 70
+    elif "2025" in p_str:
+        score -= 50
+    elif "2024" in p_str:
         score -= 20
-    if "\\extra\\" in p_str or "\\zz\\" in p_str or "\\old\\" in p_str:
-        score += 25
-    if name in {"1", "01", "main", "hero", "front"}:
+
+    if any(k in p_str for k in ("new", "latest", "final", "white bg", "white_bg", "studio", "e-com")):
+        score -= 30
+    if any(k in p_str for k in ("\\zz\\", "/zz/", "-zz", "zz-", " zz ")):
+        score -= 15
+    if any(k in p_str for k in ("\\old\\", "/old/", " old ", "\\extra\\", ".picasaoriginals")):
+        score += 65
+    if any(k in p_str for k in ("banner", "brochure", "lifestyle", "\\mnc\\", "/mnc/", "infographic")):
+        score += 35
+
+    if name in {"1", "01", "main", "hero", "front", "white"}:
         score -= 25
-    elif name.startswith("1_") or name.startswith("1-") or name.endswith("_1"):
+    elif name.startswith(("1_", "1-", "01_")) or name.endswith(("_1", "-1")):
         score -= 10
     elif "screenshot" in name or "whatsapp" in name:
-        score += 15
-    return (score, name)
+        score += 20
+
+    mtime = 0.0
+    if with_mtime:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+    return (score, -mtime, name)
+
+
+def _pick_best_candidate(matches: list[Path]) -> Path:
+    matches.sort(key=lambda p: score_image_candidate(p, with_mtime=False))
+    top_n = matches[:6]
+    top_n.sort(key=lambda p: score_image_candidate(p, with_mtime=True))
+    return top_n[0]
 
 
 def build_image_index(roots: list[Path]) -> list[tuple[Path, str, str]]:
@@ -270,8 +297,24 @@ def find_best_image(
             if key in folder_norm or key in stem_norm:
                 matches.append(fp)
         if matches:
-            matches.sort(key=score_image_candidate)
-            return matches[0]
+            return _pick_best_candidate(matches)
+
+    # Pass 1.5: Multi-token color/model match (e.g. FR-LEHAR_Pink -> 'lehar' AND 'pink' anywhere in path)
+    for r in [*(raw_variants or []), sku, ek_sku]:
+        core = r.split(" | ")[0].strip()
+        toks = [
+            normalize_key(t)
+            for t in re.split(r"[-_]+", re.sub(r"^(FR-|PG_|PG-|OKP-|EK-|PI-|HB-)", "", core, flags=re.I))
+        ]
+        toks = [t for t in toks if len(t) >= 3]
+        if len(toks) >= 2:
+            matches = []
+            for fp, folder_norm, stem_norm in indexed:
+                combined = folder_norm + stem_norm
+                if all(t in combined for t in toks):
+                    matches.append(fp)
+            if matches:
+                return _pick_best_candidate(matches)
 
     # Pass 2: Fuzzy / close folder similarity match (e.g. FR-RABBIT-RIDER-3IN1 -> FR-RABBIT-3IN1-M)
     core_norm = normalize_key(ek_sku.split(" | ")[0])
@@ -290,8 +333,7 @@ def find_best_image(
                 elif abs(ratio - best_ratio) <= 0.02:
                     best_matches.append(fp)
         if best_matches:
-            best_matches.sort(key=score_image_candidate)
-            return best_matches[0]
+            return _pick_best_candidate(best_matches)
     return None
 
 
@@ -311,6 +353,7 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Report matches without uploading to Supabase")
     parser.add_argument("--csv-zip", type=str, help="Optional local .csv.zip to source SKU list when offline")
     parser.add_argument("--only-missing", action="store_true", help="Only upload thumbnails when image_url or COGS is missing")
+    parser.add_argument("--final-only", action="store_true", help="Only process FINAL EK-SKU ('BASE | QTY') rows")
     args = parser.parse_args()
 
     print(f"Loading SKU mapping from {DEFAULT_EXCEL}...")
@@ -360,6 +403,9 @@ def main() -> None:
 
     for row in sku_rows:
         sku = row["product_sku_code"]
+        existing_url = row.get("image_url") or ""
+        if args.final_only and " | " not in sku and "placehold.co" not in existing_url:
+            continue
         base_part = sku.split(" | ")[0].strip() if " | " in sku else sku
         meta = (
             by_final_ek.get(sku)
@@ -402,7 +448,8 @@ def main() -> None:
                         thumb_bytes,
                         file_options={"content-type": "image/jpeg", "upsert": "true"},
                     )
-                    image_url = client.storage.from_("sku-images").get_public_url(storage_path)
+                    base_url = client.storage.from_("sku-images").get_public_url(storage_path).rstrip("?")
+                    image_url = f"{base_url}?v={int(time.time())}"
 
         updates.append({
             "product_sku_code": sku,
