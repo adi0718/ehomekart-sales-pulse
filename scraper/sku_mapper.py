@@ -138,7 +138,37 @@ class SkuMapper:
                         "category_name": exact_pack_row.get("category2") or fallback_category or "MISC",
                     }
 
-        fallback = f"UNMAPPED | {raw}" if raw else "UNMAPPED"
+        # Match 6: Exact/alias & clean base-EK normalization (covers SKUs in MASTER.COST / FK.FSN / Anant MAPPING / new color launches)
+        src = raw or lst
+        if src:
+            cleaned = re.sub(r"-(NEW\d*|EK\d+|BB|RK\d*|SINGLE)$", "", src.strip(), flags=re.I)
+            cleaned = re.sub(
+                r"_(Red|Blue|Green|Yellow|Pink|Black|White|Orange|Purple|Grey|Gray|Beige|Brown|Cream|Teal|Olive|Multicolor)\d*$",
+                "",
+                cleaned,
+                flags=re.I,
+            )
+            cleaned = re.sub(r"[-_]*(NEW\d*|EK\d+|BB|RK\d*)$", "", cleaned, flags=re.I).strip("-_")
+            inferred_pack = _infer_pack_qty(src) or 1
+            up = cleaned.upper()
+            if up.startswith(("FR-", "FR_")):
+                brand = "FUNRIDE"
+            elif up.startswith(("PG_", "PG-", "PG|", "PI-")):
+                brand = "PLAYGRO"
+            elif up.startswith(("OKP-", "OKP_")):
+                brand = "OK-PLAY"
+            else:
+                brand = "MISC"
+            final_sku = f"{cleaned or src} | {inferred_pack}"
+            return {
+                "product_sku_code": final_sku,
+                "channel_sku_raw": raw or lst or None,
+                "brand": brand,
+                "pack_qty": inferred_pack,
+                "category_name": fallback_category or "MISC",
+            }
+
+        fallback = "UNMAPPED"
         return {
             "product_sku_code": fallback,
             "channel_sku_raw": raw or lst or None,

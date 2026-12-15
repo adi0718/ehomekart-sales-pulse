@@ -11,6 +11,7 @@ import argparse
 import io
 import os
 import re
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -34,11 +35,14 @@ def normalize_key(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
-def load_master_mapping(excel_path: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Return (by_sku, by_ek_sku) dictionaries from MASTER.MAP & MASTER.COST."""
+def load_master_mapping(
+    excel_path: Path,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Return (by_sku, by_ek_sku, by_final_ek) dictionaries with PER-PIECE unit_cogs."""
     wb = openpyxl.load_workbook(excel_path, read_only=True, data_only=True)
     by_sku: dict[str, dict[str, Any]] = {}
     by_ek_sku: dict[str, dict[str, Any]] = {}
+    by_final_ek: dict[str, dict[str, Any]] = {}
 
     if "MASTER.MAP" in wb.sheetnames:
         ws = wb["MASTER.MAP"]
@@ -49,27 +53,70 @@ def load_master_mapping(excel_path: Path) -> tuple[dict[str, dict[str, Any]], di
         for r in rows:
             sku = str(r[idx["SKU"]] or "").strip() if idx.get("SKU") is not None else ""
             ek_sku = str(r[idx["EK - SKU"]] or "").strip() if idx.get("EK - SKU") is not None else ""
+            final_ek = str(r[idx["FINAL EK-SKU"]] or "").strip() if idx.get("FINAL EK-SKU") is not None else ""
             brand = str(r[idx["BRAND"]] or "").strip() if idx.get("BRAND") is not None else ""
             cat2 = str(r[idx["Category2"]] or "").strip() if idx.get("Category2") is not None else ""
             cat1 = str(r[idx["Category"]] or "").strip() if idx.get("Category") is not None else ""
             tag = str(r[idx["Product Tag"]] or "").strip() if idx.get("Product Tag") is not None else ""
+            try:
+                pack_qty = max(int(float(r[idx["QTY"]] or 1)), 1) if idx.get("QTY") is not None else 1
+            except (TypeError, ValueError):
+                pack_qty = 1
             base_cost_raw = r[idx["Base Cost"]] if idx.get("Base Cost") is not None else 0
             try:
-                base_cost = round(float(base_cost_raw or 0), 2)
+                pack_cost = float(base_cost_raw or 0)
             except (TypeError, ValueError):
-                base_cost = 0.0
+                pack_cost = 0.0
+            # Store per-single-piece COGS because KpiRow multiplies unit_cogs * (qty * pack_qty)
+            per_piece_cogs = round(pack_cost / pack_qty, 2) if pack_cost > 0 else 0.0
 
             category = cat2 or (tag if tag and tag != "0" else "") or cat1 or brand or "MISC"
             info = {
                 "ek_sku": ek_sku or sku,
                 "brand": brand,
                 "category_name": category,
-                "unit_cogs": base_cost,
+                "unit_cogs": per_piece_cogs,
             }
             if sku:
                 by_sku[sku] = info
                 by_sku[sku.lower()] = info
-            if ek_sku and ek_sku not in by_ek_sku:
+            if final_ek and (final_ek not in by_final_ek or (by_final_ek[final_ek]["unit_cogs"] == 0 and per_piece_cogs > 0)):
+                by_final_ek[final_ek] = info
+                by_final_ek[final_ek.lower()] = info
+            if ek_sku and (ek_sku not in by_ek_sku or (by_ek_sku[ek_sku]["unit_cogs"] == 0 and per_piece_cogs > 0)):
+                by_ek_sku[ek_sku] = info
+                by_ek_sku[ek_sku.lower()] = info
+
+    if "Anant MAPPING" in wb.sheetnames:
+        ws_an = wb["Anant MAPPING"]
+        rows_an = ws_an.iter_rows(values_only=True)
+        headers_an = [str(h).strip() if h is not None else "" for h in next(rows_an)]
+        idx_an = {h: i for i, h in enumerate(headers_an)}
+        for r in rows_an:
+            raw_sku = str(r[idx_an.get("SKU", 2)] or "").strip()
+            final_ek = str(r[idx_an.get("FINAL EK - SKU", 6)] or "").strip()
+            if not final_ek:
+                continue
+            ek_sku = final_ek.split(" | ")[0].strip()
+            brand = str(r[idx_an.get("BRAND", 7)] or "").strip()
+            cat2 = str(r[idx_an.get("Category", 10)] or "").strip() or "MISC"
+            try:
+                pack_qty = max(int(final_ek.split(" | ")[1]), 1) if " | " in final_ek else 1
+            except (TypeError, ValueError):
+                pack_qty = 1
+            try:
+                pack_cost = float(r[idx_an.get("BASE COST", 3)] or 0)
+            except (TypeError, ValueError):
+                pack_cost = 0.0
+            per_piece = round(pack_cost / pack_qty, 2) if pack_cost > 0 else 0.0
+            info = {"ek_sku": ek_sku, "brand": brand, "category_name": cat2, "unit_cogs": per_piece}
+            if raw_sku and raw_sku not in by_sku:
+                by_sku[raw_sku] = info
+                by_sku[raw_sku.lower()] = info
+            if final_ek not in by_final_ek or (by_final_ek[final_ek]["unit_cogs"] == 0 and per_piece > 0):
+                by_final_ek[final_ek] = info
+                by_final_ek[final_ek.lower()] = info
+            if ek_sku not in by_ek_sku or (by_ek_sku[ek_sku]["unit_cogs"] == 0 and per_piece > 0):
                 by_ek_sku[ek_sku] = info
                 by_ek_sku[ek_sku.lower()] = info
 
@@ -90,12 +137,18 @@ def load_master_mapping(excel_path: Path) -> tuple[dict[str, dict[str, Any]], di
                 base_cost = round(float(r[5] or 0), 2) if len(r) > 5 else 0.0
             except (TypeError, ValueError):
                 base_cost = 0.0
-            if parent_sku not in by_ek_sku:
-                info = {"ek_sku": parent_sku, "brand": brand, "category_name": brand or "MISC", "unit_cogs": base_cost}
+            if parent_sku not in by_ek_sku or (by_ek_sku[parent_sku]["unit_cogs"] == 0 and base_cost > 0):
+                existing_cat = by_ek_sku.get(parent_sku, {}).get("category_name")
+                info = {
+                    "ek_sku": parent_sku,
+                    "brand": brand,
+                    "category_name": existing_cat or brand or "MISC",
+                    "unit_cogs": base_cost,
+                }
                 by_ek_sku[parent_sku] = info
                 by_ek_sku[parent_sku.lower()] = info
 
-    return by_sku, by_ek_sku
+    return by_sku, by_ek_sku, by_final_ek
 
 
 def score_image_candidate(path: Path) -> tuple[int, str]:
@@ -117,15 +170,17 @@ def score_image_candidate(path: Path) -> tuple[int, str]:
 
 
 def build_image_index(roots: list[Path]) -> list[tuple[Path, str, str]]:
-    """Index all images as (path, folder_norm, stem_norm)."""
+    """Index all images as (path, folder_norm, stem_norm) keeping full relative subpath."""
     indexed: list[tuple[Path, str, str]] = []
     for root in roots:
         if not root.exists():
             continue
         for dirpath, _dirnames, filenames in os.walk(root):
             dp = Path(dirpath)
-            # Build normalized string of the last 2 parent folders
-            rel_parts = dp.parts[-3:]
+            try:
+                rel_parts = dp.relative_to(root).parts
+            except ValueError:
+                rel_parts = dp.parts[-4:]
             folder_norm = normalize_key(" ".join(rel_parts))
             for fn in filenames:
                 ext = Path(fn).suffix.lower()
@@ -136,28 +191,80 @@ def build_image_index(roots: list[Path]) -> list[tuple[Path, str, str]]:
     return indexed
 
 
-def find_best_image(sku: str, ek_sku: str, indexed: list[tuple[Path, str, str]]) -> Path | None:
-    """Match a SKU (e.g. PG_6216, FR-RUSH_Yellow, OKP-2021-BG) to its best product image."""
-    candidates_keys = []
-    for raw in [sku, ek_sku]:
-        if not raw:
-            continue
-        nk = normalize_key(raw)
-        if nk and nk not in candidates_keys:
-            candidates_keys.append(nk)
-        # Strip quantity/pack suffixes like _TWO, -FOUR, _CHAIRS-FIVE, -TEN
-        stripped = re.sub(r"[_-]?(two|three|four|five|six|eight|ten|twelve|twenty|chairs?.*)$", "", raw, flags=re.I)
-        ns = normalize_key(stripped)
-        if ns and len(ns) >= 4 and ns not in candidates_keys:
-            candidates_keys.append(ns)
-        # Strip color suffix after underscore (e.g. FR-RUSH_Yellow -> FR-RUSH)
-        if "_" in raw:
-            base_part = raw.split("_")[0]
-            nb = normalize_key(base_part)
-            if nb and len(nb) >= 4 and nb not in candidates_keys:
-                candidates_keys.append(nb)
+def _expand_sku_keys(raw: str) -> list[str]:
+    """Generate ordered normalized keys from most specific (color) to model token."""
+    keys: list[str] = []
+    if not raw:
+        return keys
+    core = raw.split(" | ")[0].strip()
+    variants = [core]
+    # Strip pack words / suffixes
+    stripped_pack = re.sub(
+        r"[_-]?(two|three|four|five|six|eight|ten|twelve|twenty|single|ek\d+|new\d*|rk\d*|bb|hh\d*|chairs?.*)$",
+        "",
+        core,
+        flags=re.I,
+    ).strip("-_")
+    if stripped_pack:
+        variants.append(stripped_pack)
+    # Strip trailing -M / -PLN / -DX / -EV / -RIDER etc. or brand prefix (FR-, PG_, OKP-, EK-, PI-)
+    if "_" in core:
+        variants.append(core.split("_")[0])
+    no_brand = re.sub(r"^(FR-|PG_|PG-|OKP-|EK-|PI-|HB-)", "", stripped_pack or core, flags=re.I)
+    if no_brand:
+        variants.append(no_brand)
+    # Also strip model suffixes like -M, -PLN, -DX, -RIDER, -3IN1, -10IN1
+    no_suffix = re.sub(r"[-_](M|PLN|DX|PLUS|SUPER|JR|SR|RIDER|\d+IN\d+)$", "", no_brand, flags=re.I)
+    if no_suffix:
+        variants.append(no_suffix)
+    # Specific model alias fallbacks for known catalog folders
+    up = core.upper()
+    if "STRAW" in up:
+        variants.append("straw")
+    if "BALANCER" in up:
+        variants.append("balancer")
+    if "CARRYCOT" in up or "COZY" in up:
+        variants.append("carrycot")
+    if "4114" in up and "4116" in up:
+        variants.extend(["pg4114", "pg4116", "4116"])
+    if "602" in up or "BALLS" in up:
+        variants.extend(["pg601", "pg602", "piballs"])
+    if "JUPITER" in up:
+        variants.extend(["jupiter", "rider", "trike"])
+    if "GLIDE" in up:
+        variants.extend(["glide", "scooter", "rush"])
+    if "CHERRY" in up:
+        variants.extend(["cherry", "swing", "lehar"])
+    if "BEDRAIL" in up:
+        variants.extend(["bedrail", "bed"])
+    if "HERBY" in up:
+        variants.extend(["herby", "walker"])
 
+    for v in variants:
+        nk = normalize_key(v)
+        if nk and len(nk) >= 3 and nk not in keys:
+            keys.append(nk)
+    return keys
+
+
+def find_best_image(
+    sku: str,
+    ek_sku: str,
+    indexed: list[tuple[Path, str, str]],
+    raw_variants: list[str] | None = None,
+) -> Path | None:
+    """Match a FINAL EK-SKU (and its color variants) to its best real product photo."""
+    candidates_keys: list[str] = []
+    # Color-specific raw channel SKUs first, then FINAL EK-SKU / base EK-SKU
+    for r in [*(raw_variants or []), sku, ek_sku]:
+        for k in _expand_sku_keys(r):
+            if k not in candidates_keys:
+                candidates_keys.append(k)
+
+    # Pass 1: exact substring match in folder path or stem (requiring >=4 chars or exact token)
     for key in candidates_keys:
+        if len(key) < 4 and key not in {"602", "246"}:
+            continue
         matches: list[Path] = []
         for fp, folder_norm, stem_norm in indexed:
             if key in folder_norm or key in stem_norm:
@@ -165,6 +272,26 @@ def find_best_image(sku: str, ek_sku: str, indexed: list[tuple[Path, str, str]])
         if matches:
             matches.sort(key=score_image_candidate)
             return matches[0]
+
+    # Pass 2: Fuzzy / close folder similarity match (e.g. FR-RABBIT-RIDER-3IN1 -> FR-RABBIT-3IN1-M)
+    core_norm = normalize_key(ek_sku.split(" | ")[0])
+    if core_norm:
+        best_ratio = 0.0
+        best_matches: list[Path] = []
+        seen_folders: dict[str, float] = {}
+        for fp, folder_norm, stem_norm in indexed:
+            if folder_norm not in seen_folders:
+                seen_folders[folder_norm] = SequenceMatcher(None, core_norm, folder_norm[-len(core_norm) - 6 :]).ratio()
+            ratio = seen_folders[folder_norm]
+            if ratio > 0.58:
+                if ratio > best_ratio + 0.02:
+                    best_ratio = ratio
+                    best_matches = [fp]
+                elif abs(ratio - best_ratio) <= 0.02:
+                    best_matches.append(fp)
+        if best_matches:
+            best_matches.sort(key=score_image_candidate)
+            return best_matches[0]
     return None
 
 
@@ -183,11 +310,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Enrich sku_catalog with MASTER.MAP COGS & real product images.")
     parser.add_argument("--dry-run", action="store_true", help="Report matches without uploading to Supabase")
     parser.add_argument("--csv-zip", type=str, help="Optional local .csv.zip to source SKU list when offline")
+    parser.add_argument("--only-missing", action="store_true", help="Only upload thumbnails when image_url or COGS is missing")
     args = parser.parse_args()
 
     print(f"Loading SKU mapping from {DEFAULT_EXCEL}...")
-    by_sku, by_ek_sku = load_master_mapping(DEFAULT_EXCEL)
-    print(f"Loaded {len(by_sku) // 2} SKU rows and {len(by_ek_sku) // 2} EK-SKU rows.")
+    by_sku, by_ek_sku, by_final_ek = load_master_mapping(DEFAULT_EXCEL)
+    print(f"Loaded {len(by_sku) // 2} SKU rows, {len(by_ek_sku) // 2} EK-SKU rows, {len(by_final_ek) // 2} FINAL EK-SKU rows.")
 
     print("Indexing product pictures (FUNRIDE, PLAYGRO, OK-PLAY, OTHER)...")
     indexed = build_image_index(DEFAULT_PIC_ROOTS)
@@ -195,6 +323,7 @@ def main() -> None:
 
     client = None
     sku_rows: list[dict[str, Any]] = []
+    raw_variants_by_final: dict[str, list[str]] = {}
     if not args.dry_run:
         from supabase import create_client
         url = os.getenv("SUPABASE_URL", "").strip()
@@ -204,6 +333,15 @@ def main() -> None:
         client = create_client(url, key)
         res = client.table("sku_catalog").select("*").execute()
         sku_rows = res.data or []
+        # Gather raw color variants & active FINAL EK-SKUs from oms_orders
+        ords = client.table("oms_orders").select("product_sku_code,channel_sku_raw").execute().data or []
+        for o in ords:
+            pk = (o.get("product_sku_code") or "").strip()
+            rw = (o.get("channel_sku_raw") or "").strip()
+            if pk and rw:
+                lst = raw_variants_by_final.setdefault(pk, [])
+                if rw not in lst:
+                    lst.append(rw)
     elif args.csv_zip:
         from sync_oms import read_oms_export
         df = read_oms_export(Path(args.csv_zip))
@@ -222,31 +360,49 @@ def main() -> None:
 
     for row in sku_rows:
         sku = row["product_sku_code"]
-        meta = by_sku.get(sku) or by_sku.get(sku.lower()) or by_ek_sku.get(sku) or by_ek_sku.get(sku.lower())
-        if not meta and "_" in sku:
-            base = sku.split("_")[0]
-            meta = by_ek_sku.get(base) or by_ek_sku.get(base.lower())
+        base_part = sku.split(" | ")[0].strip() if " | " in sku else sku
+        meta = (
+            by_final_ek.get(sku)
+            or by_final_ek.get(sku.lower())
+            or by_ek_sku.get(base_part)
+            or by_ek_sku.get(base_part.lower())
+            or by_sku.get(sku)
+            or by_sku.get(sku.lower())
+            or by_sku.get(base_part)
+            or by_sku.get(base_part.lower())
+        )
+        if not meta and "_" in base_part:
+            b2 = base_part.split("_")[0]
+            meta = by_ek_sku.get(b2) or by_ek_sku.get(b2.lower())
 
-        ek_sku = meta["ek_sku"] if meta else sku
-        unit_cogs = meta["unit_cogs"] if meta else float(row.get("unit_cogs") or 0)
-        category = meta["category_name"] if meta else (row.get("category_name") or "MISC")
-        if meta and unit_cogs > 0:
+        ek_sku = meta["ek_sku"] if meta else base_part
+        unit_cogs = meta["unit_cogs"] if meta and meta["unit_cogs"] > 0 else float(row.get("unit_cogs") or 0)
+        category = (
+            meta["category_name"]
+            if meta and meta.get("category_name") and meta["category_name"] != "MISC"
+            else (row.get("category_name") or (meta.get("category_name") if meta else "MISC") or "MISC")
+        )
+        if unit_cogs > 0:
             cogs_matched += 1
 
-        img_path = find_best_image(sku, ek_sku, indexed)
-        image_url = row.get("image_url") or ""
-        if img_path is not None:
+        existing_url = row.get("image_url") or ""
+        image_url = existing_url
+        if args.only_missing and existing_url:
             img_matched += 1
-            if not args.dry_run and client is not None:
-                thumb_bytes = make_jpeg_thumbnail(img_path, size=240)
-                safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", sku)
-                storage_path = f"{safe_name}.jpg"
-                client.storage.from_("sku-images").upload(
-                    storage_path,
-                    thumb_bytes,
-                    file_options={"content-type": "image/jpeg", "upsert": "true"},
-                )
-                image_url = client.storage.from_("sku-images").get_public_url(storage_path)
+        else:
+            img_path = find_best_image(sku, ek_sku, indexed, raw_variants_by_final.get(sku))
+            if img_path is not None:
+                img_matched += 1
+                if not args.dry_run and client is not None:
+                    thumb_bytes = make_jpeg_thumbnail(img_path, size=240)
+                    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", sku)
+                    storage_path = f"{safe_name}.jpg"
+                    client.storage.from_("sku-images").upload(
+                        storage_path,
+                        thumb_bytes,
+                        file_options={"content-type": "image/jpeg", "upsert": "true"},
+                    )
+                    image_url = client.storage.from_("sku-images").get_public_url(storage_path)
 
         updates.append({
             "product_sku_code": sku,
@@ -265,7 +421,11 @@ def main() -> None:
     print(f"Total SKUs processed : {len(sku_rows)}")
     print(f"Matched Base Cost    : {cogs_matched}")
     print(f"Matched Product Photo: {img_matched}")
-    for sample in updates[:6]:
+    final_rows = [u for u in updates if " | " in u["product_sku_code"]]
+    if final_rows:
+        print(f"FINAL EK-SKU w/ photo: {sum(1 for u in final_rows if u['image_url'])} / {len(final_rows)}")
+        print(f"FINAL EK-SKU w/ COGS : {sum(1 for u in final_rows if u['unit_cogs'] > 0)} / {len(final_rows)}")
+    for sample in final_rows[:6] or updates[:6]:
         print(f"  {sample['product_sku_code']:22s} | cat={sample['category_name']:10s} | cogs=₹{sample['unit_cogs']}")
 
 
