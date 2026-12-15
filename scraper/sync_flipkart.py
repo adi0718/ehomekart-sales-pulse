@@ -75,9 +75,10 @@ def fetch_flipkart_tiles(session_path: Path) -> list[tuple[str, dict[str, Any]]]
 
         page.on("response", on_response)
 
-        # First open seller.flipkart.com root
-        page.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(3000)
+        # Load Active Orders directly on Upcoming tile
+        upcoming_url = "https://seller.flipkart.com/index.html#dashboard/active-orders?query=%7B%22activeShipmentTile%22%3A%22upcoming%22%7D"
+        page.goto(upcoming_url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(8000)
 
         if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
             browser.close()
@@ -88,11 +89,17 @@ def fetch_flipkart_tiles(session_path: Path) -> list[tuple[str, dict[str, Any]]]
             )
             sys.exit(2)
 
-        for tile_key, status_label in FLIPKART_TILES:
-            current_status_label = status_label
-            query = quote(f'{{"activeShipmentTile":"{tile_key}"}}')
-            url = f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={query}"
-            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        if not captured:
+            tile_up = page.locator("text=Upcoming Orders").first
+            if tile_up.count() > 0:
+                tile_up.click()
+                page.wait_for_timeout(7000)
+
+        # Click "To Accept" tile for Pending to Accept orders
+        current_status_label = "Pending"
+        tile_accept = page.locator("text=To Accept").first
+        if tile_accept.count() > 0:
+            tile_accept.click()
             page.wait_for_timeout(7000)
 
         browser.close()
