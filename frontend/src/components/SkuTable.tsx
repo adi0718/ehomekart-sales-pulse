@@ -30,10 +30,14 @@ interface AggregatedSkuRow {
   skuCode: string;
   catalog: SkuCatalogItem;
   category: string;
+  brand: string;
+  packQty: number;
   unitsSold: number;
+  basePiecesSold: number;
   cancelledUnits: number;
   grossSales: number;
   channelCounts: Record<string, number>;
+  rawSkus: string[];
   orders: OmsOrder[];
 }
 
@@ -67,20 +71,29 @@ export const SkuTable: React.FC<SkuTableProps> = ({ orders, skuCatalog, onEditSk
           skuCode,
           catalog: catalogItem,
           category,
+          brand: o.brand || '',
+          packQty: o.pack_qty || 1,
           unitsSold: 0,
+          basePiecesSold: 0,
           cancelledUnits: 0,
           grossSales: 0,
           channelCounts: {},
+          rawSkus: [],
           orders: [],
         };
         map.set(skuCode, entry);
       }
 
       const qty = o.qty || 0;
+      const pack = o.pack_qty || 1;
       if (isCancelledOrReturned(o.order_status)) {
         entry.cancelledUnits += qty;
       } else {
         entry.unitsSold += qty;
+        entry.basePiecesSold += qty * pack;
+      }
+      if (o.channel_sku_raw && !entry.rawSkus.includes(o.channel_sku_raw)) {
+        entry.rawSkus.push(o.channel_sku_raw);
       }
       entry.grossSales += o.total || 0;
 
@@ -304,15 +317,22 @@ export const SkuTable: React.FC<SkuTableProps> = ({ orders, skuCatalog, onEditSk
                         </p>
                       </td>
 
-                      {/* Category Badge */}
+                      {/* Category & Brand Badge */}
                       <td className="py-3 px-3">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border ${getCategoryStyle(
-                            row.category
-                          )}`}
-                        >
-                          {row.category}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border ${getCategoryStyle(
+                              row.category
+                            )}`}
+                          >
+                            {row.category}
+                          </span>
+                          {row.brand && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                              {row.brand}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Channel Breakdown Pills */}
@@ -336,7 +356,12 @@ export const SkuTable: React.FC<SkuTableProps> = ({ orders, skuCatalog, onEditSk
 
                       {/* Units Sold */}
                       <td className="py-3 px-3 text-right font-mono-num font-semibold text-slate-900">
-                        {row.unitsSold.toLocaleString('en-IN')}
+                        <div>{row.unitsSold.toLocaleString('en-IN')}</div>
+                        {row.basePiecesSold !== row.unitsSold && (
+                          <div className="text-[10px] font-normal text-slate-400">
+                            {row.basePiecesSold.toLocaleString('en-IN')} pcs
+                          </div>
+                        )}
                       </td>
 
                       {/* Cancelled Units */}

@@ -17,6 +17,9 @@ export interface OmsOrder {
   order_type: string;
   category_name: string;
   product_sku_code: string;
+  channel_sku_raw?: string | null;
+  brand?: string | null;
+  pack_qty?: number | null;
   product_name: string;
   listing_sku_code: string;
   qty: number;

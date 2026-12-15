@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS public.oms_orders (
     -- Product & SKU
     category_name TEXT,
     product_sku_code TEXT,
+    channel_sku_raw TEXT,
+    brand TEXT,
+    pack_qty INTEGER DEFAULT 1,
     product_name TEXT,
     listing_sku_code TEXT,
     qty INTEGER DEFAULT 0,
@@ -89,6 +92,20 @@ CREATE TABLE IF NOT EXISTS public.sku_catalog (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- 2b. Channel-Aware SKU Mapping Table (from MASTER.MAP)
+CREATE TABLE IF NOT EXISTS public.sku_mapping (
+    platform_sku TEXT PRIMARY KEY,
+    fsn TEXT,
+    channel_sku TEXT NOT NULL,
+    base_ek_sku TEXT NOT NULL,
+    pack_qty INTEGER NOT NULL DEFAULT 1,
+    brand TEXT,
+    final_ek_sku TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sku_mapping_fsn ON public.sku_mapping(fsn);
+CREATE INDEX IF NOT EXISTS idx_sku_mapping_channel_sku ON public.sku_mapping(channel_sku);
+CREATE INDEX IF NOT EXISTS idx_sku_mapping_final_ek_sku ON public.sku_mapping(final_ek_sku);
+
 -- 3. Row Level Security (RLS) - Restricted to Authenticated Users
 ALTER TABLE public.oms_orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sku_catalog ENABLE ROW LEVEL SECURITY;
@@ -135,8 +152,8 @@ CREATE POLICY "Authenticated users can update sku_catalog"
 
 -- 4. Explicit Role Grants (required for PostgREST / service_role & authenticated)
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
-GRANT ALL ON TABLE public.oms_orders, public.sku_catalog TO service_role;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.oms_orders, public.sku_catalog TO authenticated;
+GRANT ALL ON TABLE public.oms_orders, public.sku_catalog, public.sku_mapping TO service_role;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.oms_orders, public.sku_catalog, public.sku_mapping TO authenticated;
 
 -- 5. Supabase Storage Bucket for SKU Product Images
 INSERT INTO storage.buckets (id, name, public)
