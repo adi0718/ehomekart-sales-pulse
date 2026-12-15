@@ -143,12 +143,12 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
     const channelBestSellers = Array.from(byChannelSku.values())
       .map((ch) => {
         const totalUnits = Array.from(ch.skus.values()).reduce((a, b) => a + b, 0);
-        const top2 = Array.from(ch.skus.entries())
+        const top3 = Array.from(ch.skus.entries())
           .sort((a, b) => b[1] - a[1])
-          .slice(0, 2)
+          .slice(0, 3)
           .map(([sku, units]) => ({ sku, units }));
-        const maxU = top2[0]?.units || 1;
-        return { ...ch, totalUnits, top2, maxU };
+        const maxU = top3[0]?.units || 1;
+        return { ...ch, totalUnits, top3, maxU };
       })
       .sort((a, b) => b.totalUnits - a.totalUnits);
 
@@ -294,7 +294,7 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
           <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
             <Trophy className="w-3.5 h-3.5 text-amber-500" />
             Best sellers by channel
-            <span className="font-normal text-[11px] text-slate-400">· units sold</span>
+            <span className="font-normal text-[11px] text-slate-400">· top 3 by units</span>
           </h3>
         </div>
 
@@ -312,7 +312,7 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
                   {ch.label}
                 </div>
                 <div className="space-y-1.5">
-                  {ch.top2.map((item, idx) => (
+                  {ch.top3.map((item, idx) => (
                     <div key={item.sku} className="space-y-0.5">
                       <div className="flex items-center justify-between gap-1.5 text-[11px]">
                         <span className="inline-flex items-center gap-1.5 min-w-0">

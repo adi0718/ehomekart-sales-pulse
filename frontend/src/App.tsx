@@ -420,6 +420,7 @@ export function App() {
 
             <AnalyticsRow
               orders={finalOrders}
+              previousOrders={previousFilteredKpiOrders}
               datePreset={datePreset}
             />
 
