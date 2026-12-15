@@ -445,6 +445,26 @@ def upsert_to_supabase(orders: list[dict[str, Any]], skus: list[dict[str, Any]])
         client.table("oms_orders").upsert(chunk, on_conflict="channel_sub_order_id").execute()
         print(f"Upserted orders {i + 1}..{i + len(chunk)} of {len(orders)}")
 
+    # 4. Clean up any FKSC_ / AMZSC_ placeholder rows now covered by OMSGuru
+    oms_oids = sorted({o["channel_order_id"] for o in orders if o.get("channel_order_id")})
+    stale_placeholders: list[str] = []
+    for i in range(0, len(oms_oids), 100):
+        chunk_oids = oms_oids[i : i + 100]
+        res = (
+            client.table("oms_orders")
+            .select("channel_sub_order_id")
+            .in_("channel_order_id", chunk_oids)
+            .execute()
+        )
+        for row in res.data or []:
+            sid = row["channel_sub_order_id"]
+            if sid.startswith("FKSC_") or sid.startswith("AMZSC_"):
+                stale_placeholders.append(sid)
+    if stale_placeholders:
+        for i in range(0, len(stale_placeholders), 100):
+            client.table("oms_orders").delete().in_("channel_sub_order_id", stale_placeholders[i : i + 100]).execute()
+        print(f"Cleaned up {len(stale_placeholders)} portal placeholder(s) now covered by OMSGuru.")
+
 
 def main() -> None:
     load_dotenv()
