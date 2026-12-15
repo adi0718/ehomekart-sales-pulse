@@ -1,12 +1,8 @@
 """
-sync_amazon_sc.py - Fetch Amazon Seller Central orders (including Pending & FBA)
-from https://sellercentral.amazon.in/orders-v3/fba/all and upsert into Supabase oms_orders.
-
-Deduplication invariant:
-  - Placeholder rows use channel_sub_order_id = 'AMZSC_<orderItemId>'.
-  - If an amazonOrderId already exists in oms_orders from OMSGuru (non-AMZSC_),
-    any stale AMZSC_ placeholder for that order is deleted and the order is skipped
-    so there is never double counting.
+sync_amazon_sc.py - Fetch Amazon Seller Central orders (Pending & All) via
+/orders-api/search?limit=100 inside an authenticated Playwright session,
+resolve FINAL EK-SKU via SkuMapper, reconcile exact timestamps, and clean up
+stale/canceled AMZSC_ placeholders.
 """
 
 from __future__ import annotations
@@ -24,11 +20,10 @@ from sku_mapper import SkuMapper
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "amazon_session.json"
-SC_ORDERS_URL = "https://sellercentral.amazon.in/orders-v3/fba/all?sort=order_date_desc&page=1"
 
 
-def fetch_seller_central_orders(session_path: Path, max_pages: int = 3) -> list[dict[str, Any]]:
-    """Capture /orders-api/search JSON responses from Seller Central Manage Orders."""
+def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> list[dict[str, Any]]:
+    """Fetch Pending + All recent orders via Seller Central's /orders-api/search endpoint."""
     from playwright.sync_api import sync_playwright
 
     if not session_path.exists():
@@ -50,33 +45,51 @@ def fetch_seller_central_orders(session_path: Path, max_pages: int = 3) -> list[
         )
         page = context.new_page()
 
-        def on_response(resp: Any) -> None:
-            if "/orders-api/search" in resp.url and resp.status == 200:
-                try:
-                    data = resp.json()
-                    for o in data.get("orders") or []:
-                        oid = o.get("amazonOrderId")
-                        if oid:
-                            captured_orders[oid] = o
-                except Exception:
-                    pass
+        page.goto(
+            "https://sellercentral.amazon.in/orders-v3/fba/pending?sort=order_date_desc&page=1",
+            wait_until="domcontentloaded",
+            timeout=60000,
+        )
+        page.wait_for_timeout(4000)
 
-        page.on("response", on_response)
+        cur = page.url.lower()
+        if "ap/signin" in cur or "signin" in cur or page.locator("input[type='password']").count() > 0:
+            browser.close()
+            print(
+                "AMAZON_SESSION_EXPIRED: Redirected to Amazon sign-in. "
+                "Re-run scraper/save_amazon_session.py and update AMAZON_SESSION_JSON.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
 
-        for page_num in range(1, max_pages + 1):
-            url = f"https://sellercentral.amazon.in/orders-v3/fba/all?sort=order_date_desc&page={page_num}"
-            page.goto(url, wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_timeout(5000)
-
-            cur = page.url.lower()
-            if "ap/signin" in cur or "signin" in cur or page.locator("input[type='password']").count() > 0:
-                browser.close()
-                print(
-                    "AMAZON_SESSION_EXPIRED: Redirected to Amazon sign-in. "
-                    "Re-run scraper/save_amazon_session.py and update AMAZON_SESSION_JSON.",
-                    file=sys.stderr,
+        for order_status_filter in ("pending", "all"):
+            offset = 0
+            while offset < max_orders:
+                api_url = (
+                    f"https://sellercentral.amazon.in/orders-api/search"
+                    f"?limit=100&offset={offset}&sort=order_date_desc"
+                    f"&fulfillmentType=fba&orderStatus={order_status_filter}"
+                    f"&forceOrdersTableRefreshTrigger=false"
                 )
-                sys.exit(2)
+                data = page.evaluate(
+                    """async (url) => {
+                        const r = await fetch(url, { credentials: 'include' });
+                        if (!r.ok) return { error: r.status };
+                        return await r.json();
+                    }""",
+                    api_url,
+                )
+                if not isinstance(data, dict) or data.get("error"):
+                    break
+                batch = data.get("orders") or []
+                for o in batch:
+                    oid = o.get("amazonOrderId")
+                    if oid and oid not in captured_orders:
+                        captured_orders[oid] = o
+                total = int(data.get("total") or 0)
+                offset += len(batch)
+                if not batch or offset >= total:
+                    break
 
         browser.close()
 
@@ -107,6 +120,8 @@ def transform_sc_orders(
             continue
 
         status = str(o.get("orderFulfillmentStatus") or "Pending").strip()
+        if status.lower() == "canceled":
+            status = "Cancelled"
         badges = o.get("badgeList") or []
         order_type = "COD" if "COD" in badges else "PrePaid"
         channel_name = "ARK TRADERS - Amazon Flex"
@@ -159,7 +174,7 @@ def transform_sc_orders(
 
 
 def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int) -> None:
-    """Deduplicate against OMSGuru orders and upsert missing/Pending Seller Central orders."""
+    """Deduplicate against OMSGuru, remove stale Pending rows, and upsert current SC orders."""
     from supabase import create_client
 
     url = os.getenv("SUPABASE_URL", "").strip()
@@ -170,13 +185,29 @@ def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int) -> None:
     client = create_client(url, key)
     mapper = SkuMapper.from_supabase(client)
     records, skus = transform_sc_orders(raw_orders, days=days, mapper=mapper)
-    total_val = sum(r["total"] for r in records)
-    print(f"Seller Central fetched: {len(raw_orders)} orders -> {len(records)} items (₹{total_val:,.2f})")
 
-    order_ids = sorted({r["channel_order_id"] for r in records if r.get("channel_order_id")})
+    sc_pending_cnt = sum(1 for r in records if r["order_status"] == "Pending")
+    sc_total_val = sum(r["total"] for r in records)
+    print(
+        f"Seller Central fetched: {len(raw_orders)} orders -> {len(records)} items "
+        f"(Pending={sc_pending_cnt}, ₹{sc_total_val:,.2f})"
+    )
+
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    existing_amzsc_res = (
+        client.table("oms_orders")
+        .select("channel_sub_order_id, channel_order_id, order_status")
+        .like("channel_sub_order_id", "AMZSC_%")
+        .gte("order_date", cutoff_iso)
+        .execute()
+    )
+    current_sc_sub_ids = {r["channel_sub_order_id"] for r in records}
+
+    order_ids = sorted(
+        {r["channel_order_id"] for r in records if r.get("channel_order_id")}
+        | {r["channel_order_id"] for r in (existing_amzsc_res.data or []) if r.get("channel_order_id")}
+    )
     existing_omsguru_oids: set[str] = set()
-    stale_amzsc_ids: list[str] = []
-
     for i in range(0, len(order_ids), 100):
         chunk_oids = order_ids[i : i + 100]
         res = (
@@ -186,17 +217,23 @@ def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int) -> None:
             .execute()
         )
         for row in res.data or []:
-            sub_id = row["channel_sub_order_id"]
-            if not sub_id.startswith("AMZSC_"):
+            if not row["channel_sub_order_id"].startswith("AMZSC_"):
                 existing_omsguru_oids.add(row["channel_order_id"])
 
-        for row in res.data or []:
-            if row["channel_sub_order_id"].startswith("AMZSC_") and row["channel_order_id"] in existing_omsguru_oids:
-                stale_amzsc_ids.append(row["channel_sub_order_id"])
+    # Clean up AMZSC_ placeholders that are now in OMSGuru OR vanished from SC Pending/All
+    stale_amzsc_ids: list[str] = []
+    for row in existing_amzsc_res.data or []:
+        sub_id = row["channel_sub_order_id"]
+        oid = row["channel_order_id"]
+        if oid in existing_omsguru_oids:
+            stale_amzsc_ids.append(sub_id)
+        elif row.get("order_status") == "Pending" and sub_id not in current_sc_sub_ids:
+            stale_amzsc_ids.append(sub_id)
 
     if stale_amzsc_ids:
-        client.table("oms_orders").delete().in_("channel_sub_order_id", stale_amzsc_ids).execute()
-        print(f"Cleaned up {len(stale_amzsc_ids)} AMZSC_ placeholder(s) now covered by OMSGuru.")
+        for i in range(0, len(stale_amzsc_ids), 100):
+            client.table("oms_orders").delete().in_("channel_sub_order_id", stale_amzsc_ids[i : i + 100]).execute()
+        print(f"Cleaned up {len(stale_amzsc_ids)} stale/covered AMZSC_ placeholder(s).")
 
     # Reconcile exact order_date timestamps from Seller Central onto OMSGuru Amazon Flex rows
     exact_dates_by_oid = {
@@ -215,7 +252,7 @@ def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int) -> None:
 
     to_upsert = [r for r in records if r["channel_order_id"] not in existing_omsguru_oids]
     if not to_upsert:
-        print("All Seller Central orders are already present via OMSGuru.")
+        print("All Seller Central orders are already covered by OMSGuru.")
         return
 
     if skus:
@@ -232,13 +269,13 @@ def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int) -> None:
 def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="Sync Amazon Seller Central orders to Supabase.")
-    parser.add_argument("--days", type=int, default=2, help="Lookback days (default: 2)")
-    parser.add_argument("--pages", type=int, default=2, help="Max Seller Central pages (default: 2)")
+    parser.add_argument("--days", type=int, default=3, help="Lookback days (default: 3)")
+    parser.add_argument("--max-orders", type=int, default=200, help="Max orders per query (default: 200)")
     parser.add_argument("--session", type=str, default=str(DEFAULT_SESSION_PATH))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    raw = fetch_seller_central_orders(Path(args.session), max_pages=args.pages)
+    raw = fetch_seller_central_orders(Path(args.session), max_orders=args.max_orders)
     if args.dry_run:
         records, _ = transform_sc_orders(raw, days=args.days, mapper=SkuMapper([]))
         total_val = sum(r["total"] for r in records)

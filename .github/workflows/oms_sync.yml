@@ -80,7 +80,7 @@ jobs:
           AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
         run: |
           if [ -n "$AMAZON_SESSION_JSON" ]; then
-            python scraper/sync_amazon_sc.py --days 2 --pages 2
+            python scraper/sync_amazon_sc.py --days 3 --max-orders 200
           else
             echo "AMAZON_SESSION_JSON not set; skipping Seller Central sync."
           fi
