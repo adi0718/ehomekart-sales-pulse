@@ -8,58 +8,22 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  PieChart,
-  Pie,
-  Cell,
   ReferenceLine,
 } from 'recharts';
 import type { DateRangePreset, OmsOrder } from '../types';
-import { formatINR, getChannelColor, shortChannelLabel } from '../lib/formatters';
+import { formatINR } from '../lib/formatters';
 
 interface AnalyticsRowProps {
   orders: OmsOrder[];
   datePreset: DateRangePreset;
-  selectedChannel: string;
-  onSelectChannel: (ch: string) => void;
   onSelectCategory?: (cat: string) => void;
 }
 
 export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   orders,
   datePreset,
-  selectedChannel,
-  onSelectChannel,
   onSelectCategory,
 }) => {
-  const channelStats = useMemo(() => {
-    const map = new Map<string, { name: string; label: string; sales: number; count: number; color: string }>();
-    let totalSales = 0;
-
-    for (const o of orders) {
-      const name = o.channel_name || 'Unknown';
-      const existing = map.get(name) || {
-        name,
-        label: shortChannelLabel(name),
-        sales: 0,
-        count: 0,
-        color: getChannelColor(name),
-      };
-      existing.sales += o.total || 0;
-      existing.count += 1;
-      totalSales += o.total || 0;
-      map.set(name, existing);
-    }
-
-    return Array.from(map.values())
-      .sort((a, b) => b.sales - a.sales)
-      .map((item) => ({
-        ...item,
-        sharePct: totalSales > 0 ? Math.round((item.sales / totalSales) * 1000) / 10 : 0,
-      }));
-  }, [orders]);
-
-  const totalChannelSales = channelStats.reduce((s, c) => s + c.sales, 0);
-  const totalChannelOrders = channelStats.reduce((s, c) => s + c.count, 0);
 
   const { hourlyData, currentHourLabel } = useMemo(() => {
     const nowIstMs = Date.now() + 5.5 * 3600 * 1000;
@@ -139,92 +103,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   const catColors = ['#6366F1', '#0EA5E9', '#10B981', '#F59E0B', '#94A3B8'];
 
   return (
-    <section className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-      {/* Col 1: Channel Revenue & Order Share (Interactive Semantic Donut) */}
-      <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs flex flex-col justify-between">
-        <div className="flex items-center justify-between mb-2">
-          <h2 className="text-sm font-semibold text-slate-900">Channel Revenue & Order Share</h2>
-          {selectedChannel !== 'ALL' && (
-            <button
-              type="button"
-              onClick={() => onSelectChannel('ALL')}
-              className="text-[11px] text-blue-600 hover:underline cursor-pointer"
-            >
-              Reset
-            </button>
-          )}
-        </div>
-
-        {channelStats.length === 0 ? (
-          <div className="h-40 flex items-center justify-center text-xs text-slate-400">
-            No orders match the current filter.
-          </div>
-        ) : (
-          <div className="flex items-center gap-3.5">
-            <div className="relative w-32 h-32 shrink-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={channelStats}
-                    dataKey="sales"
-                    nameKey="label"
-                    innerRadius={38}
-                    outerRadius={58}
-                    paddingAngle={2}
-                    onClick={(entry) => {
-                      if (entry?.name) {
-                        onSelectChannel(selectedChannel === entry.name ? 'ALL' : entry.name);
-                      }
-                    }}
-                  >
-                    {channelStats.map((entry) => (
-                      <Cell key={entry.name} fill={entry.color} className="cursor-pointer" />
-                    ))}
-                  </Pie>
-                  <Tooltip formatter={(value: number) => [formatINR(value), 'Gross Sales']} />
-                </PieChart>
-              </ResponsiveContainer>
-              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                <span className="text-xs font-bold text-slate-900 font-mono-num">
-                  {formatINR(totalChannelSales)}
-                </span>
-                <span className="text-[10px] text-slate-400">
-                  {totalChannelOrders.toLocaleString('en-IN')} Orders
-                </span>
-              </div>
-            </div>
-
-            <div className="flex-1 min-w-0 space-y-1.5">
-              {channelStats.map((ch) => (
-                <button
-                  key={ch.name}
-                  type="button"
-                  onClick={() => onSelectChannel(selectedChannel === ch.name ? 'ALL' : ch.name)}
-                  className={`w-full flex items-center justify-between text-[11px] gap-1.5 rounded px-1 py-0.5 transition-colors cursor-pointer ${
-                    selectedChannel === ch.name ? 'bg-blue-50' : 'hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: ch.color }}
-                    />
-                    <span className="font-medium text-slate-700 truncate">{ch.label}</span>
-                  </div>
-                  <div className="shrink-0 font-mono-num text-right">
-                    <span className="text-slate-400 mr-1">
-                      {ch.sharePct}% · {ch.count}
-                    </span>
-                    <span className="font-semibold text-slate-900">{formatINR(ch.sales)}</span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Col 2: Dual-Axis Hourly Sales & Velocity (Stops cleanly at Now) */}
+    <section className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+      {/* Col 1: Dual-Axis Hourly Sales & Velocity (Stops cleanly at Now) */}
       <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs flex flex-col">
         <div className="flex items-center justify-between mb-1.5">
           <h2 className="text-sm font-semibold text-slate-900">Hourly Sales & Velocity</h2>
@@ -308,7 +188,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         </div>
       </div>
 
-      {/* Col 3: Clickable Category Performance & Mix */}
+      {/* Col 2: Clickable Category Performance & Mix */}
       <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs flex flex-col justify-between">
         <div className="flex items-center justify-between mb-2">
           <h2 className="text-sm font-semibold text-slate-900">Category Performance & Mix</h2>

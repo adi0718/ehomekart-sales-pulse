@@ -12,6 +12,7 @@ import { parseOmsFile, SEEDED_SKUS } from './lib/omsParser';
 import { isCancelledOrReturned } from './lib/formatters';
 import { AuthGate } from './components/AuthGate';
 import { TopHeader, type DashboardTheme } from './components/TopHeader';
+import { ChannelHero } from './components/ChannelHero';
 import { KpiRow } from './components/KpiRow';
 import { AnalyticsRow } from './components/AnalyticsRow';
 import { SummaryStrip } from './components/SummaryStrip';
@@ -239,6 +240,14 @@ export function App() {
     });
   }, [dateFilteredOrders, selectedChannel, selectedBrand]);
 
+  const heroChannelOrders = useMemo(() => {
+    return dateFilteredOrders.filter((o) => {
+      if (selectedBrand !== 'ALL' && (o.brand || '') !== selectedBrand) return false;
+      if (statusMode === 'active' && isCancelledOrReturned(o.order_status)) return false;
+      return true;
+    });
+  }, [dateFilteredOrders, selectedBrand, statusMode]);
+
   const finalOrders = useMemo(() => {
     if (statusMode === 'all') return channelFilteredOrders;
     return channelFilteredOrders.filter((o) => !isCancelledOrReturned(o.order_status));
@@ -304,6 +313,12 @@ export function App() {
           </div>
         )}
 
+        <ChannelHero
+          orders={heroChannelOrders}
+          selectedChannel={selectedChannel}
+          onSelectChannel={setSelectedChannel}
+        />
+
         <KpiRow
           filteredOrders={finalOrders}
           allDateChannelOrders={channelFilteredOrders}
@@ -313,8 +328,6 @@ export function App() {
         <AnalyticsRow
           orders={finalOrders}
           datePreset={datePreset}
-          selectedChannel={selectedChannel}
-          onSelectChannel={setSelectedChannel}
           onSelectCategory={(cat) => setSelectedCategory(cat)}
         />
 
