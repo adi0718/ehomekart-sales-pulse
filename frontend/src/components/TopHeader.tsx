@@ -4,7 +4,6 @@ import {
   Upload,
   LogOut,
   RefreshCw,
-  ShoppingBag,
   Palette,
 } from 'lucide-react';
 import type { DateRangePreset, StatusFilterMode } from '../types';
@@ -84,12 +83,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         {/* Row 1: Brand, Sync Status, Controls, Theme Switcher */}
         <div className="min-h-12 py-1.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-lg bg-blue-600 flex items-center justify-center text-white shadow-xs">
-              <ShoppingBag className="w-4 h-4" />
-            </div>
-            <div className="flex items-baseline gap-2">
-              <h1 className="text-sm font-bold text-slate-900 tracking-tight">eHomeKart</h1>
-              <span className="text-xs font-medium text-slate-500">Sales Pulse</span>
+            <img
+              src="/ehomekart-logo.png"
+              alt="eHomeKart"
+              className="h-7 sm:h-8 w-auto object-contain shrink-0"
+            />
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-xs sm:text-sm font-bold text-slate-700 tracking-tight">Sales Pulse</span>
               <span className="hidden md:inline text-[11px] text-slate-400">
                 • {isDemoMode ? 'Demo Mode' : 'Supabase Live'}
               </span>
