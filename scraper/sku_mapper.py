@@ -85,29 +85,37 @@ class SkuMapper:
         prefix = normalize_channel_prefix(channel_name)
 
         # Match 1: Exact platform_sku (<PREFIX>_<Listing/Raw SKU>)
-        m = (
+        exact_m = (
             self.by_platform.get(f"{prefix}_{lst}".upper())
             or self.by_platform.get(f"{prefix}_{raw}".upper())
         )
         # Match 2: FSN / Listing ID (strip leading LST on Flipkart)
-        if not m and lst:
-            m = self.by_fsn.get(lst.upper()) or (
+        if not exact_m and lst:
+            exact_m = self.by_fsn.get(lst.upper()) or (
                 self.by_fsn.get(lst[3:].upper()) if lst.upper().startswith("LST") else None
             )
         # Match 3: Raw channel_sku
-        if not m:
-            m = (
+        if not exact_m:
+            exact_m = (
                 self.by_channel_sku.get(lst.upper())
                 or self.by_channel_sku.get(raw.upper())
             )
-        # Match 4: Already a final_ek_sku or base_ek_sku
-        if not m and raw:
-            m = self.by_final_ek.get(raw.upper()) or self.by_base_ek.get(raw.upper())
+        if exact_m:
+            return {
+                "product_sku_code": exact_m["final_ek_sku"],
+                "channel_sku_raw": exact_m.get("channel_sku") or lst or raw or None,
+                "brand": exact_m.get("brand"),
+                "pack_qty": int(exact_m.get("pack_qty") or 1),
+                "category_name": exact_m.get("category2") or fallback_category or "MISC",
+            }
 
+        # Match 4: Already a final_ek_sku or base_ek_sku
+        m = (self.by_final_ek.get(raw.upper()) or self.by_base_ek.get(raw.upper())) if raw else None
         if m:
+            best_raw = lst if (lst and not re.match(r"^(B0[A-Z0-9]{8}|LST)", lst, re.I)) else (raw or lst or None)
             return {
                 "product_sku_code": m["final_ek_sku"],
-                "channel_sku_raw": raw or lst or None,
+                "channel_sku_raw": best_raw,
                 "brand": m.get("brand"),
                 "pack_qty": int(m.get("pack_qty") or 1),
                 "category_name": m.get("category2") or fallback_category or "MISC",

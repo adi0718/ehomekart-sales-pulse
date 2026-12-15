@@ -39,6 +39,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     totalSales,
     totalOrders,
     paceDiffAtNow,
+    pacePctAtNow,
+    nonNullEquityCount,
   } = useMemo(() => {
     const nowIstMs = Date.now() + 5.5 * 3600 * 1000;
     const nowIstHour = new Date(nowIstMs).getUTCHours();
@@ -98,6 +100,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     let runningO = 0;
     let runningPrev = 0;
     let curPaceDiff: number | null = null;
+    let curPacePct: number | null = null;
     const hasPrev = previousOrders.length > 0 && !multiDay;
 
     for (let h = 0; h <= 23; h++) {
@@ -110,6 +113,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         buckets[h].cumOrders = runningO;
         if (isToday && h === nowIstHour && hasPrev) {
           curPaceDiff = runningS - runningPrev;
+          curPacePct = runningPrev > 0 ? Math.round(((runningS - runningPrev) / runningPrev) * 1000) / 10 : null;
         }
       }
     }
@@ -159,6 +163,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     }
 
     const totS = orders.reduce((s, o) => s + (o.total || 0), 0);
+    const nonNullCnt = eqData.filter((d) => d.cumSales !== null && d.cumSales !== undefined).length;
 
     return {
       hourlyData: buckets,
@@ -169,6 +174,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       totalSales: totS,
       totalOrders: orders.length,
       paceDiffAtNow: curPaceDiff,
+      pacePctAtNow: curPacePct,
+      nonNullEquityCount: nonNullCnt,
     };
   }, [orders, previousOrders, datePreset]);
 
@@ -198,7 +205,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   }`}
                 >
                   {paceDiffAtNow >= 0 ? '+' : ''}
-                  {formatINR(paceDiffAtNow)} vs yest pace
+                  {formatINR(paceDiffAtNow)}
+                  {pacePctAtNow !== null ? ` (${pacePctAtNow >= 0 ? '+' : ''}${pacePctAtNow}%)` : ''} vs yest pace
                 </span>
               )}
             </div>
@@ -258,7 +266,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         </div>
       </div>
 
-      <div className="h-36 sm:h-40 w-full">
+      <div className="h-52 sm:h-56 w-full">
         {chartMode === 'hourly' ? (
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={hourlyData} margin={{ top: 8, right: 4, left: -14, bottom: 0 }}>
@@ -396,7 +404,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 stroke="#10B981"
                 strokeWidth={2.25}
                 fill="url(#equityGrad)"
-                dot={false}
+                dot={nonNullEquityCount <= 2 ? { r: 3.5, fill: '#10B981', strokeWidth: 0 } : false}
                 activeDot={{ r: 4 }}
                 connectNulls={false}
               />
