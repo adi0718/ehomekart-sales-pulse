@@ -16,16 +16,10 @@ import { formatINR } from '../lib/formatters';
 interface AnalyticsRowProps {
   orders: OmsOrder[];
   datePreset: DateRangePreset;
-  onSelectCategory?: (cat: string) => void;
 }
 
-export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
-  orders,
-  datePreset,
-  onSelectCategory,
-}) => {
-
-  const { hourlyData, currentHourLabel } = useMemo(() => {
+export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({ orders, datePreset }) => {
+  const { hourlyData, currentHourLabel, peakLabel } = useMemo(() => {
     const nowIstMs = Date.now() + 5.5 * 3600 * 1000;
     const nowIstHour = new Date(nowIstMs).getUTCHours();
     const isToday = datePreset === 'today';
@@ -64,174 +58,108 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       }
     }
 
-    return { hourlyData: buckets, currentHourLabel: isToday ? nowLabel : '' };
+    let peakBucket = buckets[0];
+    for (const b of buckets) {
+      if ((b.sales || 0) > (peakBucket?.sales || 0)) peakBucket = b;
+    }
+    const peak =
+      peakBucket && (peakBucket.sales || 0) > 0
+        ? `${formatINR(peakBucket.sales || 0)} · ${peakBucket.label}`
+        : '';
+
+    return { hourlyData: buckets, currentHourLabel: isToday ? nowLabel : '', peakLabel: peak };
   }, [orders, datePreset]);
 
-  const categoryMix = useMemo(() => {
-    const map = new Map<string, { category: string; sales: number; count: number; brands: Record<string, number> }>();
-    let totalSales = 0;
-    for (const o of orders) {
-      const cat = (o.category_name || 'MISC').trim();
-      const brand = (o.brand || 'EHOMEKART').trim();
-      const entry = map.get(cat) || { category: cat, sales: 0, count: 0, brands: {} };
-      entry.sales += o.total || 0;
-      entry.count += 1;
-      entry.brands[brand] = (entry.brands[brand] || 0) + (o.total || 0);
-      totalSales += o.total || 0;
-      map.set(cat, entry);
-    }
-
-    const sorted = Array.from(map.values()).sort((a, b) => b.sales - a.sales);
-    const top4 = sorted.slice(0, 4);
-    const rest = sorted.slice(4);
-    if (rest.length > 0) {
-      const otherSales = rest.reduce((s, r) => s + r.sales, 0);
-      const otherCount = rest.reduce((s, r) => s + r.count, 0);
-      top4.push({ category: 'Other', sales: otherSales, count: otherCount, brands: {} });
-    }
-
-    return top4.map((item) => {
-      const topBrand = Object.entries(item.brands).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
-      return {
-        ...item,
-        sharePct: totalSales > 0 ? Math.round((item.sales / totalSales) * 100) : 0,
-        topBrand,
-      };
-    });
-  }, [orders]);
-
-  const catColors = ['#6366F1', '#0EA5E9', '#10B981', '#F59E0B', '#94A3B8'];
-
   return (
-    <section className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-      {/* Col 1: Dual-Axis Hourly Sales & Velocity (Stops cleanly at Now) */}
-      <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs flex flex-col">
-        <div className="flex items-center justify-between mb-1.5">
+    <section className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+        <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-slate-900">Hourly Sales & Velocity</h2>
-          <div className="flex items-center gap-2 text-[10px] text-slate-500">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-xs bg-indigo-500 inline-block" /> Sales
+          {peakLabel && (
+            <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold font-mono-num">
+              Peak: {peakLabel}
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-0.5 bg-emerald-500 inline-block" /> Orders/hr
-            </span>
-          </div>
+          )}
         </div>
-
-        <div className="h-40 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={hourlyData} margin={{ top: 10, right: 4, left: -14, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
-              <XAxis
-                dataKey="label"
-                tick={{ fontSize: 9, fill: '#64748B' }}
-                axisLine={{ stroke: '#E2E8F0' }}
-                tickLine={false}
-                interval={3}
-              />
-              <YAxis
-                yAxisId="left"
-                tick={{ fontSize: 9, fill: '#64748B' }}
-                axisLine={false}
-                tickLine={false}
-                tickFormatter={(v: number) => (v >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${v}`)}
-              />
-              <YAxis
-                yAxisId="right"
-                orientation="right"
-                tick={{ fontSize: 9, fill: '#10B981' }}
-                axisLine={false}
-                tickLine={false}
-                allowDecimals={false}
-              />
-              {currentHourLabel && (
-                <ReferenceLine
-                  x={currentHourLabel}
-                  yAxisId="right"
-                  stroke="#94A3B8"
-                  strokeDasharray="3 3"
-                  label={{ value: 'Now', position: 'top', fontSize: 9, fill: '#64748B' }}
-                />
-              )}
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: '#FFFFFF',
-                  borderColor: '#E2E8F0',
-                  borderRadius: '0.5rem',
-                  fontSize: '11px',
-                }}
-                formatter={(value: number, name: string) => {
-                  if (name === 'sales') return [formatINR(value), 'Sales'];
-                  return [value, 'Orders'];
-                }}
-              />
-              <Bar
-                yAxisId="left"
-                dataKey="sales"
-                fill="#818CF8"
-                fillOpacity={0.85}
-                radius={[3, 3, 0, 0]}
-                maxBarSize={14}
-              />
-              <Line
-                yAxisId="right"
-                type="monotone"
-                dataKey="orders"
-                stroke="#10B981"
-                strokeWidth={2}
-                dot={false}
-                activeDot={{ r: 4 }}
-                connectNulls={false}
-              />
-            </ComposedChart>
-          </ResponsiveContainer>
+        <div className="flex items-center gap-3 text-[11px] text-slate-500">
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2 h-2 rounded-xs bg-indigo-500 inline-block" /> Sales (₹)
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-0.5 bg-emerald-500 inline-block" /> Orders/hr
+          </span>
         </div>
       </div>
 
-      {/* Col 2: Clickable Category Performance & Mix */}
-      <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs flex flex-col justify-between">
-        <div className="flex items-center justify-between mb-2">
-          <h2 className="text-sm font-semibold text-slate-900">Category Performance & Mix</h2>
-          <span className="text-[11px] text-slate-400">Click bar to filter</span>
-        </div>
-
-        {categoryMix.length === 0 ? (
-          <div className="h-40 flex items-center justify-center text-xs text-slate-400">
-            No category data available.
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {categoryMix.map((c, idx) => (
-              <button
-                key={c.category}
-                type="button"
-                onClick={() =>
-                  c.category !== 'Other' && onSelectCategory && onSelectCategory(c.category)
-                }
-                className="w-full text-left space-y-1 hover:opacity-85 transition-opacity cursor-pointer"
-              >
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium text-slate-700 truncate">
-                    {c.category}: <strong className="font-mono-num">{c.sharePct}%</strong>
-                  </span>
-                  <span className="text-[10px] font-semibold text-slate-500">
-                    {c.topBrand ? `${c.topBrand} • ` : ''}
-                    {formatINR(c.sales)}
-                  </span>
-                </div>
-                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${Math.max(4, c.sharePct)}%`,
-                      backgroundColor: catColors[idx % catColors.length],
-                    }}
-                  />
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
+      <div className="h-36 sm:h-40 w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={hourlyData} margin={{ top: 8, right: 4, left: -14, bottom: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
+            <XAxis
+              dataKey="label"
+              tick={{ fontSize: 10, fill: '#64748B' }}
+              axisLine={{ stroke: '#E2E8F0' }}
+              tickLine={false}
+              interval={2}
+            />
+            <YAxis
+              yAxisId="left"
+              tickCount={4}
+              tick={{ fontSize: 10, fill: '#64748B' }}
+              axisLine={false}
+              tickLine={false}
+              tickFormatter={(v: number) => (v >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${v}`)}
+            />
+            <YAxis
+              yAxisId="right"
+              orientation="right"
+              tickCount={4}
+              tick={{ fontSize: 10, fill: '#10B981' }}
+              axisLine={false}
+              tickLine={false}
+              allowDecimals={false}
+            />
+            {currentHourLabel && (
+              <ReferenceLine
+                x={currentHourLabel}
+                yAxisId="right"
+                stroke="#94A3B8"
+                strokeDasharray="3 3"
+                label={{ value: 'Now', position: 'top', fontSize: 9, fill: '#64748B' }}
+              />
+            )}
+            <Tooltip
+              contentStyle={{
+                backgroundColor: '#FFFFFF',
+                borderColor: '#E2E8F0',
+                borderRadius: '0.5rem',
+                fontSize: '11px',
+              }}
+              formatter={(value: number, name: string) => {
+                if (name === 'sales') return [formatINR(value), 'Sales'];
+                return [value, 'Orders'];
+              }}
+            />
+            <Bar
+              yAxisId="left"
+              dataKey="sales"
+              fill="#6366F1"
+              fillOpacity={0.8}
+              radius={[3, 3, 0, 0]}
+              maxBarSize={18}
+            />
+            <Line
+              yAxisId="right"
+              type="monotone"
+              dataKey="orders"
+              stroke="#10B981"
+              strokeWidth={1.75}
+              dot={false}
+              activeDot={{ r: 4 }}
+              connectNulls={false}
+            />
+          </ComposedChart>
+        </ResponsiveContainer>
       </div>
     </section>
   );

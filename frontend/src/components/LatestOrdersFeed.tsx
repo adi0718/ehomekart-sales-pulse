@@ -34,82 +34,96 @@ interface GroupedOrderRow {
 
 export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuCatalog }) => {
   const [windowMode, setWindowMode] = useState<FeedWindow>('2h');
+  const [localChannel, setLocalChannel] = useState<string>('ALL');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
-  const { groups, channelStrip, totalWindowOrders, totalWindowValue } = useMemo(() => {
-    const now = Date.now();
-    const cutoff =
-      windowMode === '2h'
-        ? now - 2 * 3600 * 1000
-        : windowMode === '6h'
-        ? now - 6 * 3600 * 1000
-        : now - 24 * 3600 * 1000;
+  const { groups, channelStrip, totalWindowOrders, totalWindowValue, visibleOrdersCount, visibleOrdersValue } =
+    useMemo(() => {
+      const now = Date.now();
+      const cutoff =
+        windowMode === '2h'
+          ? now - 2 * 3600 * 1000
+          : windowMode === '6h'
+          ? now - 6 * 3600 * 1000
+          : now - 24 * 3600 * 1000;
 
-    const sorted = orders
-      .filter((o) => {
-        if (!o.order_date) return false;
-        const ts = new Date(o.order_date).getTime();
-        return !Number.isNaN(ts) && ts >= cutoff;
-      })
-      .sort((a, b) => {
-        const ta = a.order_date ? new Date(a.order_date).getTime() : 0;
-        const tb = b.order_date ? new Date(b.order_date).getTime() : 0;
-        return tb - ta;
-      })
-      .slice(0, 40);
-
-    // Channel strip totals across this time window
-    const chMap = new Map<string, { label: string; color: string; count: number; sales: number }>();
-    for (const o of sorted) {
-      const ch = o.channel_name || 'Unknown';
-      const ex = chMap.get(ch) || {
-        label: shortChannelLabel(ch),
-        color: getChannelColor(ch),
-        count: 0,
-        sales: 0,
-      };
-      ex.count += 1;
-      ex.sales += o.total || 0;
-      chMap.set(ch, ex);
-    }
-
-    // Group consecutive identical (channel_name + product_sku_code) orders cleanly
-    const grouped: GroupedOrderRow[] = [];
-    for (const o of sorted) {
-      const ch = o.channel_name || 'Unknown';
-      const sku = o.product_sku_code || 'UNKNOWN';
-      const prev = grouped[grouped.length - 1];
-      if (prev && prev.channelName === ch && prev.skuCode === sku) {
-        prev.totalAmount += o.total || 0;
-        prev.totalQty += o.qty || 1;
-        prev.items.push(o);
-      } else {
-        grouped.push({
-          key: o.channel_sub_order_id,
-          channelName: ch,
-          channelLabel: shortChannelLabel(ch),
-          channelColor: getChannelColor(ch),
-          skuCode: sku,
-          rawSku: o.channel_sku_raw || '',
-          brand: o.brand || '',
-          status: o.order_status || 'Pending',
-          cancelled: isCancelledOrReturned(o.order_status),
-          latestDate: o.order_date,
-          totalAmount: o.total || 0,
-          totalQty: o.qty || 1,
-          items: [o],
+      const sorted = orders
+        .filter((o) => {
+          if (!o.order_date) return false;
+          const ts = new Date(o.order_date).getTime();
+          return !Number.isNaN(ts) && ts >= cutoff;
+        })
+        .sort((a, b) => {
+          const ta = a.order_date ? new Date(a.order_date).getTime() : 0;
+          const tb = b.order_date ? new Date(b.order_date).getTime() : 0;
+          return tb - ta;
         });
-      }
-    }
 
-    const totalVal = sorted.reduce((s, o) => s + (o.total || 0), 0);
-    return {
-      groups: grouped.slice(0, 20),
-      channelStrip: Array.from(chMap.values()).sort((a, b) => b.sales - a.sales),
-      totalWindowOrders: sorted.length,
-      totalWindowValue: totalVal,
-    };
-  }, [orders, windowMode]);
+      // Channel strip totals across this time window
+      const chMap = new Map<
+        string,
+        { name: string; label: string; color: string; count: number; sales: number }
+      >();
+      let allSales = 0;
+      for (const o of sorted) {
+        const ch = o.channel_name || 'Unknown';
+        const ex = chMap.get(ch) || {
+          name: ch,
+          label: shortChannelLabel(ch),
+          color: getChannelColor(ch),
+          count: 0,
+          sales: 0,
+        };
+        ex.count += 1;
+        ex.sales += o.total || 0;
+        allSales += o.total || 0;
+        chMap.set(ch, ex);
+      }
+
+      const filteredByLocalChannel =
+        localChannel === 'ALL'
+          ? sorted
+          : sorted.filter((o) => (o.channel_name || 'Unknown') === localChannel);
+
+      // Group consecutive identical (channel_name + product_sku_code) orders cleanly
+      const grouped: GroupedOrderRow[] = [];
+      for (const o of filteredByLocalChannel.slice(0, 60)) {
+        const ch = o.channel_name || 'Unknown';
+        const sku = o.product_sku_code || 'UNKNOWN';
+        const prev = grouped[grouped.length - 1];
+        if (prev && prev.channelName === ch && prev.skuCode === sku) {
+          prev.totalAmount += o.total || 0;
+          prev.totalQty += o.qty || 1;
+          prev.items.push(o);
+        } else {
+          grouped.push({
+            key: o.channel_sub_order_id,
+            channelName: ch,
+            channelLabel: shortChannelLabel(ch),
+            channelColor: getChannelColor(ch),
+            skuCode: sku,
+            rawSku: o.channel_sku_raw || '',
+            brand: o.brand || '',
+            status: o.order_status || 'Pending',
+            cancelled: isCancelledOrReturned(o.order_status),
+            latestDate: o.order_date,
+            totalAmount: o.total || 0,
+            totalQty: o.qty || 1,
+            items: [o],
+          });
+        }
+      }
+
+      const visVal = filteredByLocalChannel.reduce((s, o) => s + (o.total || 0), 0);
+      return {
+        groups: grouped.slice(0, 25),
+        channelStrip: Array.from(chMap.values()).sort((a, b) => b.sales - a.sales),
+        totalWindowOrders: sorted.length,
+        totalWindowValue: allSales,
+        visibleOrdersCount: filteredByLocalChannel.length,
+        visibleOrdersValue: visVal,
+      };
+    }, [orders, windowMode, localChannel]);
 
   const ROW_GRID =
     'grid items-center gap-x-3 px-3 sm:px-4 py-2 grid-cols-[54px_1fr_auto] sm:grid-cols-[100px_112px_minmax(0,1fr)_90px_92px]';
@@ -124,7 +138,7 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
           </h2>
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-mono-num">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            {totalWindowOrders} live · {formatINR(totalWindowValue)}
+            {visibleOrdersCount} live · {formatINR(visibleOrdersValue)}
           </span>
         </div>
 
@@ -152,27 +166,59 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
         </div>
       </div>
 
-      {/* Channel Strip Summary Right Above Rows */}
-      {channelStrip.length > 0 && (
-        <div className="px-3.5 sm:px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center gap-2 overflow-x-auto no-scrollbar">
-          {channelStrip.map((c) => (
-            <div
-              key={c.label}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-200 bg-white text-[11px] font-mono-num shrink-0"
-            >
-              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
-              <span className="font-semibold text-slate-700">{c.label}</span>
-              <span className="font-bold text-slate-900">{c.count}</span>
-              <span className="text-slate-400">·</span>
-              <span className="font-bold text-slate-900">{formatINR(c.sales)}</span>
-            </div>
-          ))}
+      {/* Interactive Clickable Channel Filter Strip (All + Each Channel) */}
+      {totalWindowOrders > 0 && (
+        <div className="px-3.5 sm:px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <button
+            type="button"
+            onClick={() => setLocalChannel('ALL')}
+            className={`inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full border text-[11px] font-mono-num shrink-0 cursor-pointer transition-colors ${
+              localChannel === 'ALL'
+                ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            <span className="font-bold">All</span>
+            <span>{totalWindowOrders}</span>
+            <span className="opacity-60">·</span>
+            <span className="font-bold">{formatINR(totalWindowValue)}</span>
+          </button>
+
+          {channelStrip.map((c) => {
+            const isSel = localChannel === c.name;
+            return (
+              <button
+                key={c.name}
+                type="button"
+                onClick={() => setLocalChannel(isSel ? 'ALL' : c.name)}
+                style={
+                  isSel
+                    ? {
+                        borderColor: c.color,
+                        backgroundColor: `${c.color}18`,
+                      }
+                    : undefined
+                }
+                className={`inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-full border text-[11px] font-mono-num shrink-0 cursor-pointer transition-colors ${
+                  isSel
+                    ? 'font-bold ring-1 ring-slate-900/10'
+                    : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
+                <span className="font-semibold text-slate-800">{c.label}</span>
+                <span className="font-bold text-slate-900">{c.count}</span>
+                <span className="text-slate-400">·</span>
+                <span className="font-bold text-slate-900">{formatINR(c.sales)}</span>
+              </button>
+            );
+          })}
         </div>
       )}
 
       {groups.length === 0 ? (
         <div className="py-5 text-center text-xs text-slate-400">
-          No orders recorded in this time window for the current filter.
+          No orders recorded in this time window for the selected channel.
         </div>
       ) : (
         <div className="max-h-[420px] overflow-y-auto overscroll-contain">
@@ -225,13 +271,11 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                       isMulti ? 'cursor-pointer hover:bg-slate-50/90' : 'hover:bg-slate-50/70'
                     }`}
                   >
-                    {/* Time */}
                     <div className="leading-tight font-mono-num">
                       <div className="text-xs font-bold text-slate-900 tabular-nums">{agoShort}</div>
                       <div className="hidden sm:block text-[10px] text-slate-400">{istTime}</div>
                     </div>
 
-                    {/* Desktop Channel Chip */}
                     <span
                       className="hidden sm:inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-full text-[11px] font-semibold truncate"
                       style={{ backgroundColor: `${g.channelColor}18`, color: g.channelColor }}
@@ -239,7 +283,6 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                       {g.channelLabel}
                     </span>
 
-                    {/* SKU Photo + Name + Grouped Repeat Badge */}
                     <div className="flex items-center gap-2.5 min-w-0">
                       <img
                         src={thumb}
@@ -277,7 +320,6 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                       </div>
                     </div>
 
-                    {/* Desktop Status Dot + Short Label */}
                     <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 truncate">
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
@@ -291,13 +333,11 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                       {g.status}
                     </span>
 
-                    {/* Amount */}
                     <span className="text-right font-mono-num font-extrabold text-xs sm:text-sm text-slate-900 tabular-nums shrink-0">
                       {formatINR(g.totalAmount)}
                     </span>
                   </div>
 
-                  {/* Expanded grouped orders */}
                   {isMulti && isExpanded && (
                     <div className="bg-slate-50/70 border-t border-slate-100 px-4 py-2 space-y-1">
                       {g.items.map((ord) => {

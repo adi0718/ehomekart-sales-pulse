@@ -261,21 +261,17 @@ export function App() {
     });
   }, [dateFilteredOrders, selectedChannel, selectedBrand]);
 
-  const heroChannelOrders = useMemo(() => {
-    return dateFilteredOrders.filter((o) => {
-      if (selectedBrand !== 'ALL' && (o.brand || '') !== selectedBrand) return false;
-      if (statusMode === 'active' && isCancelledOrReturned(o.order_status)) return false;
-      return true;
-    });
-  }, [dateFilteredOrders, selectedBrand, statusMode]);
+  const dateStatusOrders = useMemo(() => {
+    if (statusMode === 'all') return dateFilteredOrders;
+    return dateFilteredOrders.filter((o) => !isCancelledOrReturned(o.order_status));
+  }, [dateFilteredOrders, statusMode]);
 
   const { previousHeroOrders, comparisonLabel } = useMemo(() => {
     if (datePreset === 'all' || datePreset === 'custom') {
       return { previousHeroOrders: [] as OmsOrder[], comparisonLabel: '' };
     }
     const now = new Date();
-    const matchBrandStatus = (o: OmsOrder) => {
-      if (selectedBrand !== 'ALL' && (o.brand || '') !== selectedBrand) return false;
+    const matchStatus = (o: OmsOrder) => {
       if (statusMode === 'active' && isCancelledOrReturned(o.order_status)) return false;
       return true;
     };
@@ -284,7 +280,7 @@ export function App() {
       const yestStr = getIstDateString(new Date(now.getTime() - 86400000));
       return {
         previousHeroOrders: orders.filter(
-          (o) => o.order_date && getIstDateString(new Date(o.order_date)) === yestStr && matchBrandStatus(o)
+          (o) => o.order_date && getIstDateString(new Date(o.order_date)) === yestStr && matchStatus(o)
         ),
         comparisonLabel: 'vs yest',
       };
@@ -293,7 +289,7 @@ export function App() {
       const prevDayStr = getIstDateString(new Date(now.getTime() - 2 * 86400000));
       return {
         previousHeroOrders: orders.filter(
-          (o) => o.order_date && getIstDateString(new Date(o.order_date)) === prevDayStr && matchBrandStatus(o)
+          (o) => o.order_date && getIstDateString(new Date(o.order_date)) === prevDayStr && matchStatus(o)
         ),
         comparisonLabel: 'vs prev day',
       };
@@ -305,7 +301,7 @@ export function App() {
         previousHeroOrders: orders.filter((o) => {
           if (!o.order_date) return false;
           const d = getIstDateString(new Date(o.order_date));
-          return d >= start && d <= end && matchBrandStatus(o);
+          return d >= start && d <= end && matchStatus(o);
         }),
         comparisonLabel: 'vs prev 7d',
       };
@@ -317,13 +313,21 @@ export function App() {
         previousHeroOrders: orders.filter((o) => {
           if (!o.order_date) return false;
           const d = getIstDateString(new Date(o.order_date));
-          return d >= start && d <= end && matchBrandStatus(o);
+          return d >= start && d <= end && matchStatus(o);
         }),
         comparisonLabel: 'vs prev 30d',
       };
     }
     return { previousHeroOrders: [] as OmsOrder[], comparisonLabel: '' };
-  }, [orders, datePreset, selectedBrand, statusMode]);
+  }, [orders, datePreset, statusMode]);
+
+  const previousFilteredKpiOrders = useMemo(() => {
+    return previousHeroOrders.filter((o) => {
+      if (selectedChannel !== 'ALL' && o.channel_name !== selectedChannel) return false;
+      if (selectedBrand !== 'ALL' && (o.brand || '') !== selectedBrand) return false;
+      return true;
+    });
+  }, [previousHeroOrders, selectedChannel, selectedBrand]);
 
   const finalOrders = useMemo(() => {
     if (statusMode === 'all') return channelFilteredOrders;
@@ -398,28 +402,30 @@ export function App() {
         ) : (
           <>
             <ChannelHero
-              orders={heroChannelOrders}
+              orders={dateStatusOrders}
               previousOrders={previousHeroOrders}
               comparisonLabel={comparisonLabel}
               selectedChannel={selectedChannel}
+              selectedBrand={selectedBrand}
               onSelectChannel={setSelectedChannel}
+              onSelectBrand={setSelectedBrand}
             />
 
             <KpiRow
               filteredOrders={finalOrders}
               allDateChannelOrders={channelFilteredOrders}
-              previousOrders={previousHeroOrders}
+              previousOrders={previousFilteredKpiOrders}
               skuCatalog={skuCatalog}
             />
 
             <AnalyticsRow
               orders={finalOrders}
               datePreset={datePreset}
-              onSelectCategory={(cat) => setSelectedCategory(cat)}
             />
 
             <SummaryStrip
               orders={finalOrders}
+              onSelectCategory={(cat) => setSelectedCategory(cat)}
               onFilterUnmapped={() => setUnmappedOnly(true)}
             />
 

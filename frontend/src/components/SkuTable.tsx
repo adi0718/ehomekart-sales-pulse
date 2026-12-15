@@ -13,9 +13,7 @@ import {
 } from 'lucide-react';
 import type { OmsOrder, SkuCatalogItem } from '../types';
 import {
-  channelBadgeCode,
   formatINR,
-  getChannelColor,
   getPlaceholderThumb,
   isCancelledOrReturned,
   shortChannelLabel,
@@ -30,32 +28,29 @@ const FIXED_CHANNEL_LANES = [
 
 function mapChannelCountsToLanes(counts: Record<string, number>) {
   const laneCounts: Record<string, number> = { flex: 0, fk: 0, df: 0, fc: 0 };
-  let total = 0;
   for (const [chName, count] of Object.entries(counts)) {
-    total += count;
     const lane = FIXED_CHANNEL_LANES.find((l) => l.match(chName));
     if (lane) laneCounts[lane.key] += count;
   }
   const maxLane = Math.max(...Object.values(laneCounts), 1);
-  return { laneCounts, total, maxLane };
+  return { laneCounts, maxLane };
 }
 
-function FixedChannelLanesDesktop({ counts }: { counts: Record<string, number> }) {
+function VerticalChannelUnitsStack({ counts }: { counts: Record<string, number> }) {
   const { laneCounts, maxLane } = mapChannelCountsToLanes(counts);
   return (
-    <div className="grid grid-cols-4 gap-2 min-w-[230px] max-w-[280px]">
+    <div className="space-y-1 min-w-[175px] max-w-[230px]">
       {FIXED_CHANNEL_LANES.map((lane) => {
         const val = laneCounts[lane.key] || 0;
-        const barPct = val > 0 ? Math.max(12, Math.round((val / maxLane) * 100)) : 0;
+        const barPct = val > 0 ? Math.max(8, Math.round((val / maxLane) * 100)) : 0;
         return (
-          <div key={lane.key} title={`${lane.fullName}: ${val} units`} className="space-y-1">
-            <div className="flex items-center justify-between text-[10px] font-mono-num leading-none">
-              <span className="text-slate-400 font-medium">{lane.label}</span>
-              <span className={val > 0 ? 'font-bold text-slate-900' : 'text-slate-300'}>
-                {val > 0 ? val : '–'}
-              </span>
-            </div>
-            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+          <div
+            key={lane.key}
+            title={`${lane.fullName}: ${val} units`}
+            className="grid grid-cols-[32px_1fr_24px] items-center gap-2 text-[11px] font-mono-num leading-none"
+          >
+            <span className="text-slate-600 font-medium">{lane.label}</span>
+            <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
               {val > 0 && (
                 <div
                   className="h-full rounded-full transition-all"
@@ -63,39 +58,9 @@ function FixedChannelLanesDesktop({ counts }: { counts: Record<string, number> }
                 />
               )}
             </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function FixedChannelLanesMobile({ counts }: { counts: Record<string, number> }) {
-  const { laneCounts, maxLane } = mapChannelCountsToLanes(counts);
-  return (
-    <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1">
-      {FIXED_CHANNEL_LANES.map((lane) => {
-        const val = laneCounts[lane.key] || 0;
-        const barPct = val > 0 ? Math.max(10, Math.round((val / maxLane) * 100)) : 0;
-        return (
-          <div key={lane.key} className="space-y-1">
-            <div className="flex items-center justify-between text-[11px] font-mono-num">
-              <span className="inline-flex items-center gap-1 text-slate-600 font-semibold">
-                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: lane.color }} />
-                {lane.label}
-              </span>
-              <span className={val > 0 ? 'font-bold text-slate-900' : 'text-slate-300'}>
-                {val > 0 ? val : '–'}
-              </span>
-            </div>
-            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-              {val > 0 && (
-                <div
-                  className="h-full rounded-full"
-                  style={{ width: `${barPct}%`, backgroundColor: lane.color }}
-                />
-              )}
-            </div>
+            <span className={`text-right ${val > 0 ? 'font-bold text-slate-900' : 'text-slate-300'}`}>
+              {val > 0 ? val : '–'}
+            </span>
           </div>
         );
       })}
@@ -414,9 +379,9 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                     </div>
                   </div>
 
-                  {/* Fixed 4-Lane Channel Bars (2x2 Grid on Mobile: Flex, FK, DF, FC) */}
+                  {/* Fixed 4-Lane Channel Units (Vertical Stacked Bars on Mobile matching Desktop) */}
                   <div className="space-y-1.5 pt-0.5">
-                    <FixedChannelLanesMobile counts={row.channelCounts} />
+                    <VerticalChannelUnitsStack counts={row.channelCounts} />
                     <div className="w-full h-1 bg-slate-100 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-indigo-500/70 rounded-full"
@@ -475,7 +440,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                   <ArrowUpDown className="w-3 h-3" />
                 </button>
               </th>
-              <th className="py-2.5 px-2">Channel Breakdown</th>
+              <th className="py-2.5 px-2">Channel Units</th>
               <th className="py-2.5 px-2 text-right">
                 <button type="button" onClick={() => handleSort('units')} className="inline-flex items-center gap-1 cursor-pointer">
                   <span>Packs</span>
@@ -571,7 +536,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                       </td>
 
                       <td className="py-2.5 px-2">
-                        <FixedChannelLanesDesktop counts={row.channelCounts} />
+                        <VerticalChannelUnitsStack counts={row.channelCounts} />
                       </td>
 
                       <td className="py-2.5 px-2 text-right font-mono-num font-semibold text-slate-900 tabular-nums">

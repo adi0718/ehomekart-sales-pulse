@@ -1,14 +1,17 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { RotateCcw, TrendingUp, TrendingDown } from 'lucide-react';
 import type { OmsOrder } from '../types';
 import { formatINR, getChannelColor, shortChannelLabel } from '../lib/formatters';
 
 interface ChannelHeroProps {
+  /** Orders filtered by Date + Status (used in View by Brand & View by Channel share calculation) */
   orders: OmsOrder[];
   previousOrders?: OmsOrder[];
   comparisonLabel?: string;
   selectedChannel: string;
+  selectedBrand: string;
   onSelectChannel: (ch: string) => void;
+  onSelectBrand: (brand: string) => void;
 }
 
 export function DeltaBadge({
@@ -51,88 +54,221 @@ export function DeltaBadge({
   );
 }
 
+const BRAND_COLORS: Record<string, string> = {
+  PLAYGRO: '#6366F1',
+  FUNRIDE: '#0EA5E9',
+  'OK-PLAY': '#10B981',
+  MISC: '#8B5CF6',
+};
+
+function getBrandColor(brand: string): string {
+  return BRAND_COLORS[brand.toUpperCase()] || '#64748B';
+}
+
+const CHANNEL_LANES = [
+  { key: 'flex', label: 'Flex', color: '#F97316', match: (n: string) => n.toLowerCase().includes('amazon flex') },
+  { key: 'fk', label: 'FK', color: '#2563EB', match: (n: string) => n.toLowerCase().includes('flipkart') },
+  { key: 'df', label: 'DF', color: '#F59E0B', match: (n: string) => n.toLowerCase().includes('direct fulfillment') || (n.toLowerCase().includes('amazon') && !n.toLowerCase().includes('flex')) },
+  { key: 'fc', label: 'FC', color: '#EC4899', match: (n: string) => n.toLowerCase().includes('firstcry') },
+] as const;
+
+function formatCompactINR(n: number): string {
+  if (n <= 0) return '–';
+  if (n >= 100000) return `₹${(n / 100000).toFixed(2).replace(/\.00$/, '')}L`;
+  if (n >= 1000) return `₹${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `₹${Math.round(n)}`;
+}
+
 export const ChannelHero: React.FC<ChannelHeroProps> = ({
   orders,
   previousOrders,
   comparisonLabel = 'vs yest',
   selectedChannel,
+  selectedBrand,
   onSelectChannel,
+  onSelectBrand,
 }) => {
-  const { channelStats, totalPrevSales, totalPrevOrders, hasPrevData } = useMemo(() => {
-    const map = new Map<
+  const [viewBy, setViewBy] = useState<'channel' | 'brand'>('channel');
+
+  const {
+    channelStats,
+    brandStats,
+    totalSales,
+    totalOrders,
+    totalPrevSales,
+    totalPrevOrders,
+    hasPrevData,
+  } = useMemo(() => {
+    // 1. Channel aggregation (respecting selectedBrand filter if set)
+    const chInput =
+      selectedBrand === 'ALL' ? orders : orders.filter((o) => (o.brand || 'MISC') === selectedBrand);
+    const chPrevInput =
+      selectedBrand === 'ALL'
+        ? previousOrders || []
+        : (previousOrders || []).filter((o) => (o.brand || 'MISC') === selectedBrand);
+
+    const chMap = new Map<
       string,
       { name: string; label: string; sales: number; count: number; color: string }
     >();
-    let totalSales = 0;
-
-    for (const o of orders) {
+    let chTotSales = 0;
+    for (const o of chInput) {
       const name = o.channel_name || 'Unknown';
-      const existing = map.get(name) || {
+      const ex = chMap.get(name) || {
         name,
         label: shortChannelLabel(name),
         sales: 0,
         count: 0,
         color: getChannelColor(name),
       };
-      existing.sales += o.total || 0;
-      existing.count += 1;
-      totalSales += o.total || 0;
-      map.set(name, existing);
+      ex.sales += o.total || 0;
+      ex.count += 1;
+      chTotSales += o.total || 0;
+      chMap.set(name, ex);
     }
 
-    const prevMap = new Map<string, { sales: number; count: number }>();
-    let prevTotal = 0;
-    let prevCnt = 0;
-    const prevAvailable = Boolean(previousOrders && previousOrders.length > 0);
-    if (previousOrders) {
-      for (const o of previousOrders) {
-        const name = o.channel_name || 'Unknown';
-        const prev = prevMap.get(name) || { sales: 0, count: 0 };
-        prev.sales += o.total || 0;
-        prev.count += 1;
-        prevTotal += o.total || 0;
-        prevCnt += 1;
-        prevMap.set(name, prev);
-      }
+    const chPrevMap = new Map<string, { sales: number; count: number }>();
+    let chPrevTot = 0;
+    let chPrevCnt = 0;
+    for (const o of chPrevInput) {
+      const name = o.channel_name || 'Unknown';
+      const ex = chPrevMap.get(name) || { sales: 0, count: 0 };
+      ex.sales += o.total || 0;
+      ex.count += 1;
+      chPrevTot += o.total || 0;
+      chPrevCnt += 1;
+      chPrevMap.set(name, ex);
     }
 
-    const stats = Array.from(map.values())
+    const prevChAvail = chPrevInput.length > 0;
+    const computedChannels = Array.from(chMap.values())
       .sort((a, b) => b.sales - a.sales)
       .map((item) => {
-        const prevItem = prevMap.get(item.name);
+        const p = chPrevMap.get(item.name);
         return {
           ...item,
-          sharePct: totalSales > 0 ? Math.round((item.sales / totalSales) * 1000) / 10 : 0,
-          prevSales: prevAvailable ? prevItem?.sales || 0 : null,
-          prevCount: prevAvailable ? prevItem?.count || 0 : null,
+          sharePct: chTotSales > 0 ? Math.round((item.sales / chTotSales) * 1000) / 10 : 0,
+          prevSales: prevChAvail ? p?.sales || 0 : null,
+          prevCount: prevChAvail ? p?.count || 0 : null,
         };
       });
 
+    // 2. Brand aggregation (respecting selectedChannel filter if set), each brand split into 4 channels
+    const brInput =
+      selectedChannel === 'ALL' ? orders : orders.filter((o) => o.channel_name === selectedChannel);
+    const brPrevInput =
+      selectedChannel === 'ALL'
+        ? previousOrders || []
+        : (previousOrders || []).filter((o) => o.channel_name === selectedChannel);
+
+    const brMap = new Map<
+      string,
+      {
+        name: string;
+        sales: number;
+        count: number;
+        color: string;
+        laneSales: Record<string, number>;
+        laneRawName: Record<string, string>;
+      }
+    >();
+    let brTotSales = 0;
+    for (const o of brInput) {
+      const brand = (o.brand || 'MISC').trim();
+      const ex = brMap.get(brand) || {
+        name: brand,
+        sales: 0,
+        count: 0,
+        color: getBrandColor(brand),
+        laneSales: { flex: 0, fk: 0, df: 0, fc: 0 },
+        laneRawName: {},
+      };
+      ex.sales += o.total || 0;
+      ex.count += 1;
+      brTotSales += o.total || 0;
+
+      const chName = o.channel_name || '';
+      const lane = CHANNEL_LANES.find((l) => l.match(chName));
+      if (lane) {
+        ex.laneSales[lane.key] += o.total || 0;
+        if (!ex.laneRawName[lane.key]) ex.laneRawName[lane.key] = chName;
+      }
+      brMap.set(brand, ex);
+    }
+
+    const brPrevMap = new Map<string, { sales: number; count: number }>();
+    let brPrevTot = 0;
+    let brPrevCnt = 0;
+    for (const o of brPrevInput) {
+      const brand = (o.brand || 'MISC').trim();
+      const ex = brPrevMap.get(brand) || { sales: 0, count: 0 };
+      ex.sales += o.total || 0;
+      ex.count += 1;
+      brPrevTot += o.total || 0;
+      brPrevCnt += 1;
+      brPrevMap.set(brand, ex);
+    }
+
+    const prevBrAvail = brPrevInput.length > 0;
+    const computedBrands = Array.from(brMap.values())
+      .sort((a, b) => b.sales - a.sales)
+      .map((item) => {
+        const p = brPrevMap.get(item.name);
+        return {
+          ...item,
+          sharePct: brTotSales > 0 ? Math.round((item.sales / brTotSales) * 1000) / 10 : 0,
+          prevSales: prevBrAvail ? p?.sales || 0 : null,
+          prevCount: prevBrAvail ? p?.count || 0 : null,
+        };
+      });
+
+    const isChView = viewBy === 'channel';
+    const totS = isChView ? chTotSales : brTotSales;
+    const totO = isChView ? chInput.length : brInput.length;
+    const prevS = isChView ? (prevChAvail ? chPrevTot : null) : prevBrAvail ? brPrevTot : null;
+    const prevO = isChView ? (prevChAvail ? chPrevCnt : null) : prevBrAvail ? brPrevCnt : null;
+
     return {
-      channelStats: stats,
-      totalPrevSales: prevAvailable ? prevTotal : null,
-      totalPrevOrders: prevAvailable ? prevCnt : null,
-      hasPrevData: prevAvailable,
+      channelStats: computedChannels,
+      brandStats: computedBrands,
+      totalSales: totS,
+      totalOrders: totO,
+      totalPrevSales: prevS,
+      totalPrevOrders: prevO,
+      hasPrevData: isChView ? prevChAvail : prevBrAvail,
     };
-  }, [orders, previousOrders]);
+  }, [orders, previousOrders, selectedChannel, selectedBrand, viewBy]);
 
-  const totalSales = channelStats.reduce((s, c) => s + c.sales, 0);
-  const totalOrders = channelStats.reduce((s, c) => s + c.count, 0);
-  const activeStat =
-    selectedChannel === 'ALL' ? null : channelStats.find((c) => c.name === selectedChannel) || null;
+  const activeChStat =
+    viewBy === 'channel' && selectedChannel !== 'ALL'
+      ? channelStats.find((c) => c.name === selectedChannel) || null
+      : null;
+  const activeBrStat =
+    viewBy === 'brand' && selectedBrand !== 'ALL'
+      ? brandStats.find((b) => b.name === selectedBrand) || null
+      : null;
 
+  const activeStat = activeChStat || activeBrStat;
   const displaySales = activeStat ? activeStat.sales : totalSales;
   const displayOrders = activeStat ? activeStat.count : totalOrders;
   const displayPrevSales = activeStat ? activeStat.prevSales : totalPrevSales;
   const displayPrevOrders = activeStat ? activeStat.prevCount : totalPrevOrders;
 
+  const hasFilter = selectedChannel !== 'ALL' || selectedBrand !== 'ALL';
+
   return (
     <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs">
-      {/* Top Hero Headline + Highlighted Yesterday Pill */}
+      {/* Top Hero Headline + View By Toggle + Highlighted Yesterday Pill */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            {activeStat ? `${activeStat.label} · Gross Sales` : 'Gross Sales & Channel Share'}
+            {activeChStat
+              ? `${activeChStat.label} · Gross Sales`
+              : activeBrStat
+              ? `${activeBrStat.name} · Gross Sales`
+              : viewBy === 'channel'
+              ? 'Gross Sales · By Channel'
+              : 'Gross Sales · By Brand'}
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-2.5">
             <span className="font-mono-num text-3xl sm:text-5xl font-extrabold text-slate-900 tracking-tight leading-none">
@@ -154,47 +290,155 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
             <span className="font-mono-num font-bold text-slate-800">
               {displayOrders.toLocaleString('en-IN')} orders
             </span>{' '}
-            across {channelStats.length} marketplace{channelStats.length === 1 ? '' : 's'}
-            <span className="hidden sm:inline text-slate-400"> · Tap any segment or tile to filter</span>
+            {viewBy === 'channel'
+              ? `across ${channelStats.length} marketplace${channelStats.length === 1 ? '' : 's'}`
+              : `across ${brandStats.length} brand${brandStats.length === 1 ? '' : 's'} — each split by channel`}
           </p>
         </div>
 
-        {selectedChannel !== 'ALL' && (
-          <button
-            type="button"
-            onClick={() => onSelectChannel('ALL')}
-            className="inline-flex items-center gap-1.5 min-h-[36px] rounded-full bg-blue-50 border border-blue-200 text-blue-700 px-3 py-1 text-xs font-semibold hover:bg-blue-100 cursor-pointer transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset Filter
-          </button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          {hasFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectChannel('ALL');
+                onSelectBrand('ALL');
+              }}
+              className="inline-flex items-center gap-1.5 min-h-[34px] rounded-full bg-blue-50 border border-blue-200 text-blue-700 px-3 py-1 text-xs font-semibold hover:bg-blue-100 cursor-pointer transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset
+            </button>
+          )}
+
+          {/* View By Channel | Brand Toggle */}
+          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setViewBy('channel')}
+              className={`min-h-[32px] px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                viewBy === 'channel'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              By Channel
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewBy('brand')}
+              className={`min-h-[32px] px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                viewBy === 'brand'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              By Brand
+            </button>
+          </div>
+        </div>
       </div>
 
-      {channelStats.length === 0 ? (
+      {viewBy === 'channel' ? (
+        channelStats.length === 0 ? (
+          <div className="h-28 flex items-center justify-center text-sm text-slate-400">
+            No orders match the current date or brand filter.
+          </div>
+        ) : (
+          <>
+            <div
+              className="mt-4 flex h-3.5 w-full gap-0.5 overflow-hidden rounded-full bg-slate-100"
+              role="img"
+              aria-label="Revenue share by channel"
+            >
+              {channelStats.map((ch) => {
+                const isDimmed = selectedChannel !== 'ALL' && selectedChannel !== ch.name;
+                return (
+                  <button
+                    key={ch.name}
+                    type="button"
+                    onClick={() => onSelectChannel(selectedChannel === ch.name ? 'ALL' : ch.name)}
+                    title={`${ch.label}: ${ch.sharePct}% (${formatINR(ch.sales)})`}
+                    style={{ width: `${Math.max(2, ch.sharePct)}%`, backgroundColor: ch.color }}
+                    className={`h-full cursor-pointer transition-opacity duration-200 ${
+                      isDimmed ? 'opacity-25 hover:opacity-70' : 'opacity-100'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+
+            <div className="mt-3.5 grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+              {channelStats.map((ch) => {
+                const isSelected = selectedChannel === ch.name;
+                const isDimmed = selectedChannel !== 'ALL' && !isSelected;
+
+                return (
+                  <button
+                    key={ch.name}
+                    type="button"
+                    onClick={() => onSelectChannel(isSelected ? 'ALL' : ch.name)}
+                    style={{
+                      borderLeftColor: ch.color,
+                      backgroundColor: isSelected ? `${ch.color}10` : undefined,
+                    }}
+                    className={`min-h-[96px] rounded-xl border border-slate-200 border-l-4 p-3 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                      isSelected
+                        ? 'ring-1 ring-blue-500/40 shadow-2xs'
+                        : 'bg-white hover:bg-slate-50/70'
+                    } ${isDimmed ? 'opacity-50 hover:opacity-85' : 'opacity-100'}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate text-xs font-bold text-slate-800">{ch.label}</span>
+                      <span className="text-xs font-bold font-mono-num shrink-0" style={{ color: ch.color }}>
+                        {ch.sharePct}%
+                      </span>
+                    </div>
+
+                    <div className="mt-1 font-mono-num text-lg sm:text-xl font-extrabold text-slate-900 leading-tight">
+                      {formatINR(ch.sales)}
+                    </div>
+
+                    <div className="mt-1.5 flex items-center justify-between gap-1 flex-wrap">
+                      <span className="text-xs font-medium text-slate-600 font-mono-num">
+                        {ch.count} ord
+                      </span>
+                      <DeltaBadge current={ch.sales} previous={ch.prevSales} titlePrefix={comparisonLabel} />
+                    </div>
+
+                    {hasPrevData && ch.prevSales !== null && (
+                      <div className="mt-1 text-[11px] font-medium text-slate-600 font-mono-num truncate">
+                        {comparisonLabel === 'vs yest' ? 'yest' : 'prev'} {formatINR(ch.prevSales)}
+                        {ch.prevCount !== null ? ` · ${ch.prevCount} ord` : ''}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )
+      ) : brandStats.length === 0 ? (
         <div className="h-28 flex items-center justify-center text-sm text-slate-400">
-          No orders match the current date or brand filter.
+          No orders match the current date or channel filter.
         </div>
       ) : (
         <>
-          {/* Single 100% Proportional Stacked Share Bar */}
+          {/* 100% Proportional Brand Share Bar */}
           <div
             className="mt-4 flex h-3.5 w-full gap-0.5 overflow-hidden rounded-full bg-slate-100"
             role="img"
-            aria-label="Revenue share by channel"
+            aria-label="Revenue share by brand"
           >
-            {channelStats.map((ch) => {
-              const isDimmed = selectedChannel !== 'ALL' && selectedChannel !== ch.name;
+            {brandStats.map((br) => {
+              const isDimmed = selectedBrand !== 'ALL' && selectedBrand !== br.name;
               return (
                 <button
-                  key={ch.name}
+                  key={br.name}
                   type="button"
-                  onClick={() => onSelectChannel(selectedChannel === ch.name ? 'ALL' : ch.name)}
-                  title={`${ch.label}: ${ch.sharePct}% (${formatINR(ch.sales)})`}
-                  style={{
-                    width: `${Math.max(2, ch.sharePct)}%`,
-                    backgroundColor: ch.color,
-                  }}
+                  onClick={() => onSelectBrand(selectedBrand === br.name ? 'ALL' : br.name)}
+                  title={`${br.name}: ${br.sharePct}% (${formatINR(br.sales)})`}
+                  style={{ width: `${Math.max(2, br.sharePct)}%`, backgroundColor: br.color }}
                   className={`h-full cursor-pointer transition-opacity duration-200 ${
                     isDimmed ? 'opacity-25 hover:opacity-70' : 'opacity-100'
                   }`}
@@ -203,59 +447,103 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
             })}
           </div>
 
-          {/* 4 Channel Tiles (2x2 Mobile, 4x1 Desktop) */}
-          <div className="mt-3.5 grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-            {channelStats.map((ch) => {
-              const isSelected = selectedChannel === ch.name;
-              const isDimmed = selectedChannel !== 'ALL' && !isSelected;
+          {/* Option A: 4 Brand Tiles with Mini Channel Split inside each Brand */}
+          <div className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+            {brandStats.map((br) => {
+              const isSelected = selectedBrand === br.name;
+              const isDimmed = selectedBrand !== 'ALL' && !isSelected;
+              const brSalesSafe = br.sales || 1;
 
               return (
-                <button
-                  key={ch.name}
-                  type="button"
-                  onClick={() => onSelectChannel(isSelected ? 'ALL' : ch.name)}
+                <div
+                  key={br.name}
+                  onClick={() => onSelectBrand(isSelected ? 'ALL' : br.name)}
                   style={{
-                    borderLeftColor: ch.color,
-                    backgroundColor: isSelected ? `${ch.color}10` : undefined,
+                    borderLeftColor: br.color,
+                    backgroundColor: isSelected ? `${br.color}10` : undefined,
                   }}
-                  className={`min-h-[96px] rounded-xl border border-slate-200 border-l-4 p-3 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                  className={`rounded-xl border border-slate-200 border-l-4 p-3 text-left transition-all cursor-pointer active:scale-[0.99] ${
                     isSelected
                       ? 'ring-1 ring-blue-500/40 shadow-2xs'
                       : 'bg-white hover:bg-slate-50/70'
                   } ${isDimmed ? 'opacity-50 hover:opacity-85' : 'opacity-100'}`}
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <span className="truncate text-xs font-bold text-slate-800">{ch.label}</span>
-                    <span
-                      className="text-xs font-bold font-mono-num shrink-0"
-                      style={{ color: ch.color }}
-                    >
-                      {ch.sharePct}%
+                    <span className="truncate text-xs font-bold text-slate-900">{br.name}</span>
+                    <span className="text-xs font-bold font-mono-num shrink-0" style={{ color: br.color }}>
+                      {br.sharePct}%
                     </span>
                   </div>
 
                   <div className="mt-1 font-mono-num text-lg sm:text-xl font-extrabold text-slate-900 leading-tight">
-                    {formatINR(ch.sales)}
+                    {formatINR(br.sales)}
                   </div>
 
                   <div className="mt-1.5 flex items-center justify-between gap-1 flex-wrap">
                     <span className="text-xs font-medium text-slate-600 font-mono-num">
-                      {ch.count} ord
+                      {br.count} ord
                     </span>
-                    <DeltaBadge
-                      current={ch.sales}
-                      previous={ch.prevSales}
-                      titlePrefix={comparisonLabel}
-                    />
+                    <DeltaBadge current={br.sales} previous={br.prevSales} titlePrefix={comparisonLabel} />
                   </div>
 
-                  {hasPrevData && ch.prevSales !== null && (
+                  {hasPrevData && br.prevSales !== null && (
                     <div className="mt-1 text-[11px] font-medium text-slate-600 font-mono-num truncate">
-                      {comparisonLabel === 'vs yest' ? 'yest' : 'prev'} {formatINR(ch.prevSales)}
-                      {ch.prevCount !== null ? ` · ${ch.prevCount} ord` : ''}
+                      {comparisonLabel === 'vs yest' ? 'yest' : 'prev'} {formatINR(br.prevSales)}
+                      {br.prevCount !== null ? ` · ${br.prevCount} ord` : ''}
                     </div>
                   )}
-                </button>
+
+                  {/* Mini 4-color Channel Split inside each Brand Card */}
+                  <div className="mt-2.5 pt-2 border-t border-slate-100 space-y-1.5">
+                    <div className="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-slate-100">
+                      {CHANNEL_LANES.map((lane) => {
+                        const val = br.laneSales[lane.key] || 0;
+                        if (val <= 0) return null;
+                        const pct = Math.max(4, Math.round((val / brSalesSafe) * 100));
+                        return (
+                          <div
+                            key={lane.key}
+                            title={`${lane.label}: ${formatINR(val)} (${pct}%)`}
+                            style={{ width: `${pct}%`, backgroundColor: lane.color }}
+                            className="h-full"
+                          />
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] font-mono-num">
+                      {CHANNEL_LANES.map((lane) => {
+                        const val = br.laneSales[lane.key] || 0;
+                        const rawCh = br.laneRawName[lane.key];
+                        return (
+                          <button
+                            key={lane.key}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!rawCh) return;
+                              onSelectBrand(br.name);
+                              onSelectChannel(selectedChannel === rawCh && isSelected ? 'ALL' : rawCh);
+                            }}
+                            disabled={!rawCh}
+                            className={`flex items-center justify-between rounded px-1 py-0.5 text-left transition-colors ${
+                              rawCh ? 'hover:bg-slate-100 cursor-pointer' : 'opacity-45 cursor-default'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-1 text-slate-600 font-semibold">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: lane.color }}
+                              />
+                              {lane.label}
+                            </span>
+                            <span className="font-bold text-slate-900">{formatCompactINR(val)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
               );
             })}
           </div>
