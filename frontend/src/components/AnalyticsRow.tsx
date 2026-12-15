@@ -8,6 +8,9 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
+  PieChart,
+  Pie,
+  Cell,
 } from 'recharts';
 import type { OmsOrder } from '../types';
 import { formatINR, getChannelColor, shortChannelLabel } from '../lib/formatters';
@@ -44,7 +47,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({ orders }) => {
       }));
   }, [orders]);
 
-  const maxChannelSales = channelStats[0]?.sales || 1;
+  const totalChannelSales = channelStats.reduce((s, c) => s + c.sales, 0);
+  const totalChannelOrders = channelStats.reduce((s, c) => s + c.count, 0);
 
   const hourlyData = useMemo(() => {
     const buckets: { hour: number; label: string; orders: number; sales: number }[] = [];
@@ -94,38 +98,56 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({ orders }) => {
             No orders match the current filter.
           </div>
         ) : (
-          <div className="space-y-3.5">
-            {channelStats.map((ch) => {
-              const widthPct = Math.max(4, Math.round((ch.sales / maxChannelSales) * 100));
-              return (
-                <div key={ch.name} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: ch.color }}
-                      />
-                      <span className="font-medium text-slate-800 truncate">{ch.label}</span>
-                      <span className="text-[11px] font-medium text-slate-400">
-                        {ch.sharePct}%
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0 font-mono-num">
-                      <span className="text-slate-500">{ch.count.toLocaleString('en-IN')} orders</span>
-                      <span className="font-semibold text-slate-900 w-24 text-right">
-                        {formatINR(ch.sales)}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="w-full h-3 bg-slate-100 rounded-md overflow-hidden">
-                    <div
-                      className="h-full rounded-md transition-all duration-300"
-                      style={{ width: `${widthPct}%`, backgroundColor: ch.color }}
+          <div className="flex flex-col sm:flex-row items-center gap-5">
+            <div className="relative w-44 h-44 shrink-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={channelStats}
+                    dataKey="sales"
+                    nameKey="label"
+                    innerRadius={52}
+                    outerRadius={76}
+                    paddingAngle={2}
+                  >
+                    {channelStats.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(value: number) => [formatINR(value), 'Gross Sales']}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                <span className="text-sm font-bold text-slate-900 font-mono-num">
+                  {formatINR(totalChannelSales)}
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {totalChannelOrders.toLocaleString('en-IN')} Orders
+                </span>
+              </div>
+            </div>
+
+            <div className="flex-1 w-full space-y-2.5">
+              {channelStats.map((ch) => (
+                <div key={ch.name} className="flex items-center justify-between text-xs gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: ch.color }}
                     />
+                    <span className="font-medium text-slate-800 truncate">{ch.label}</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 font-mono-num">
+                    <span className="text-slate-500">{ch.sharePct}%</span>
+                    <span className="font-semibold text-slate-900">
+                      {formatINR(ch.sales)}
+                    </span>
                   </div>
                 </div>
-              );
-            })}
+              ))}
+            </div>
           </div>
         )}
       </div>

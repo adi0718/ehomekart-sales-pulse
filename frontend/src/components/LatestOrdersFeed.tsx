@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Clock } from 'lucide-react';
 import type { OmsOrder } from '../types';
 import { channelBadgeCode, formatINR, isCancelledOrReturned } from '../lib/formatters';
@@ -7,14 +7,25 @@ interface LatestOrdersFeedProps {
   orders: OmsOrder[];
 }
 
+type FeedWindow = '2h' | '6h' | 'today';
+
 export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders }) => {
+  const [windowMode, setWindowMode] = useState<FeedWindow>('2h');
+
   const recentOrders = useMemo(() => {
-    const twoHoursAgo = Date.now() - 2 * 3600 * 1000;
+    const now = Date.now();
+    const cutoff =
+      windowMode === '2h'
+        ? now - 2 * 3600 * 1000
+        : windowMode === '6h'
+        ? now - 6 * 3600 * 1000
+        : now - 24 * 3600 * 1000;
+
     return orders
       .filter((o) => {
         if (!o.order_date) return false;
         const ts = new Date(o.order_date).getTime();
-        return !Number.isNaN(ts) && ts >= twoHoursAgo;
+        return !Number.isNaN(ts) && ts >= cutoff;
       })
       .sort((a, b) => {
         const ta = a.order_date ? new Date(a.order_date).getTime() : 0;
@@ -22,7 +33,7 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders }) =>
         return tb - ta;
       })
       .slice(0, 12);
-  }, [orders]);
+  }, [orders, windowMode]);
 
   return (
     <section className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs">
@@ -38,7 +49,28 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders }) =>
             {recentOrders.length} recent
           </span>
         </div>
-        <span className="text-[11px] text-slate-400">Live feed • Newest first</span>
+        <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium">
+          {(
+            [
+              ['2h', 'Last 2 Hours'],
+              ['6h', 'Last 6 Hours'],
+              ['today', 'Today'],
+            ] as [FeedWindow, string][]
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setWindowMode(key)}
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                windowMode === key
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {recentOrders.length === 0 ? (
