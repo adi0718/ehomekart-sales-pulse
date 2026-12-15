@@ -81,10 +81,20 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
             query = quote(f'{{"activeShipmentTile":"{tile_key}"}}')
             url = f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={query}"
 
-            page.goto(url, wait_until="domcontentloaded", timeout=60000)
-            if idx > 0:
-                page.reload(wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_timeout(6000)
+            try:
+                with page.expect_response(
+                    lambda r: "orchestrator/graphql" in r.url
+                    and "GetShipmentListByOrderId" in (r.request.post_data or ""),
+                    timeout=18000,
+                ):
+                    if idx == 0:
+                        page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                    else:
+                        page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                        page.reload(wait_until="domcontentloaded", timeout=60000)
+            except Exception:
+                pass
+            page.wait_for_timeout(2000)
 
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
                 browser.close()
