@@ -14,10 +14,209 @@ import {
 import type { OmsOrder, SkuCatalogItem } from '../types';
 import {
   formatINR,
+  getChannelColor,
   getPlaceholderThumb,
   isCancelledOrReturned,
   shortChannelLabel,
 } from '../lib/formatters';
+
+function SkuPlatformBreakdownDrawer({
+  skuCode,
+  orders,
+  skuCatalog,
+}: {
+  skuCode: string;
+  orders: OmsOrder[];
+  skuCatalog: Record<string, SkuCatalogItem>;
+}) {
+  const [expandedVariantKey, setExpandedVariantKey] = useState<string | null>(null);
+
+  const variantGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        channelName: string;
+        channelLabel: string;
+        channelColor: string;
+        platformSku: string;
+        totalQty: number;
+        cancelledQty: number;
+        totalSales: number;
+        items: OmsOrder[];
+      }
+    >();
+
+    for (const ord of orders) {
+      const chName = ord.channel_name || 'Unknown';
+      const platformSku = (ord.channel_sku_raw || ord.listing_sku_code || ord.product_sku_code || 'UNKNOWN').trim();
+      const key = `${chName}:::${platformSku}`;
+      const existing = map.get(key) || {
+        key,
+        channelName: chName,
+        channelLabel: shortChannelLabel(chName),
+        channelColor: getChannelColor(chName),
+        platformSku,
+        totalQty: 0,
+        cancelledQty: 0,
+        totalSales: 0,
+        items: [],
+      };
+      const q = ord.qty || 1;
+      if (isCancelledOrReturned(ord.order_status)) {
+        existing.cancelledQty += q;
+      } else {
+        existing.totalQty += q;
+      }
+      existing.totalSales += ord.total || 0;
+      existing.items.push(ord);
+      map.set(key, existing);
+    }
+
+    return Array.from(map.values()).sort(
+      (a, b) => (b.totalQty + b.cancelledQty) - (a.totalQty + a.cancelledQty) || b.totalSales - a.totalSales
+    );
+  }, [orders]);
+
+  const maxQty = Math.max(...variantGroups.map((v) => v.totalQty + v.cancelledQty), 1);
+
+  return (
+    <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
+      <div className="px-3.5 sm:px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-600">
+        <span>
+          Platform SKU Breakdown for <span className="font-mono text-slate-900">{skuCode}</span> ({variantGroups.length} variant{variantGroups.length === 1 ? '' : 's'})
+        </span>
+        <span className="text-[10px] font-normal text-slate-400">Click any variant to view Order IDs</span>
+      </div>
+
+      <div className="divide-y divide-slate-100">
+        {variantGroups.map((vg) => {
+          const isOpen = expandedVariantKey === vg.key;
+          const displayQty = vg.totalQty + vg.cancelledQty;
+          const barPct = Math.max(8, Math.round((displayQty / maxQty) * 100));
+          const varCat = skuCatalog[vg.platformSku];
+          const varThumb =
+            varCat?.image_url && !varCat.image_url.includes('placehold.co') ? varCat.image_url : '';
+
+          return (
+            <div key={vg.key}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExpandedVariantKey(isOpen ? null : vg.key);
+                }}
+                style={{ borderLeftColor: vg.channelColor }}
+                className={`w-full text-left border-l-4 px-3.5 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+                  isOpen ? 'bg-blue-50/35' : 'hover:bg-slate-50/80'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <span className="text-slate-400 shrink-0">
+                    {isOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  </span>
+
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0"
+                    style={{ backgroundColor: `${vg.channelColor}18`, color: vg.channelColor }}
+                  >
+                    {vg.channelLabel}
+                  </span>
+
+                  {varThumb && (
+                    <img
+                      src={varThumb}
+                      alt={vg.platformSku}
+                      className="w-6 h-6 rounded object-cover border border-slate-200 shrink-0"
+                    />
+                  )}
+
+                  <span className="font-mono font-bold text-slate-900 truncate">{vg.platformSku}</span>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0 ml-auto">
+                  <div className="hidden sm:block w-24 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${barPct}%`, backgroundColor: vg.channelColor }}
+                    />
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-900 font-mono-num font-extrabold text-xs">
+                    × {displayQty}
+                  </span>
+                  <span className="font-mono-num font-semibold text-slate-700 w-20 text-right">
+                    {formatINR(vg.totalSales)}
+                  </span>
+                </div>
+              </button>
+
+              {/* Level 2: Individual Order IDs for this Channel + Platform SKU */}
+              {isOpen && (
+                <div className="bg-slate-50/75 border-t border-slate-100 max-h-60 overflow-y-auto divide-y divide-slate-100 pl-6 sm:pl-9 pr-3.5 sm:pr-4">
+                  {vg.items.map((ord) => {
+                    const cancelled = isCancelledOrReturned(ord.order_status);
+                    return (
+                      <div
+                        key={ord.channel_sub_order_id}
+                        className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-medium text-slate-800">
+                              {ord.channel_order_id || ord.channel_sub_order_id}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                cancelled ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              {ord.order_status}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400">
+                            {ord.order_date
+                              ? new Date(ord.order_date).toLocaleString('en-IN', {
+                                  timeZone: 'Asia/Kolkata',
+                                  dateStyle: 'medium',
+                                  timeStyle: 'short',
+                                })
+                              : '—'}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3 h-3" />
+                            {[ord.buyer_city, ord.buyer_state].filter(Boolean).join(', ') || '—'}
+                          </span>
+                          <span className="hidden sm:inline-flex items-center gap-1">
+                            <Truck className="w-3 h-3" />
+                            {ord.shipping_company || 'Unassigned'}
+                          </span>
+                        </div>
+
+                        {(ord.return_reason || ord.return_sub_reason) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 text-[11px]">
+                            <AlertCircle className="w-3 h-3" />
+                            {[ord.return_reason, ord.return_sub_reason].filter(Boolean).join(' / ')}
+                          </span>
+                        )}
+
+                        <span className="font-mono-num font-semibold text-slate-900">
+                          {formatINR(ord.total)} ×{ord.qty}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 const FIXED_CHANNEL_LANES = [
   { key: 'flex', label: 'Flex', fullName: 'Amazon Flex', color: '#F97316', match: (n: string) => n.toLowerCase().includes('amazon flex') },
@@ -392,29 +591,12 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                 </div>
 
                 {isExpanded && (
-                  <div className="px-3 pb-3 space-y-1.5 bg-slate-50/70 border-t border-slate-100 pt-2">
-                    <div className="text-[10px] font-semibold text-slate-500">
-                      Orders ({row.orders.length})
-                      {row.rawSkus.length > 0 && ` · Raw: ${row.rawSkus.join(', ')}`}
-                    </div>
-                    {row.orders.map((ord) => (
-                      <div
-                        key={ord.channel_sub_order_id}
-                        className="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5 flex items-center justify-between text-[11px]"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-800 truncate">
-                            {shortChannelLabel(ord.channel_name)} · {ord.order_status}
-                          </div>
-                          <div className="text-[10px] text-slate-400 truncate">
-                            {[ord.buyer_city, ord.buyer_state].filter(Boolean).join(', ') || 'India'}
-                          </div>
-                        </div>
-                        <span className="font-mono-num font-bold text-slate-900 shrink-0 ml-2">
-                          {formatINR(ord.total)}
-                        </span>
-                      </div>
-                    ))}
+                  <div className="px-3 pb-3 bg-slate-50/70 border-t border-slate-100 pt-2">
+                    <SkuPlatformBreakdownDrawer
+                      skuCode={row.skuCode}
+                      orders={row.orders}
+                      skuCatalog={skuCatalog}
+                    />
                   </div>
                 )}
               </div>
@@ -577,73 +759,11 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                     {isExpanded && (
                       <tr className="bg-slate-50/70">
                         <td colSpan={7} className="px-5 py-3">
-                          <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
-                            <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] font-semibold text-slate-600">
-                              <span>
-                                Orders for {row.skuCode} ({row.orders.length})
-                                {row.rawSkus.length > 0 && (
-                                  <span className="ml-2 font-normal text-slate-400">
-                                    • Mapped from: {row.rawSkus.join(', ')}
-                                  </span>
-                                )}
-                              </span>
-                            </div>
-                            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
-                              {row.orders.map((ord) => {
-                                const cancelled = isCancelledOrReturned(ord.order_status);
-                                return (
-                                  <div
-                                    key={ord.channel_sub_order_id}
-                                    className="px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-                                  >
-                                    <div>
-                                      <div className="flex items-center gap-2">
-                                        <span className="font-mono font-medium text-slate-800">
-                                          {ord.channel_order_id || ord.channel_sub_order_id}
-                                        </span>
-                                        <span
-                                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                            cancelled ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'
-                                          }`}
-                                        >
-                                          {ord.order_status}
-                                        </span>
-                                      </div>
-                                      <p className="text-[11px] text-slate-400">
-                                        {shortChannelLabel(ord.channel_name)} •{' '}
-                                        {ord.order_date
-                                          ? new Date(ord.order_date).toLocaleString('en-IN', {
-                                              timeZone: 'Asia/Kolkata',
-                                              dateStyle: 'medium',
-                                              timeStyle: 'short',
-                                            })
-                                          : '—'}
-                                      </p>
-                                    </div>
-                                    <div className="flex items-center gap-3 text-[11px] text-slate-500">
-                                      <span className="inline-flex items-center gap-1">
-                                        <MapPin className="w-3 h-3" />
-                                        {[ord.buyer_city, ord.buyer_state].filter(Boolean).join(', ') || '—'}
-                                      </span>
-                                      <span className="inline-flex items-center gap-1">
-                                        <Truck className="w-3 h-3" />
-                                        {ord.shipping_company || 'Unassigned'}
-                                      </span>
-                                    </div>
-                                    {(ord.return_reason || ord.return_sub_reason) && (
-                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 text-[11px]">
-                                        <AlertCircle className="w-3 h-3" />
-                                        {[ord.return_reason, ord.return_sub_reason].filter(Boolean).join(' / ')}
-                                      </span>
-                                    )}
-                                    <span className="font-mono-num font-semibold text-slate-900">
-                                      {formatINR(ord.total)} ×{ord.qty}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
+                          <SkuPlatformBreakdownDrawer
+                            skuCode={row.skuCode}
+                            orders={row.orders}
+                            skuCatalog={skuCatalog}
+                          />
                         </td>
                       </tr>
                     )}
