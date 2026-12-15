@@ -15,10 +15,47 @@ import type { OmsOrder, SkuCatalogItem } from '../types';
 import {
   channelBadgeCode,
   formatINR,
+  getChannelColor,
   getPlaceholderThumb,
   isCancelledOrReturned,
   shortChannelLabel,
 } from '../lib/formatters';
+
+function ChannelSplitChart({ counts }: { counts: Record<string, number> }) {
+  const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  const total = entries.reduce((s, [, c]) => s + c, 0) || 1;
+  return (
+    <div className="w-full min-w-[140px] max-w-[230px] space-y-1">
+      <div className="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-100 gap-px">
+        {entries.map(([chName, count]) => {
+          const pct = Math.max(6, Math.round((count / total) * 100));
+          const color = getChannelColor(chName);
+          return (
+            <div
+              key={chName}
+              title={`${shortChannelLabel(chName)}: ${count} units (${Math.round((count / total) * 100)}%)`}
+              style={{ width: `${pct}%`, backgroundColor: color }}
+              className="h-full transition-all duration-300"
+            />
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono-num">
+        {entries.map(([chName, count]) => {
+          const badge = channelBadgeCode(chName);
+          const color = getChannelColor(chName);
+          return (
+            <span key={chName} className="inline-flex items-center gap-1 text-slate-600 font-semibold">
+              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+              <span>{badge.code}</span>
+              <span className="text-slate-900 font-bold">{count}</span>
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 interface SkuTableProps {
   orders: OmsOrder[];
@@ -253,7 +290,129 @@ export const SkuTable: React.FC<SkuTableProps> = ({
         </div>
       </div>
 
-      <div className="overflow-x-auto">
+      {/* Mobile Visual Card List (Always shows full SKU photo + Channel Split Chart cleanly) */}
+      <div className="md:hidden divide-y divide-slate-100">
+        {filteredAndSorted.length === 0 ? (
+          <div className="py-10 text-center text-xs text-slate-400">
+            No SKUs found for the selected filters.
+          </div>
+        ) : (
+          filteredAndSorted.map((row, idx) => {
+            const isExpanded = expandedSku === row.skuCode;
+            const thumbUrl = row.catalog.image_url || getPlaceholderThumb(row.skuCode);
+            const isMultiPack = row.basePiecesSold > row.unitsSold;
+            const maxSales = Math.max(...filteredAndSorted.map((r) => r.grossSales), 1);
+            const revShareBar = Math.max(4, Math.round((row.grossSales / maxSales) * 100));
+
+            return (
+              <div key={row.skuCode} className="bg-white">
+                <div
+                  onClick={() => setExpandedSku(isExpanded ? null : row.skuCode)}
+                  className={`p-3 space-y-2.5 cursor-pointer transition-colors ${
+                    isExpanded ? 'bg-blue-50/30' : 'active:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEditSku(row.catalog);
+                      }}
+                      className="relative w-12 h-12 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0 cursor-pointer"
+                    >
+                      <img src={thumbUrl} alt={row.skuCode} className="w-full h-full object-cover" />
+                      {idx < 3 && (
+                        <span className="absolute top-0 left-0 px-1 py-0.2 bg-amber-500 text-white text-[9px] font-bold rounded-br-md">
+                          #{idx + 1}
+                        </span>
+                      )}
+                    </button>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-xs text-slate-900 truncate">
+                          {row.skuCode}
+                        </span>
+                        <span className="font-mono-num font-extrabold text-sm text-slate-900 shrink-0">
+                          {formatINR(row.grossSales)}
+                        </span>
+                      </div>
+
+                      <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                        {row.catalog.display_name}
+                      </p>
+
+                      <div className="flex items-center justify-between gap-2 mt-1.5 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {row.brand && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold border border-slate-200">
+                              {row.brand}
+                            </span>
+                          )}
+                          <span className="text-[10px] text-slate-500 font-medium">{row.category}</span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 text-[11px] font-mono-num">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-bold">
+                            {row.unitsSold} {isMultiPack ? `pks (${row.basePiecesSold} pcs)` : 'units'}
+                          </span>
+                          {row.cancelledUnits > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-600 font-semibold text-[10px]">
+                              -{row.cancelledUnits}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Interactive Channel Split Stacked Bar + Relative Revenue Bar */}
+                  <div className="space-y-1.5 pt-0.5">
+                    <ChannelSplitChart counts={row.channelCounts} />
+                    <div className="w-full h-1 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-500/70 rounded-full"
+                        style={{ width: `${revShareBar}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {isExpanded && (
+                  <div className="px-3 pb-3 space-y-1.5 bg-slate-50/70 border-t border-slate-100 pt-2">
+                    <div className="text-[10px] font-semibold text-slate-500">
+                      Orders ({row.orders.length})
+                      {row.rawSkus.length > 0 && ` · Raw: ${row.rawSkus.join(', ')}`}
+                    </div>
+                    {row.orders.map((ord) => (
+                      <div
+                        key={ord.channel_sub_order_id}
+                        className="bg-white rounded-lg border border-slate-200 px-2.5 py-1.5 flex items-center justify-between text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800 truncate">
+                            {shortChannelLabel(ord.channel_name)} · {ord.order_status}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {[ord.buyer_city, ord.buyer_state].filter(Boolean).join(', ') || 'India'}
+                          </div>
+                        </div>
+                        <span className="font-mono-num font-bold text-slate-900 shrink-0 ml-2">
+                          {formatINR(ord.total)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop Visual Table */}
+      <div className="hidden md:block overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-50/90 border-b border-slate-200 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
@@ -305,10 +464,12 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                 </td>
               </tr>
             ) : (
-              filteredAndSorted.map((row) => {
+              filteredAndSorted.map((row, idx) => {
                 const isExpanded = expandedSku === row.skuCode;
                 const thumbUrl = row.catalog.image_url || getPlaceholderThumb(row.skuCode);
                 const isMultiPack = row.basePiecesSold > row.unitsSold;
+                const maxSales = Math.max(...filteredAndSorted.map((r) => r.grossSales), 1);
+                const revShareBar = Math.max(4, Math.round((row.grossSales / maxSales) * 100));
 
                 return (
                   <React.Fragment key={row.skuCode}>
@@ -330,15 +491,20 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                               onEditSku(row.catalog);
                             }}
                             title="Click to update SKU image or COGS"
-                            className="relative group w-10 h-10 rounded-lg border border-slate-200 bg-slate-50 overflow-hidden shrink-0 cursor-pointer"
+                            className="relative group w-11 h-11 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0 cursor-pointer"
                           >
                             <img src={thumbUrl} alt={row.skuCode} className="w-full h-full object-cover" />
+                            {idx < 3 && (
+                              <span className="absolute top-0 left-0 px-1 bg-amber-500 text-white text-[9px] font-bold rounded-br-md">
+                                #{idx + 1}
+                              </span>
+                            )}
                             <span className="absolute inset-0 bg-slate-900/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
                               <Pencil className="w-3 h-3" />
                             </span>
                           </button>
                           <div className="min-w-0">
-                            <div className="font-mono font-semibold text-slate-900 text-xs">{row.skuCode}</div>
+                            <div className="font-mono font-bold text-slate-900 text-xs">{row.skuCode}</div>
                             <p className="text-[11px] text-slate-400 truncate max-w-[220px]" title={row.catalog.display_name}>
                               {row.catalog.display_name}
                             </p>
@@ -358,21 +524,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                       </td>
 
                       <td className="py-2.5 px-2">
-                        <div className="flex flex-wrap items-center gap-1">
-                          {Object.entries(row.channelCounts).map(([chName, count]) => {
-                            const badge = channelBadgeCode(chName);
-                            return (
-                              <span
-                                key={chName}
-                                title={chName}
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border ${badge.colorClass}`}
-                              >
-                                <span>{badge.code}</span>
-                                <span className="font-mono-num font-bold">{count}</span>
-                              </span>
-                            );
-                          })}
-                        </div>
+                        <ChannelSplitChart counts={row.channelCounts} />
                       </td>
 
                       <td className="py-2.5 px-2 text-right font-mono-num font-semibold text-slate-900 tabular-nums">
@@ -400,7 +552,13 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                       </td>
 
                       <td className="py-2.5 pl-2 pr-4 text-right font-mono-num font-semibold text-slate-900 tabular-nums">
-                        {formatINR(row.grossSales)}
+                        <div>{formatINR(row.grossSales)}</div>
+                        <div className="w-20 h-1 bg-slate-100 rounded-full overflow-hidden ml-auto mt-1">
+                          <div
+                            className="h-full bg-indigo-500/75 rounded-full"
+                            style={{ width: `${revShareBar}%` }}
+                          />
+                        </div>
                       </td>
                     </tr>
 

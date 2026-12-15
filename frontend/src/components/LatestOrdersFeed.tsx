@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react';
+import { Flame, Sparkles } from 'lucide-react';
 import type { OmsOrder, SkuCatalogItem } from '../types';
 import {
-  channelBadgeCode,
   formatINR,
+  getChannelColor,
   getPlaceholderThumb,
   isCancelledOrReturned,
-  normalizePaymentType,
   shortChannelLabel,
 } from '../lib/formatters';
 
@@ -19,7 +19,7 @@ type FeedWindow = '2h' | '6h' | 'today';
 export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuCatalog }) => {
   const [windowMode, setWindowMode] = useState<FeedWindow>('2h');
 
-  const recentOrders = useMemo(() => {
+  const { recentOrders, totalWindowValue } = useMemo(() => {
     const now = Date.now();
     const cutoff =
       windowMode === '2h'
@@ -28,7 +28,7 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
         ? now - 6 * 3600 * 1000
         : now - 24 * 3600 * 1000;
 
-    return orders
+    const list = orders
       .filter((o) => {
         if (!o.order_date) return false;
         const ts = new Date(o.order_date).getTime();
@@ -40,26 +40,30 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
         return tb - ta;
       })
       .slice(0, 20);
+
+    const val = list.reduce((s, o) => s + (o.total || 0), 0);
+    return { recentOrders: list, totalWindowValue: val };
   }, [orders, windowMode]);
 
   return (
     <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
-      <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Latest Orders ({windowMode === '2h' ? 'Last 2 Hours' : windowMode === '6h' ? 'Last 6 Hours' : 'Today'})
+      <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+            Latest Orders ({windowMode === '2h' ? '2h' : windowMode === '6h' ? '6h' : 'Today'})
           </h2>
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-            {recentOrders.length} Orders Live
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-mono-num">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            {recentOrders.length} live · {formatINR(totalWindowValue)}
           </span>
         </div>
 
         <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium">
           {(
             [
-              ['2h', 'Last 2 Hours'],
-              ['6h', 'Last 6 Hours'],
+              ['2h', '2H'],
+              ['6h', '6H'],
               ['today', 'Today'],
             ] as [FeedWindow, string][]
           ).map(([key, label]) => (
@@ -84,24 +88,21 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
           No orders recorded in this time window for the current filter.
         </div>
       ) : (
-        <div className="max-h-72 overflow-y-auto overflow-x-auto pt-0">
-          <div className="min-w-[820px]">
-            {/* Sticky CSS Grid Header */}
-            <div className="sticky top-0 z-10 grid grid-cols-[128px_168px_104px_1fr_130px_72px_84px_82px] items-center gap-2 px-4 py-1.5 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+        <div className="max-h-72 overflow-y-auto">
+          {/* Desktop Compact 5-Column Layout */}
+          <div className="hidden md:block">
+            <div className="sticky top-0 z-10 grid grid-cols-[135px_115px_1fr_95px_90px] items-center gap-2 px-4 py-1.5 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
               <span>Time</span>
-              <span>Order ID</span>
               <span>Channel</span>
               <span>Mapped EK-SKU</span>
-              <span>City / State</span>
-              <span>Payment</span>
               <span>Status</span>
               <span className="text-right">Amount</span>
             </div>
 
             <div className="divide-y divide-slate-100">
               {recentOrders.map((o) => {
-                const badge = channelBadgeCode(o.channel_name);
                 const cancelled = isCancelledOrReturned(o.order_status);
+                const chColor = getChannelColor(o.channel_name);
                 const dt = o.order_date ? new Date(o.order_date) : null;
                 const minsAgo = dt ? Math.max(1, Math.round((Date.now() - dt.getTime()) / 60000)) : 0;
                 const istTime = dt
@@ -112,12 +113,7 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                       hour12: true,
                     })
                   : '';
-                const dotClass =
-                  minsAgo <= 15
-                    ? 'bg-emerald-500 animate-pulse'
-                    : minsAgo <= 60
-                    ? 'bg-emerald-400'
-                    : 'bg-slate-300';
+                const isFresh = minsAgo <= 15;
                 const skuKey = o.product_sku_code || '';
                 const baseKey = skuKey.split(' | ')[0];
                 const rawKey = o.channel_sku_raw || '';
@@ -127,60 +123,57 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                   (rawCat?.image_url && !rawCat.image_url.includes('placehold.co') ? rawCat.image_url : '') ||
                   cat?.image_url ||
                   getPlaceholderThumb(skuKey);
-                const cityState = [o.buyer_city, o.buyer_state].filter(Boolean).join(', ') || '—';
-                const payLabel = normalizePaymentType(o.order_type);
 
                 return (
                   <div
                     key={o.channel_sub_order_id}
-                    className="grid grid-cols-[128px_168px_104px_1fr_130px_72px_84px_82px] items-center gap-2 px-4 py-2 text-xs hover:bg-slate-50/70"
+                    className="grid grid-cols-[135px_115px_1fr_95px_90px] items-center gap-2 px-4 py-1.5 text-xs hover:bg-slate-50/80 transition-colors"
+                    style={{ borderLeft: `3px solid ${chColor}` }}
                   >
                     <span className="flex items-center gap-1.5 text-[11px] font-mono-num text-slate-500 truncate">
-                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClass}`} />
-                      {minsAgo < 60 ? `${minsAgo}m` : `${Math.floor(minsAgo / 60)}h ${minsAgo % 60}m`} • {istTime}
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          isFresh ? 'bg-emerald-500 animate-ping' : minsAgo <= 60 ? 'bg-emerald-400' : 'bg-slate-300'
+                        }`}
+                      />
+                      <span>
+                        {minsAgo < 60 ? `${minsAgo}m` : `${Math.floor(minsAgo / 60)}h ${minsAgo % 60}m`} · {istTime}
+                      </span>
                     </span>
 
-                    <span className="font-mono text-[11px] text-slate-500 truncate">
-                      #{o.channel_order_id || o.channel_sub_order_id}
-                    </span>
-
-                    <span>
-                      <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-medium border ${badge.colorClass}`}>
+                    <span className="truncate">
+                      <span
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                        style={{ backgroundColor: `${chColor}16`, color: chColor }}
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: chColor }} />
                         {shortChannelLabel(o.channel_name)}
                       </span>
                     </span>
 
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <img
                         src={thumb}
                         alt={skuKey}
-                        className="w-6 h-6 rounded object-cover border border-slate-200 bg-slate-50 shrink-0"
+                        className="w-8 h-8 rounded-lg object-cover border border-slate-200 bg-slate-50 shrink-0"
                       />
-                      <span className="font-mono font-semibold text-slate-900 truncate">{skuKey}</span>
+                      <span className="font-mono font-bold text-slate-900 truncate">{skuKey}</span>
+                      {(o.qty || 1) > 1 && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold font-mono-num shrink-0">
+                          ×{o.qty}
+                        </span>
+                      )}
                       {o.brand && (
                         <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold shrink-0">
                           {o.brand}
                         </span>
                       )}
+                      {isFresh && <Flame className="w-3.5 h-3.5 text-orange-500 shrink-0" />}
                     </div>
 
-                    <span className="text-[11px] text-slate-500 truncate">{cityState}</span>
-
                     <span>
                       <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                          payLabel === 'COD'
-                            ? 'bg-amber-50 text-amber-700'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        {payLabel}
-                      </span>
-                    </span>
-
-                    <span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                           cancelled ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'
                         }`}
                       >
@@ -195,6 +188,83 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                 );
               })}
             </div>
+          </div>
+
+          {/* Mobile Compact Visual Card Feed (Prominent SKU Photo, Zero Clipped Text) */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {recentOrders.map((o) => {
+              const cancelled = isCancelledOrReturned(o.order_status);
+              const chColor = getChannelColor(o.channel_name);
+              const dt = o.order_date ? new Date(o.order_date) : null;
+              const minsAgo = dt ? Math.max(1, Math.round((Date.now() - dt.getTime()) / 60000)) : 0;
+              const isFresh = minsAgo <= 15;
+              const skuKey = o.product_sku_code || '';
+              const baseKey = skuKey.split(' | ')[0];
+              const rawKey = o.channel_sku_raw || '';
+              const rawCat = rawKey ? skuCatalog[rawKey] : undefined;
+              const cat = skuCatalog[skuKey] || skuCatalog[baseKey];
+              const thumb =
+                (rawCat?.image_url && !rawCat.image_url.includes('placehold.co') ? rawCat.image_url : '') ||
+                cat?.image_url ||
+                getPlaceholderThumb(skuKey);
+
+              return (
+                <div
+                  key={o.channel_sub_order_id}
+                  className="flex items-center gap-2.5 px-3 py-2"
+                  style={{ borderLeft: `3px solid ${chColor}` }}
+                >
+                  <div className="relative shrink-0">
+                    <img
+                      src={thumb}
+                      alt={skuKey}
+                      className="w-10 h-10 rounded-lg object-cover border border-slate-200 bg-slate-50"
+                    />
+                    {isFresh && (
+                      <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white animate-pulse" />
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-bold text-xs text-slate-900 truncate">{skuKey}</span>
+                      {(o.qty || 1) > 1 && (
+                        <span className="px-1 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[9px] font-bold font-mono-num shrink-0">
+                          ×{o.qty}
+                        </span>
+                      )}
+                      {o.brand && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-semibold shrink-0">
+                          {o.brand}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 mt-1 flex-wrap text-[10px]">
+                      <span
+                        className="px-1.5 py-0.5 rounded-full font-semibold"
+                        style={{ backgroundColor: `${chColor}16`, color: chColor }}
+                      >
+                        {shortChannelLabel(o.channel_name)}
+                      </span>
+                      <span className="text-slate-400 font-mono-num">
+                        {minsAgo < 60 ? `${minsAgo}m ago` : `${Math.floor(minsAgo / 60)}h ${minsAgo % 60}m ago`}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full font-semibold ${
+                          cancelled ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {o.order_status}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0 font-mono-num">
+                    <div className="text-xs font-extrabold text-slate-900">{formatINR(o.total)}</div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
