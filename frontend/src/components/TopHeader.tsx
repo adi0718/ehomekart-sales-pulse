@@ -5,8 +5,10 @@ import {
   LogOut,
   RefreshCw,
   Palette,
+  BarChart3,
+  Zap,
 } from 'lucide-react';
-import type { DateRangePreset, StatusFilterMode } from '../types';
+import type { DashboardTab, DateRangePreset, StatusFilterMode } from '../types';
 import { formatRelativeTime, getNextSyncLabel, shortChannelLabel } from '../lib/formatters';
 
 export type DashboardTheme = 'cloud' | 'midnight' | 'emerald' | 'ivory';
@@ -17,6 +19,9 @@ interface ChannelOption {
 }
 
 interface TopHeaderProps {
+  activeTab: DashboardTab;
+  onTabChange: (tab: DashboardTab) => void;
+  adsLogsTodayCount?: number;
   lastSyncedAt: string | null;
   datePreset: DateRangePreset;
   onDatePresetChange: (preset: DateRangePreset) => void;
@@ -43,6 +48,9 @@ interface TopHeaderProps {
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
+  activeTab,
+  onTabChange,
+  adsLogsTodayCount = 0,
   lastSyncedAt,
   datePreset,
   onDatePresetChange,
@@ -82,7 +90,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6">
         {/* Row 1: Brand, Sync Status, Controls, Theme Switcher */}
         <div className="min-h-12 py-1.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <img
               src="/ehomekart-logo.png"
               alt="eHomeKart"
@@ -90,9 +98,41 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             />
             <div className="flex items-baseline gap-1.5">
               <span className="text-xs sm:text-sm font-bold text-slate-700 tracking-tight">Sales Pulse</span>
-              <span className="hidden md:inline text-[11px] text-slate-400">
+              <span className="hidden lg:inline text-[11px] text-slate-400">
                 • {isDemoMode ? 'Demo Mode' : 'Supabase Live'}
               </span>
+            </div>
+
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 ml-1">
+              <button
+                type="button"
+                onClick={() => onTabChange('sales')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                  activeTab === 'sales'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <BarChart3 className="w-3 h-3" />
+                <span>Sales</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onTabChange('ads')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                  activeTab === 'ads'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Zap className="w-3 h-3 text-orange-500" />
+                <span>Ads Bot</span>
+                {adsLogsTodayCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-orange-100 text-orange-700 text-[9px] font-mono-num">
+                    {adsLogsTodayCount}
+                  </span>
+                )}
+              </button>
             </div>
           </div>
 
@@ -222,7 +262,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Merged Channels + Brands Single Compact Filter Bar */}
+        {/* Row 2: Merged Channels + Brands Single Compact Filter Bar (Sales tab only) */}
+        {activeTab === 'sales' && (
         <div className="py-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 overflow-x-auto">
             <span className="text-[11px] font-medium text-slate-400 shrink-0">Channels:</span>
@@ -287,6 +328,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             </>
           )}
         </div>
+        )}
       </div>
     </header>
   );

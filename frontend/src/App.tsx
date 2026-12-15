@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import type { DateRangePreset, OmsOrder, SkuCatalogItem, StatusFilterMode } from './types';
+import type { AdsBudgetLog, DashboardTab, DateRangePreset, OmsOrder, SkuCatalogItem, StatusFilterMode } from './types';
 import {
+  fetchAdsBudgetLogsFromSupabase,
   fetchOrdersFromSupabase,
   fetchSkuCatalogFromSupabase,
   isSupabaseConfigured,
@@ -19,6 +20,7 @@ import { SummaryStrip } from './components/SummaryStrip';
 import { LatestOrdersFeed } from './components/LatestOrdersFeed';
 import { SkuTable } from './components/SkuTable';
 import { SkuModal } from './components/SkuModal';
+import { AdsBudgetLogTab } from './components/AdsBudgetLogTab';
 
 function getIstDateString(date: Date): string {
   const istMs = date.getTime() + 5.5 * 3600 * 1000;
@@ -31,6 +33,8 @@ export function App() {
   const [demoMode, setDemoMode] = useState(!isSupabaseConfigured);
 
   const [orders, setOrders] = useState<OmsOrder[]>([]);
+  const [adsLogs, setAdsLogs] = useState<AdsBudgetLog[]>([]);
+  const [activeTab, setActiveTab] = useState<DashboardTab>('sales');
   const [skuCatalog, setSkuCatalog] = useState<Record<string, SkuCatalogItem>>(SEEDED_SKUS);
   const [isLoading, setIsLoading] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -96,11 +100,13 @@ export function App() {
     setIsLoading(true);
     setErrorBanner(null);
     try {
-      const [fetchedOrders, fetchedSkus] = await Promise.all([
+      const [fetchedOrders, fetchedSkus, fetchedAdsLogs] = await Promise.all([
         fetchOrdersFromSupabase(),
         fetchSkuCatalogFromSupabase(),
+        fetchAdsBudgetLogsFromSupabase(),
       ]);
       setOrders(fetchedOrders);
+      setAdsLogs(fetchedAdsLogs);
       const skuMap: Record<string, SkuCatalogItem> = { ...SEEDED_SKUS };
       for (const s of fetchedSkus) {
         skuMap[s.product_sku_code] = s;
@@ -137,6 +143,16 @@ export function App() {
           debounceTimer = setTimeout(() => {
             loadFromSupabase();
           }, 1500);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ads_budget_logs' },
+        () => {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            loadFromSupabase();
+          }, 1000);
         }
       )
       .subscribe();
@@ -205,6 +221,11 @@ export function App() {
       return true;
     });
   }, [orders, datePreset, customStart, customEnd]);
+
+  const adsLogsTodayCount = useMemo(() => {
+    const todayStr = getIstDateString(new Date());
+    return adsLogs.filter((l) => l.run_date_ist === todayStr && !l.dry_run && l.status === 'success').length;
+  }, [adsLogs]);
 
   const channelOptions = useMemo(() => {
     const base =
@@ -324,6 +345,9 @@ export function App() {
   return (
     <div className="min-h-screen flex flex-col">
       <TopHeader
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        adsLogsTodayCount={adsLogsTodayCount}
         lastSyncedAt={lastSyncedAt}
         datePreset={datePreset}
         onDatePresetChange={setDatePreset}
@@ -369,42 +393,48 @@ export function App() {
           </div>
         )}
 
-        <ChannelHero
-          orders={heroChannelOrders}
-          previousOrders={previousHeroOrders}
-          comparisonLabel={comparisonLabel}
-          selectedChannel={selectedChannel}
-          onSelectChannel={setSelectedChannel}
-        />
+        {activeTab === 'ads' ? (
+          <AdsBudgetLogTab logs={adsLogs} isLoading={isLoading} />
+        ) : (
+          <>
+            <ChannelHero
+              orders={heroChannelOrders}
+              previousOrders={previousHeroOrders}
+              comparisonLabel={comparisonLabel}
+              selectedChannel={selectedChannel}
+              onSelectChannel={setSelectedChannel}
+            />
 
-        <KpiRow
-          filteredOrders={finalOrders}
-          allDateChannelOrders={channelFilteredOrders}
-          skuCatalog={skuCatalog}
-        />
+            <KpiRow
+              filteredOrders={finalOrders}
+              allDateChannelOrders={channelFilteredOrders}
+              skuCatalog={skuCatalog}
+            />
 
-        <AnalyticsRow
-          orders={finalOrders}
-          datePreset={datePreset}
-          onSelectCategory={(cat) => setSelectedCategory(cat)}
-        />
+            <AnalyticsRow
+              orders={finalOrders}
+              datePreset={datePreset}
+              onSelectCategory={(cat) => setSelectedCategory(cat)}
+            />
 
-        <SummaryStrip
-          orders={finalOrders}
-          onFilterUnmapped={() => setUnmappedOnly(true)}
-        />
+            <SummaryStrip
+              orders={finalOrders}
+              onFilterUnmapped={() => setUnmappedOnly(true)}
+            />
 
-        <LatestOrdersFeed orders={finalOrders} skuCatalog={skuCatalog} />
+            <LatestOrdersFeed orders={finalOrders} skuCatalog={skuCatalog} />
 
-        <SkuTable
-          orders={finalOrders}
-          skuCatalog={skuCatalog}
-          onEditSku={(sku) => setEditingSku(sku)}
-          externalCategory={selectedCategory}
-          onClearExternalCategory={() => setSelectedCategory('ALL')}
-          unmappedOnly={unmappedOnly}
-          onToggleUnmappedOnly={setUnmappedOnly}
-        />
+            <SkuTable
+              orders={finalOrders}
+              skuCatalog={skuCatalog}
+              onEditSku={(sku) => setEditingSku(sku)}
+              externalCategory={selectedCategory}
+              onClearExternalCategory={() => setSelectedCategory('ALL')}
+              unmappedOnly={unmappedOnly}
+              onToggleUnmappedOnly={setUnmappedOnly}
+            />
+          </>
+        )}
       </main>
 
       {editingSku && (

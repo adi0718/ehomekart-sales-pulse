@@ -1,0 +1,87 @@
+name: eHomeKart Amazon Ads Budget Manager
+
+on:
+  schedule:
+    # 12:01 AM IST daily reset = 18:31 UTC -> Set all Enabled campaigns to ₹100
+    - cron: '31 18 * * *'
+    # Every 30 mins IST (+10% before 2:00 PM IST, +6% from 2:00 PM IST onwards)
+    - cron: '0,30 0-17,19-23 * * *'
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'auto (time-based), reset (₹100 all Enabled), boost (+10% < 2PM / +6% >= 2PM)'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - boost
+          - reset
+      dry_run:
+        description: 'Test without clicking Save changes'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  manage-ads-budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'scraper/requirements.txt'
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('scraper/requirements.txt') }}
+
+      - name: Install Python dependencies & Playwright
+        run: |
+          pip install -r scraper/requirements.txt
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium --with-deps
+          else
+            playwright install-deps chromium
+          fi
+
+      - name: Run Amazon Ads Budget Bot
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          if [ -z "$AMAZON_SESSION_JSON" ]; then
+            echo "::error::AMAZON_SESSION_JSON secret is not set."
+            exit 1
+          fi
+
+          MODE="${INPUT_MODE:-auto}"
+          if [ "${{ github.event.schedule }}" = "31 18 * * *" ]; then
+            MODE="reset"
+          fi
+
+          EXTRA_ARGS=""
+          if [ "$DRY_RUN" = "true" ]; then
+            EXTRA_ARGS="--dry-run"
+          fi
+
+          echo "Running Amazon Ads Budget Bot mode=$MODE $EXTRA_ARGS"
+          python scraper/ads_budget_bot.py --mode "$MODE" $EXTRA_ARGS
+
+      - name: Clean up temporary session file
+        if: always()
+        run: rm -f scraper/_tmp_ads_session.json scraper/amazon_session.json

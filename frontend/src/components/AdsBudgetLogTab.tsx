@@ -1,0 +1,422 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  Zap,
+  Moon,
+  TrendingUp,
+  Activity,
+  MinusCircle,
+} from 'lucide-react';
+import type { AdsBudgetLog } from '../types';
+
+interface AdsBudgetLogTabProps {
+  logs: AdsBudgetLog[];
+  isLoading: boolean;
+}
+
+type LogWindow = 'today' | 'yesterday' | '7d';
+
+function getIstDateStr(date: Date): string {
+  return new Date(date.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function getIstHourMinute(date: Date): { hour: number; minute: number } {
+  const ist = new Date(date.getTime() + 5.5 * 3600 * 1000);
+  return { hour: ist.getUTCHours(), minute: ist.getUTCMinutes() };
+}
+
+function formatIstTime(isoStr: string): string {
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return isoStr;
+  return d.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function formatIstDateShort(dateStr: string): string {
+  if (!dateStr) return '';
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return dateStr;
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+
+export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({ logs, isLoading }) => {
+  const [windowFilter, setWindowFilter] = useState<LogWindow>('today');
+
+  const now = new Date();
+  const todayIst = getIstDateStr(now);
+  const yesterdayIst = getIstDateStr(new Date(now.getTime() - 86400000));
+  const sevenDaysAgoIst = getIstDateStr(new Date(now.getTime() - 6 * 86400000));
+  const { hour: istHour, minute: istMinute } = getIstHourMinute(now);
+
+  const isMorningPhase = istHour < 14;
+  const activePct = isMorningPhase ? 10 : 6;
+  const minsToNext30m = istMinute < 30 ? 30 - istMinute : 60 - istMinute;
+
+  const todayLogs = useMemo(
+    () => logs.filter((l) => l.run_date_ist === todayIst && !l.dry_run),
+    [logs, todayIst]
+  );
+
+  const todayResetLog = useMemo(
+    () => todayLogs.find((l) => l.mode === 'reset' && l.status === 'success') || null,
+    [todayLogs]
+  );
+
+  const todayBoostActions = useMemo(
+    () => todayLogs.filter((l) => l.mode === 'boost' && l.status === 'success'),
+    [todayLogs]
+  );
+
+  const totalCampaignsBoostedToday = useMemo(
+    () => todayBoostActions.reduce((s, l) => s + (l.campaigns_count || 0), 0),
+    [todayBoostActions]
+  );
+
+  const latestLog = useMemo(() => logs.find((l) => !l.dry_run) || logs[0] || null, [logs]);
+
+  const filteredLogs = useMemo(() => {
+    return logs.filter((l) => {
+      if (windowFilter === 'today') return l.run_date_ist === todayIst;
+      if (windowFilter === 'yesterday') return l.run_date_ist === yesterdayIst;
+      return l.run_date_ist >= sevenDaysAgoIst;
+    });
+  }, [logs, windowFilter, todayIst, yesterdayIst, sevenDaysAgoIst]);
+
+  const renderStatusBadge = (status: string, dryRun: boolean) => {
+    if (dryRun || status === 'dry_run') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
+          Dry Run
+        </span>
+      );
+    }
+    if (status === 'success') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
+          <CheckCircle2 className="w-3 h-3" />
+          Updated
+        </span>
+      );
+    }
+    if (status === 'no_action') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
+          <MinusCircle className="w-3 h-3" />
+          0 OOB
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700">
+        <AlertTriangle className="w-3 h-3" />
+        Error
+      </span>
+    );
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* Top 4 Summary Cards */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {/* Card 1: Midnight Reset (12:01 AM IST) */}
+        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span className="flex items-center gap-1.5">
+              <Moon className="w-3.5 h-3.5 text-indigo-500" />
+              12:01 AM Reset (₹100)
+            </span>
+            {todayResetLog ? (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
+                Done Today
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700">
+                Scheduled 12:01 AM
+              </span>
+            )}
+          </div>
+          <div className="mt-2 text-lg font-bold text-slate-900 font-mono-num">
+            {todayResetLog
+              ? `${formatIstTime(todayResetLog.run_at)} · ₹100`
+              : 'Waiting 12:01 AM'}
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500 truncate">
+            {todayResetLog
+              ? `Reset ${todayResetLog.campaigns_count} enabled campaigns to ₹100`
+              : 'Clears Out-of-budget filter & sets all Enabled to ₹100'}
+          </p>
+        </div>
+
+        {/* Card 2: Current Active Tiered Rule */}
+        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span className="flex items-center gap-1.5">
+              <Zap className="w-3.5 h-3.5 text-orange-500" />
+              Active 30m Boost Rule
+            </span>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 font-mono-num">
+              Next in {minsToNext30m}m
+            </span>
+          </div>
+          <div className="mt-2 text-lg font-bold text-slate-900 font-mono-num">
+            +{activePct}% every 30 min
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500">
+            {isMorningPhase
+              ? 'Pre-2:00 PM IST phase (+10% on Out of budget)'
+              : 'Post-2:00 PM IST phase (+6% on Out of budget)'}
+          </p>
+        </div>
+
+        {/* Card 3: Updates Executed Today */}
+        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span className="flex items-center gap-1.5">
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+              Updates Today
+            </span>
+            <span className="text-[11px] font-mono-num text-slate-400">
+              {todayLogs.length} runs
+            </span>
+          </div>
+          <div className="mt-2 text-lg font-bold text-slate-900 font-mono-num">
+            {todayBoostActions.length} Boosts · {totalCampaignsBoostedToday} Campaigns
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Account: <span className="font-semibold text-slate-700">ehomekart AMS</span>
+          </p>
+        </div>
+
+        {/* Card 4: Last Run Status */}
+        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span className="flex items-center gap-1.5">
+              <Activity className="w-3.5 h-3.5 text-blue-600" />
+              Latest Check Status
+            </span>
+            {latestLog && renderStatusBadge(latestLog.status, latestLog.dry_run)}
+          </div>
+          <div className="mt-2 text-lg font-bold text-slate-900 font-mono-num">
+            {latestLog ? formatIstTime(latestLog.run_at) : isLoading ? 'Loading...' : 'No runs yet'}
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500 truncate" title={latestLog?.message || ''}>
+            {latestLog?.message || 'Cloud worker runs every 30 min & 12:01 AM IST'}
+          </p>
+        </div>
+      </section>
+
+      {/* Daily Automation Rule Schedule Bar */}
+      <section className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <h3 className="text-xs font-semibold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5 text-slate-500" />
+            Daily Automation Schedule (IST)
+          </h3>
+          <span className="text-[11px] text-slate-400">
+            ehomekart AMS · Auto-logged to Supabase
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+          <div
+            className={`rounded-lg border px-3 py-2 flex items-center justify-between text-xs ${
+              todayResetLog
+                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                : 'bg-slate-50 border-slate-200 text-slate-700'
+            }`}
+          >
+            <div>
+              <div className="font-bold">12:01 AM Daily Reset</div>
+              <div className="text-[11px] opacity-80">All Enabled → Set budget to ₹100</div>
+            </div>
+            <span className="font-mono-num text-[11px] font-bold">
+              {todayResetLog ? '✓ Done' : '00:01 IST'}
+            </span>
+          </div>
+
+          <div
+            className={`rounded-lg border px-3 py-2 flex items-center justify-between text-xs ${
+              isMorningPhase
+                ? 'bg-amber-50 border-amber-300 text-amber-900 ring-1 ring-amber-300/60'
+                : 'bg-slate-50 border-slate-200 text-slate-600'
+            }`}
+          >
+            <div>
+              <div className="font-bold">12:30 AM – 1:30 PM (Pre-2 PM)</div>
+              <div className="text-[11px] opacity-80">Out of budget → +10% every 30 min</div>
+            </div>
+            <span className="font-mono-num text-[11px] font-bold">
+              {isMorningPhase ? '● ACTIVE' : '+10%'}
+            </span>
+          </div>
+
+          <div
+            className={`rounded-lg border px-3 py-2 flex items-center justify-between text-xs ${
+              !isMorningPhase
+                ? 'bg-orange-50 border-orange-300 text-orange-900 ring-1 ring-orange-300/60'
+                : 'bg-slate-50 border-slate-200 text-slate-600'
+            }`}
+          >
+            <div>
+              <div className="font-bold">2:00 PM – 11:30 PM (Post-2 PM)</div>
+              <div className="text-[11px] opacity-80">Out of budget → +6% every 30 min</div>
+            </div>
+            <span className="font-mono-num text-[11px] font-bold">
+              {!isMorningPhase ? '● ACTIVE' : '+6%'}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Activity Log of the Day */}
+      <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Amazon Ads Budget Log ({filteredLogs.length})
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              Every 12:01 AM reset & 30-minute out-of-budget adjustment recorded automatically
+            </p>
+          </div>
+
+          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium">
+            {(
+              [
+                ['today', 'Today'],
+                ['yesterday', 'Yesterday'],
+                ['7d', 'Last 7 Days'],
+              ] as [LogWindow, string][]
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setWindowFilter(k)}
+                className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                  windowFilter === k
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filteredLogs.length === 0 ? (
+          <div className="py-10 px-4 text-center text-xs text-slate-400">
+            No Amazon Ads budget runs recorded for this day yet. Updates will appear here automatically after the next 30-minute or 12:01 AM IST run.
+          </div>
+        ) : (
+          <>
+            {/* Mobile Compact Cards */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {filteredLogs.map((log) => (
+                <div key={log.id} className="p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono-num font-bold text-xs text-slate-900">
+                        {formatIstTime(log.run_at)}
+                      </span>
+                      {windowFilter === '7d' && (
+                        <span className="text-[10px] text-slate-400">
+                          ({formatIstDateShort(log.run_date_ist)})
+                        </span>
+                      )}
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                          log.mode === 'reset'
+                            ? 'bg-indigo-50 text-indigo-700'
+                            : log.rule_label.includes('10%')
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-orange-50 text-orange-700'
+                        }`}
+                      >
+                        {log.rule_label}
+                      </span>
+                    </div>
+                    {renderStatusBadge(log.status, log.dry_run)}
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800">{log.budget_action}</span>
+                    <span className="font-mono-num font-bold text-slate-900">
+                      {log.campaigns_count} campaigns
+                    </span>
+                  </div>
+
+                  {log.message && (
+                    <p className="text-[11px] text-slate-500">{log.message}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="py-2.5 pl-4 pr-2">Time (IST)</th>
+                    <th className="py-2.5 px-2">Schedule Rule</th>
+                    <th className="py-2.5 px-2">Action Applied</th>
+                    <th className="py-2.5 px-2 text-right">Campaigns</th>
+                    <th className="py-2.5 px-2">Status</th>
+                    <th className="py-2.5 pl-2 pr-4">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {filteredLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 pl-4 pr-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
+                        {formatIstTime(log.run_at)}
+                        {windowFilter === '7d' && (
+                          <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                            {formatIstDateShort(log.run_date_ist)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2 whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            log.mode === 'reset'
+                              ? 'bg-indigo-50 text-indigo-700'
+                              : log.rule_label.includes('10%')
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-orange-50 text-orange-700'
+                          }`}
+                        >
+                          {log.rule_label}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-2 font-semibold text-slate-800 whitespace-nowrap">
+                        {log.budget_action}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono-num font-bold text-slate-900 tabular-nums">
+                        {log.campaigns_count.toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2.5 px-2 whitespace-nowrap">
+                        {renderStatusBadge(log.status, log.dry_run)}
+                      </td>
+                      <td className="py-2.5 pl-2 pr-4 text-[11px] text-slate-500">
+                        {log.message || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  );
+};

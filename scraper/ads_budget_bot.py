@@ -1,0 +1,489 @@
+"""
+ads_budget_bot.py - Automates Amazon Ads (advertising.amazon.in) Campaign Manager daily budgets
+for account 'ehomekart AMS' (entityId=ENTITY24TMYB3OTLG91) and logs every run to Supabase.
+
+Schedule Rules (IST):
+  - 12:01 AM IST (--mode reset)        : Remove 'Out of budget', keep Enabled, Set all budgets to ₹100.
+  - Every 30 mins (--mode boost / auto):
+      * Before 2:00 PM IST (hour < 14) : Increase 'Out of budget' Enabled campaigns by +10%.
+      * 2:00 PM IST onwards (hour >=14): Increase 'Out of budget' Enabled campaigns by +6%.
+  - --dry-run                          : Runs all navigation, filters, selection, and fills panel, then Cancels.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
+
+SCRAPER_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRAPER_DIR.parent
+DEFAULT_SESSION_FILE = SCRAPER_DIR / "amazon_session.json"
+DEFAULT_ADS_SESSION_FILE = SCRAPER_DIR / "amazon_ads_session.json"
+DEFAULT_URL = "https://advertising.amazon.in/campaign-manager/all-campaigns?entityId=ENTITY24TMYB3OTLG91"
+TARGET_ACCOUNT = "ehomekart AMS"
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def now_ist_str() -> str:
+    return now_ist().strftime("%Y-%m-%d %I:%M:%S %p IST")
+
+
+def resolve_effective_mode_and_pct(
+    requested_mode: str,
+    boost_pct_override: float | None,
+) -> tuple[str, float, str]:
+    """Resolve mode ('reset'|'boost'), boost %, and human-readable rule label for IST time."""
+    dt = now_ist()
+    if requested_mode == "reset":
+        return "reset", 0.0, "Midnight Reset (₹100)"
+    if requested_mode == "auto":
+        if dt.hour == 0 and 1 <= dt.minute <= 15:
+            return "reset", 0.0, "Midnight Reset (₹100)"
+    pct = boost_pct_override if boost_pct_override is not None else (10.0 if dt.hour < 14 else 6.0)
+    pct_str = f"{int(pct)}" if float(pct).is_integer() else f"{pct}"
+    label = (
+        f"Pre-2PM Boost (+{pct_str}%)"
+        if dt.hour < 14 and boost_pct_override is None
+        else f"Post-2PM Boost (+{pct_str}%)"
+        if boost_pct_override is None
+        else f"30m Boost (+{pct_str}%)"
+    )
+    return "boost", float(pct), label
+
+
+def log_to_supabase(
+    *,
+    mode: str,
+    rule_label: str,
+    budget_action: str,
+    campaigns_count: int,
+    status: str,
+    message: str,
+    dry_run: bool,
+) -> None:
+    """Insert an execution record into Supabase ads_budget_logs."""
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not url or not key:
+        print("SUPABASE_URL/KEY not configured; skipping DB log.")
+        return
+    try:
+        from supabase import create_client
+        client = create_client(url, key)
+        dt = now_ist()
+        payload: dict[str, Any] = {
+            "run_at": dt.astimezone(timezone.utc).isoformat(),
+            "run_date_ist": dt.strftime("%Y-%m-%d"),
+            "account_name": TARGET_ACCOUNT,
+            "mode": mode,
+            "rule_label": rule_label,
+            "budget_action": budget_action,
+            "campaigns_count": campaigns_count,
+            "status": status,
+            "message": message,
+            "dry_run": dry_run,
+        }
+        client.table("ads_budget_logs").insert(payload).execute()
+        print(f"Logged to Supabase ads_budget_logs: status={status} campaigns={campaigns_count}")
+    except Exception as exc:
+        print(f"Warning: could not write to ads_budget_logs: {exc}")
+
+
+def load_storage_state(session_file: Path) -> str:
+    for env_key in ("AMAZON_ADS_SESSION_JSON", "AMAZON_SESSION_JSON"):
+        env_json = os.getenv(env_key, "").strip()
+        if env_json:
+            json.loads(env_json)
+            tmp_path = SCRAPER_DIR / "_tmp_ads_session.json"
+            tmp_path.write_text(env_json, encoding="utf-8")
+            return str(tmp_path)
+    for candidate in (session_file, DEFAULT_ADS_SESSION_FILE, DEFAULT_SESSION_FILE):
+        if candidate.exists():
+            return str(candidate)
+    raise FileNotFoundError(
+        f"Amazon Ads session not found. Set AMAZON_SESSION_JSON or place amazon_session.json in {SCRAPER_DIR}."
+    )
+
+
+def ensure_target_account(page: Page, target_account: str = TARGET_ACCOUNT) -> None:
+    """Ensure top-right Amazon Ads account switcher is set to 'ehomekart AMS'."""
+    switcher = page.locator("header button, nav button").filter(
+        has_text=re.compile(r"eHomeKart|Sponsored ads", re.I)
+    ).first
+    switcher.wait_for(state="visible", timeout=25000)
+    if target_account.lower() in switcher.inner_text().lower():
+        print(f"Account verified: {target_account}")
+        return
+
+    print(f"Switching Amazon Ads account to '{target_account}'...")
+    switcher.click()
+    opt = page.get_by_text(target_account, exact=False).first
+    opt.wait_for(state="visible", timeout=10000)
+    opt.click()
+    try:
+        page.wait_for_load_state("networkidle", timeout=25000)
+    except PlaywrightTimeoutError:
+        pass
+    page.locator('button:has-text("Filter by")').wait_for(state="visible", timeout=25000)
+    print(f"Switched account to '{target_account}'.")
+
+
+def _active_chip_container(page: Page, label_pattern: str):
+    return page.locator("button[aria-pressed='true']").filter(
+        has_text=re.compile(label_pattern, re.I)
+    )
+
+
+def _remove_filter_chip(page: Page, label_pattern: str) -> bool:
+    chip = _active_chip_container(page, label_pattern).first
+    if chip.count() == 0:
+        return False
+    parent = chip.locator("..")
+    rem = parent.get_by_role("button", name=re.compile(r"remove", re.I)).first
+    if rem.count() > 0:
+        rem.click()
+        page.wait_for_timeout(1200)
+        return True
+    sib = chip.locator("xpath=following-sibling::button[1]")
+    if sib.count() > 0:
+        sib.click()
+        page.wait_for_timeout(1200)
+        return True
+    return False
+
+
+def apply_active_enabled_filter(page: Page) -> None:
+    """Ensure 'Active status : Enabled' filter chip is active."""
+    if _active_chip_container(page, r"Active status\s*:?\s*Enabled").count() > 0:
+        print("Filter verified: Active status : Enabled")
+        return
+
+    _remove_filter_chip(page, r"Active status")
+
+    page.get_by_role("button", name=re.compile(r"^Filter by$", re.I)).first.click()
+    menu = page.get_by_role("menu").first
+    menu.wait_for(state="visible", timeout=10000)
+    menu.get_by_role("menuitem", name=re.compile(r"Active status", re.I)).first.click()
+
+    enabled_radio = page.get_by_role("radio", name=re.compile(r"^Enabled$", re.I)).first
+    enabled_radio.wait_for(state="visible", timeout=10000)
+    enabled_radio.check(force=True)
+    page.get_by_role("button", name=re.compile(r"^Apply$", re.I)).first.click()
+    page.wait_for_timeout(1500)
+    print("Applied filter: Active status : Enabled")
+
+
+def set_out_of_budget_filter(page: Page, enable: bool) -> None:
+    """Add or remove the 'Out of budget' filter chip."""
+    has_chip = _active_chip_container(page, r"Out of budget").count() > 0
+    if enable and has_chip:
+        print("Filter verified: Out of budget")
+        return
+    if not enable and not has_chip:
+        print("Filter verified: Out of budget is OFF")
+        return
+
+    if not enable:
+        if not _remove_filter_chip(page, r"Out of budget"):
+            page.get_by_role("button", name=re.compile(r"^Filter by$", re.I)).first.click()
+            menu = page.get_by_role("menu").first
+            menu.wait_for(state="visible", timeout=10000)
+            oob = menu.get_by_role("menuitem", name=re.compile(r"Out of budget", re.I)).first
+            oob.scroll_into_view_if_needed()
+            oob.click()
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(1500)
+        print("Removed filter: Out of budget")
+        return
+
+    page.get_by_role("button", name=re.compile(r"^Filter by$", re.I)).first.click()
+    menu = page.get_by_role("menu").first
+    menu.wait_for(state="visible", timeout=10000)
+    oob = menu.get_by_role("menuitem", name=re.compile(r"Out of budget", re.I)).first
+    oob.scroll_into_view_if_needed()
+    oob.click()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(1500)
+    print("Applied filter: Out of budget")
+
+
+def ensure_300_results_per_page(page: Page) -> None:
+    rpp_btn = page.get_by_role("button", name=re.compile(r"Results per page:", re.I)).first
+    if rpp_btn.count() == 0 or "300" in rpp_btn.inner_text():
+        return
+    rpp_btn.click()
+    opt300 = (
+        page.get_by_role("option", name=re.compile(r"300"))
+        .or_(page.get_by_role("menuitem", name=re.compile(r"300")))
+        .first
+    )
+    if opt300.count() > 0:
+        opt300.click()
+        page.wait_for_timeout(2000)
+        print("Switched Results per page -> 300")
+
+
+def count_visible_rows(page: Page) -> int:
+    total_loc = page.get_by_text(re.compile(r"^Total:\s*\d+", re.I)).first
+    if total_loc.count() > 0:
+        m = re.search(r"Total:\s*(\d+)", total_loc.inner_text(), re.I)
+        if m:
+            return int(m.group(1))
+    row_boxes = page.locator("input[type='checkbox'][aria-checked]")
+    return max(0, row_boxes.count() - 1)
+
+
+def _get_select_all_checkbox(page: Page):
+    loc = page.locator('[data-e2e-id="campaignOverviewAllCampaigns:bulkActions:selectAllCheckbox"]').first
+    if loc.count() > 0:
+        return loc
+    return page.locator("thead input[type='checkbox'], [role='columnheader'] input[type='checkbox']").first
+
+
+def select_all_and_open_budget_panel(page: Page) -> int:
+    """Click the Select-all checkbox (force=True past Storm UI wrapper) and open Bulk actions -> Budget."""
+    select_all = _get_select_all_checkbox(page)
+    select_all.wait_for(state="attached", timeout=15000)
+    select_all.scroll_into_view_if_needed()
+    if select_all.get_attribute("aria-checked") != "true":
+        select_all.click(force=True)
+    page.wait_for_timeout(800)
+
+    bulk_btn = page.get_by_role("button", name=re.compile(r"Bulk actions\s*\(\d+\s*selected\)", re.I)).first
+    bulk_btn.wait_for(state="visible", timeout=10000)
+    m = re.search(r"\((\d+)\s*selected\)", bulk_btn.inner_text(), re.I)
+    selected_count = int(m.group(1)) if m else 0
+    if selected_count == 0:
+        return 0
+
+    print(f"Selected {selected_count} campaigns -> opening Bulk actions -> Budget...")
+    bulk_btn.click()
+    menu = page.get_by_role("menu").first
+    menu.wait_for(state="visible", timeout=10000)
+    menu.get_by_role("menuitem", name=re.compile(r"^Budget$", re.I)).first.click()
+    page.get_by_text(re.compile(r"^Change budget$", re.I)).first.wait_for(state="visible", timeout=10000)
+    return selected_count
+
+
+def apply_bulk_budget_change(
+    page: Page,
+    mode: str,
+    boost_pct: float,
+    reset_amount: float,
+    dry_run: bool,
+) -> str:
+    """Fill Change budget panel and click Save changes (or Cancel in dry-run). Returns action description."""
+    target_option = "Increase budget by (%)" if mode == "boost" else "Set budget to (₹)"
+    target_value = (
+        str(int(boost_pct) if float(boost_pct).is_integer() else boost_pct)
+        if mode == "boost"
+        else str(int(reset_amount) if float(reset_amount).is_integer() else reset_amount)
+    )
+    action_desc = f"Increase budget by {target_value}%" if mode == "boost" else f"Set budget to ₹{target_value}"
+
+    action_btn = page.locator("button").filter(
+        has_text=re.compile(r"(Increase|Decrease|Set)\s+budget\s+(by|to)\s+\([%₹]\)", re.I)
+    ).first
+    action_btn.wait_for(state="visible", timeout=10000)
+    if target_option.lower() not in action_btn.inner_text().lower():
+        action_btn.click()
+        listbox = page.get_by_role("listbox").first
+        listbox.wait_for(state="visible", timeout=10000)
+        listbox.get_by_role("option", name=target_option, exact=True).click()
+        page.wait_for_timeout(400)
+
+    amt_input = (
+        page.get_by_role("spinbutton").first
+        if page.get_by_role("spinbutton").count() > 0
+        else page.locator("input[type='number']").first
+    )
+    amt_input.wait_for(state="visible", timeout=10000)
+    amt_input.click()
+    amt_input.fill("")
+    amt_input.fill(target_value)
+    amt_input.press("Tab")
+    page.wait_for_timeout(400)
+
+    if dry_run:
+        shot_path = ROOT_DIR / "Data_and_CSVs" / f"dry_run_ads_{mode}.png"
+        shot_path.parent.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(shot_path))
+        print(f"DRY RUN: Verified '{target_option}' = '{target_value}'. Screenshot: {shot_path}")
+        page.get_by_role("button", name=re.compile(r"^Cancel$", re.I)).first.click()
+        select_all = _get_select_all_checkbox(page)
+        if select_all.count() > 0 and select_all.get_attribute("aria-checked") == "true":
+            select_all.click(force=True)
+        return action_desc
+
+    save_btn = page.get_by_role("button", name=re.compile(r"^Save changes$", re.I)).first
+    save_btn.wait_for(state="visible", timeout=10000)
+    if save_btn.is_disabled():
+        raise RuntimeError(f"Save changes button stayed disabled for {action_desc}")
+    save_btn.click()
+    page.get_by_text(re.compile(r"^Change budget$", re.I)).first.wait_for(state="hidden", timeout=25000)
+    page.wait_for_timeout(1500)
+    print(f"SUCCESS [{now_ist_str()}]: {action_desc}")
+    return action_desc
+
+
+def run(
+    requested_mode: str,
+    boost_pct_override: float | None,
+    reset_amount: float,
+    dry_run: bool,
+    record_log: bool,
+    headless: bool,
+    session_file: Path,
+) -> None:
+    load_dotenv(ROOT_DIR / ".env")
+    mode, boost_pct, rule_label = resolve_effective_mode_and_pct(requested_mode, boost_pct_override)
+    storage_state = load_storage_state(session_file)
+
+    print(f"[{now_ist_str()}] Amazon Ads Bot | mode={mode} | rule='{rule_label}' | dry_run={dry_run}")
+
+    total_updated = 0
+    action_desc = f"Increase budget by {int(boost_pct)}%" if mode == "boost" else f"Set budget to ₹{int(reset_amount)}"
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=headless)
+            context = browser.new_context(
+                storage_state=storage_state,
+                viewport={"width": 1440, "height": 900},
+                locale="en-IN",
+                timezone_id="Asia/Kolkata",
+            )
+            page = context.new_page()
+            try:
+                page.goto(DEFAULT_URL, wait_until="domcontentloaded", timeout=60000)
+                try:
+                    page.wait_for_load_state("networkidle", timeout=25000)
+                except PlaywrightTimeoutError:
+                    pass
+
+                if "/ap/signin" in page.url or "signin" in page.url.lower():
+                    raise RuntimeError(
+                        "Amazon Ads session expired (redirected to Sign In). Refresh AMAZON_SESSION_JSON."
+                    )
+
+                ensure_target_account(page, TARGET_ACCOUNT)
+                apply_active_enabled_filter(page)
+                set_out_of_budget_filter(page, enable=(mode == "boost"))
+                page.wait_for_timeout(1500)
+
+                ensure_300_results_per_page(page)
+                total = count_visible_rows(page)
+                print(f"[{mode}] Matching campaigns visible: {total}")
+
+                if total == 0:
+                    msg = "0 out-of-budget campaigns; no adjustment needed."
+                    print(f"[{mode}] {msg}")
+                    if not dry_run or record_log:
+                        log_to_supabase(
+                            mode=mode,
+                            rule_label=rule_label,
+                            budget_action="Checked (0 Out of Budget)",
+                            campaigns_count=0,
+                            status="dry_run" if dry_run else "no_action",
+                            message=msg,
+                            dry_run=dry_run,
+                        )
+                    return
+
+                page_num = 1
+                while True:
+                    selected = select_all_and_open_budget_panel(page)
+                    if selected == 0:
+                        break
+                    action_desc = apply_bulk_budget_change(page, mode, boost_pct, reset_amount, dry_run)
+                    total_updated += selected
+                    if dry_run:
+                        break
+                    next_btn = page.get_by_role("button", name=re.compile(r"Navigate to next page", re.I)).first
+                    if next_btn.count() > 0 and not next_btn.is_disabled():
+                        next_btn.click()
+                        page.wait_for_timeout(2000)
+                        page_num += 1
+                    else:
+                        break
+
+                ist_hhmm = now_ist().strftime("%I:%M %p IST").lstrip("0")
+                msg = (
+                    f"Midnight reset done at {ist_hhmm} — set {total_updated} enabled campaigns to ₹{int(reset_amount)}."
+                    if mode == "reset"
+                    else f"{rule_label} applied at {ist_hhmm} — boosted {total_updated} out-of-budget campaigns by +{int(boost_pct)}%."
+                )
+                if not dry_run or record_log:
+                    log_to_supabase(
+                        mode=mode,
+                        rule_label=rule_label,
+                        budget_action=action_desc,
+                        campaigns_count=total_updated,
+                        status="dry_run" if dry_run else "success",
+                        message=msg,
+                        dry_run=dry_run,
+                    )
+            finally:
+                context.close()
+                browser.close()
+    except Exception as exc:
+        if not dry_run or record_log:
+            log_to_supabase(
+                mode=mode,
+                rule_label=rule_label,
+                budget_action=action_desc,
+                campaigns_count=total_updated,
+                status="error",
+                message=str(exc)[:400],
+                dry_run=dry_run,
+            )
+        raise
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Automate Amazon Ads budgets & log to Supabase.")
+    parser.add_argument(
+        "--mode",
+        choices=["auto", "boost", "reset"],
+        default="auto",
+        help="auto (reset at 12:01 AM IST, +10%% < 2 PM, +6%% >= 2 PM), boost, or reset",
+    )
+    parser.add_argument("--boost-pct", type=float, default=None, help="Override boost pct (default: 10 < 2PM, 6 >= 2PM)")
+    parser.add_argument("--reset-amount", type=float, default=100.0, help="Midnight reset budget INR (default 100)")
+    parser.add_argument("--dry-run", action="store_true", help="Fill form without clicking Save changes")
+    parser.add_argument("--record-log", action="store_true", help="Write even dry-run entries to ads_budget_logs")
+    parser.add_argument("--headed", action="store_true", help="Show Chromium window")
+    parser.add_argument("--session-file", type=Path, default=DEFAULT_SESSION_FILE, help="Path to storage_state JSON")
+    args = parser.parse_args()
+
+    run(
+        requested_mode=args.mode,
+        boost_pct_override=args.boost_pct,
+        reset_amount=args.reset_amount,
+        dry_run=args.dry_run,
+        record_log=args.record_log,
+        headless=not args.headed,
+        session_file=args.session_file,
+    )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)

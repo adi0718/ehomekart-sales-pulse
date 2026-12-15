@@ -189,3 +189,33 @@ VALUES
     ('FR-LEHAR_Pink', 'Funride Lehar Musical Baby Swing, Pink', 'SWING', 'https://placehold.co/120x120/fdf2f8/db2777?text=FR-LEHAR_P', 420),
     ('PG_602', 'Funride Utility Attachment Basket / Small Rider Toy', 'MISC', 'https://placehold.co/120x120/fff7ed/ea580c?text=PG_602', 260)
 ON CONFLICT (product_sku_code) DO NOTHING;
+
+-- 6. Amazon Ads Budget Automation Log Table
+CREATE TABLE IF NOT EXISTS public.ads_budget_logs (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    run_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    run_date_ist TEXT NOT NULL,
+    account_name TEXT NOT NULL DEFAULT 'ehomekart AMS',
+    mode TEXT NOT NULL,
+    rule_label TEXT NOT NULL,
+    budget_action TEXT NOT NULL,
+    campaigns_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'success',
+    message TEXT,
+    dry_run BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE INDEX IF NOT EXISTS idx_ads_budget_logs_run_at ON public.ads_budget_logs (run_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ads_budget_logs_date_ist ON public.ads_budget_logs (run_date_ist DESC);
+
+ALTER TABLE public.ads_budget_logs ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Authenticated users can read ads_budget_logs" ON public.ads_budget_logs;
+CREATE POLICY "Authenticated users can read ads_budget_logs"
+    ON public.ads_budget_logs FOR SELECT
+    TO authenticated
+    USING (true);
+
+GRANT ALL ON TABLE public.ads_budget_logs TO service_role;
+GRANT SELECT ON TABLE public.ads_budget_logs TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;

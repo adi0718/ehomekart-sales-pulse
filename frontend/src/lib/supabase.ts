@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import type { OmsOrder, SkuCatalogItem } from '../types';
+import type { AdsBudgetLog, OmsOrder, SkuCatalogItem } from '../types';
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
@@ -64,4 +64,19 @@ export async function uploadSkuImage(skuCode: string, file: File): Promise<strin
 
   const { data } = supabase.storage.from('sku-images').getPublicUrl(filePath);
   return data.publicUrl;
+}
+
+export async function fetchAdsBudgetLogsFromSupabase(): Promise<AdsBudgetLog[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('ads_budget_logs')
+    .select('*')
+    .order('run_at', { ascending: false })
+    .limit(500);
+
+  if (error) {
+    console.warn('Could not load ads_budget_logs:', error.message);
+    return [];
+  }
+  return (data as AdsBudgetLog[]) || [];
 }

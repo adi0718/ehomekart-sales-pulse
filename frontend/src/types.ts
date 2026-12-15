@@ -61,5 +61,20 @@ export interface SkuCatalogItem {
   updated_at: string;
 }
 
+export interface AdsBudgetLog {
+  id: number;
+  run_at: string;
+  run_date_ist: string;
+  account_name: string;
+  mode: string;
+  rule_label: string;
+  budget_action: string;
+  campaigns_count: number;
+  status: string;
+  message: string | null;
+  dry_run: boolean;
+}
+
+export type DashboardTab = 'sales' | 'ads';
 export type DateRangePreset = 'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom';
 export type StatusFilterMode = 'active' | 'all';
