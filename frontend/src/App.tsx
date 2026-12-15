@@ -14,6 +14,7 @@ import { AuthGate } from './components/AuthGate';
 import { TopHeader } from './components/TopHeader';
 import { KpiRow } from './components/KpiRow';
 import { AnalyticsRow } from './components/AnalyticsRow';
+import { LatestOrdersFeed } from './components/LatestOrdersFeed';
 import { SkuTable } from './components/SkuTable';
 import { SkuModal } from './components/SkuModal';
 
@@ -303,6 +304,8 @@ export function App() {
         />
 
         <AnalyticsRow orders={finalOrders} />
+
+        <LatestOrdersFeed orders={finalOrders} />
 
         <SkuTable
           orders={finalOrders}
