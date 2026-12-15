@@ -97,10 +97,14 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
 
             # Paginate page 2 if hasMore (for Upcoming / Pending to capture >20 items)
             if tile_key in {"upcoming", "pendingToAccept"} and last_page_info.get("hasMore"):
-                next_btn = page.locator("button:has-text('Next'), a:has-text('Next'), [aria-label='Next Page']").first
-                if next_btn.count() > 0 and next_btn.is_visible() and next_btn.is_enabled():
-                    next_btn.click()
-                    page.wait_for_timeout(5000)
+                try:
+                    next_btn = page.locator("[data-testid='next-page-button'], button[aria-label='Next Page']").first
+                    if next_btn.count() > 0:
+                        next_btn.scroll_into_view_if_needed(timeout=5000)
+                        next_btn.click(force=True, timeout=10000)
+                        page.wait_for_timeout(5000)
+                except Exception as exc:
+                    print(f"[WARN] Could not paginate {tile_key} page 2: {exc}")
 
         browser.close()
 
