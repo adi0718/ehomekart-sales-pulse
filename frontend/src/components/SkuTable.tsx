@@ -21,38 +21,84 @@ import {
   shortChannelLabel,
 } from '../lib/formatters';
 
-function ChannelSplitChart({ counts }: { counts: Record<string, number> }) {
-  const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-  const total = entries.reduce((s, [, c]) => s + c, 0) || 1;
+const FIXED_CHANNEL_LANES = [
+  { key: 'flex', label: 'Flex', fullName: 'Amazon Flex', color: '#F97316', match: (n: string) => n.toLowerCase().includes('amazon flex') },
+  { key: 'fk', label: 'FK', fullName: 'Flipkart', color: '#2563EB', match: (n: string) => n.toLowerCase().includes('flipkart') },
+  { key: 'df', label: 'DF', fullName: 'Amazon DF', color: '#F59E0B', match: (n: string) => n.toLowerCase().includes('direct fulfillment') || (n.toLowerCase().includes('amazon') && !n.toLowerCase().includes('flex')) },
+  { key: 'fc', label: 'FC', fullName: 'FirstCry', color: '#EC4899', match: (n: string) => n.toLowerCase().includes('firstcry') },
+] as const;
+
+function mapChannelCountsToLanes(counts: Record<string, number>) {
+  const laneCounts: Record<string, number> = { flex: 0, fk: 0, df: 0, fc: 0 };
+  let total = 0;
+  for (const [chName, count] of Object.entries(counts)) {
+    total += count;
+    const lane = FIXED_CHANNEL_LANES.find((l) => l.match(chName));
+    if (lane) laneCounts[lane.key] += count;
+  }
+  const maxLane = Math.max(...Object.values(laneCounts), 1);
+  return { laneCounts, total, maxLane };
+}
+
+function FixedChannelLanesDesktop({ counts }: { counts: Record<string, number> }) {
+  const { laneCounts, maxLane } = mapChannelCountsToLanes(counts);
   return (
-    <div className="w-full min-w-[140px] max-w-[230px] space-y-1">
-      <div className="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-100 gap-px">
-        {entries.map(([chName, count]) => {
-          const pct = Math.max(6, Math.round((count / total) * 100));
-          const color = getChannelColor(chName);
-          return (
-            <div
-              key={chName}
-              title={`${shortChannelLabel(chName)}: ${count} units (${Math.round((count / total) * 100)}%)`}
-              style={{ width: `${pct}%`, backgroundColor: color }}
-              className="h-full transition-all duration-300"
-            />
-          );
-        })}
-      </div>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono-num">
-        {entries.map(([chName, count]) => {
-          const badge = channelBadgeCode(chName);
-          const color = getChannelColor(chName);
-          return (
-            <span key={chName} className="inline-flex items-center gap-1 text-slate-600 font-semibold">
-              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
-              <span>{badge.code}</span>
-              <span className="text-slate-900 font-bold">{count}</span>
-            </span>
-          );
-        })}
-      </div>
+    <div className="grid grid-cols-4 gap-2 min-w-[230px] max-w-[280px]">
+      {FIXED_CHANNEL_LANES.map((lane) => {
+        const val = laneCounts[lane.key] || 0;
+        const barPct = val > 0 ? Math.max(12, Math.round((val / maxLane) * 100)) : 0;
+        return (
+          <div key={lane.key} title={`${lane.fullName}: ${val} units`} className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] font-mono-num leading-none">
+              <span className="text-slate-400 font-medium">{lane.label}</span>
+              <span className={val > 0 ? 'font-bold text-slate-900' : 'text-slate-300'}>
+                {val > 0 ? val : '–'}
+              </span>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+              {val > 0 && (
+                <div
+                  className="h-full rounded-full transition-all"
+                  style={{ width: `${barPct}%`, backgroundColor: lane.color }}
+                />
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function FixedChannelLanesMobile({ counts }: { counts: Record<string, number> }) {
+  const { laneCounts, maxLane } = mapChannelCountsToLanes(counts);
+  return (
+    <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-1">
+      {FIXED_CHANNEL_LANES.map((lane) => {
+        const val = laneCounts[lane.key] || 0;
+        const barPct = val > 0 ? Math.max(10, Math.round((val / maxLane) * 100)) : 0;
+        return (
+          <div key={lane.key} className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-mono-num">
+              <span className="inline-flex items-center gap-1 text-slate-600 font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: lane.color }} />
+                {lane.label}
+              </span>
+              <span className={val > 0 ? 'font-bold text-slate-900' : 'text-slate-300'}>
+                {val > 0 ? val : '–'}
+              </span>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+              {val > 0 && (
+                <div
+                  className="h-full rounded-full"
+                  style={{ width: `${barPct}%`, backgroundColor: lane.color }}
+                />
+              )}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -355,7 +401,8 @@ export const SkuTable: React.FC<SkuTableProps> = ({
 
                         <div className="flex items-center gap-1.5 text-[11px] font-mono-num">
                           <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-bold">
-                            {row.unitsSold} {isMultiPack ? `pks (${row.basePiecesSold} pcs)` : 'units'}
+                            {row.unitsSold} pk{row.unitsSold === 1 ? '' : 's'}
+                            {isMultiPack ? ` (${row.basePiecesSold} pcs)` : ''}
                           </span>
                           {row.cancelledUnits > 0 && (
                             <span className="px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-600 font-semibold text-[10px]">
@@ -367,9 +414,9 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                     </div>
                   </div>
 
-                  {/* Interactive Channel Split Stacked Bar + Relative Revenue Bar */}
+                  {/* Fixed 4-Lane Channel Bars (2x2 Grid on Mobile: Flex, FK, DF, FC) */}
                   <div className="space-y-1.5 pt-0.5">
-                    <ChannelSplitChart counts={row.channelCounts} />
+                    <FixedChannelLanesMobile counts={row.channelCounts} />
                     <div className="w-full h-1 bg-slate-100 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-indigo-500/70 rounded-full"
@@ -524,7 +571,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                       </td>
 
                       <td className="py-2.5 px-2">
-                        <ChannelSplitChart counts={row.channelCounts} />
+                        <FixedChannelLanesDesktop counts={row.channelCounts} />
                       </td>
 
                       <td className="py-2.5 px-2 text-right font-mono-num font-semibold text-slate-900 tabular-nums">

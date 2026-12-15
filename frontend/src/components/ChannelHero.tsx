@@ -1,6 +1,5 @@
 import React, { useMemo } from 'react';
-import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts';
-import { BarChart3, RotateCcw, TrendingUp, TrendingDown } from 'lucide-react';
+import { RotateCcw, TrendingUp, TrendingDown } from 'lucide-react';
 import type { OmsOrder } from '../types';
 import { formatINR, getChannelColor, shortChannelLabel } from '../lib/formatters';
 
@@ -12,7 +11,7 @@ interface ChannelHeroProps {
   onSelectChannel: (ch: string) => void;
 }
 
-function DeltaBadge({
+export function DeltaBadge({
   current,
   previous,
   suffix = '',
@@ -29,7 +28,7 @@ function DeltaBadge({
     return (
       <span
         title={`${titlePrefix}: ₹0`}
-        className="inline-flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-mono-num shrink-0"
+        className="inline-flex items-center gap-0.5 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-mono-num shrink-0"
       >
         NEW{suffix ? ` ${suffix}` : ''}
       </span>
@@ -41,11 +40,11 @@ function DeltaBadge({
   return (
     <span
       title={`${titlePrefix}: ${formatINR(previous)}`}
-      className={`inline-flex items-center gap-0.5 text-[10px] sm:text-[11px] font-bold px-1.5 py-0.5 rounded-full font-mono-num shrink-0 ${
+      className={`inline-flex items-center gap-0.5 text-[11px] font-bold px-2 py-0.5 rounded-full font-mono-num shrink-0 ${
         isUp ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
       }`}
     >
-      <Icon className="w-2.5 h-2.5 shrink-0" />
+      <Icon className="w-3 h-3 shrink-0" />
       {isUp ? '+' : ''}
       {pct}%{suffix ? ` ${suffix}` : ''}
     </span>
@@ -55,14 +54,14 @@ function DeltaBadge({
 export const ChannelHero: React.FC<ChannelHeroProps> = ({
   orders,
   previousOrders,
-  comparisonLabel = 'vs yesterday',
+  comparisonLabel = 'vs yest',
   selectedChannel,
   onSelectChannel,
 }) => {
-  const { channelStats, totalPrevSales, hasPrevData } = useMemo(() => {
+  const { channelStats, totalPrevSales, totalPrevOrders, hasPrevData } = useMemo(() => {
     const map = new Map<
       string,
-      { name: string; label: string; sales: number; count: number; units: number; color: string }
+      { name: string; label: string; sales: number; count: number; color: string }
     >();
     let totalSales = 0;
 
@@ -73,18 +72,17 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
         label: shortChannelLabel(name),
         sales: 0,
         count: 0,
-        units: 0,
         color: getChannelColor(name),
       };
       existing.sales += o.total || 0;
       existing.count += 1;
-      existing.units += o.qty || 1;
       totalSales += o.total || 0;
       map.set(name, existing);
     }
 
     const prevMap = new Map<string, { sales: number; count: number }>();
     let prevTotal = 0;
+    let prevCnt = 0;
     const prevAvailable = Boolean(previousOrders && previousOrders.length > 0);
     if (previousOrders) {
       for (const o of previousOrders) {
@@ -93,6 +91,7 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
         prev.sales += o.total || 0;
         prev.count += 1;
         prevTotal += o.total || 0;
+        prevCnt += 1;
         prevMap.set(name, prev);
       }
     }
@@ -112,205 +111,155 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
     return {
       channelStats: stats,
       totalPrevSales: prevAvailable ? prevTotal : null,
+      totalPrevOrders: prevAvailable ? prevCnt : null,
       hasPrevData: prevAvailable,
     };
   }, [orders, previousOrders]);
 
   const totalSales = channelStats.reduce((s, c) => s + c.sales, 0);
   const totalOrders = channelStats.reduce((s, c) => s + c.count, 0);
-  const maxChannelSales = channelStats[0]?.sales || 1;
-  const activeChannelStat =
+  const activeStat =
     selectedChannel === 'ALL' ? null : channelStats.find((c) => c.name === selectedChannel) || null;
+
+  const displaySales = activeStat ? activeStat.sales : totalSales;
+  const displayOrders = activeStat ? activeStat.count : totalOrders;
+  const displayPrevSales = activeStat ? activeStat.prevSales : totalPrevSales;
+  const displayPrevOrders = activeStat ? activeStat.prevCount : totalPrevOrders;
 
   return (
     <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center shrink-0">
-            <BarChart3 className="w-4 h-4 text-slate-700" />
+      {/* Top Hero Headline + Highlighted Yesterday Pill */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            {activeStat ? `${activeStat.label} · Gross Sales` : 'Gross Sales & Channel Share'}
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-2.5">
+            <span className="font-mono-num text-3xl sm:text-5xl font-extrabold text-slate-900 tracking-tight leading-none">
+              {formatINR(displaySales)}
+            </span>
+            <DeltaBadge
+              current={displaySales}
+              previous={displayPrevSales}
+              titlePrefix={comparisonLabel}
+            />
+            {hasPrevData && displayPrevSales !== null && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 font-mono-num">
+                {comparisonLabel === 'vs yest' ? 'Yesterday' : 'Previous'}: {formatINR(displayPrevSales)}
+                {displayPrevOrders !== null ? ` · ${displayPrevOrders} ord` : ''}
+              </span>
+            )}
           </div>
-          <div>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">
-              Channel Revenue & Order Share
-            </h2>
-            <p className="text-[11px] sm:text-xs text-slate-500">
-              {channelStats.length} active marketplace{channelStats.length === 1 ? '' : 's'} · Tap any channel bar to filter
-            </p>
-          </div>
+          <p className="mt-1.5 text-xs sm:text-sm font-medium text-slate-600">
+            <span className="font-mono-num font-bold text-slate-800">
+              {displayOrders.toLocaleString('en-IN')} orders
+            </span>{' '}
+            across {channelStats.length} marketplace{channelStats.length === 1 ? '' : 's'}
+            <span className="hidden sm:inline text-slate-400"> · Tap any segment or tile to filter</span>
+          </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          {selectedChannel !== 'ALL' && (
-            <button
-              type="button"
-              onClick={() => onSelectChannel('ALL')}
-              className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 px-3 py-1 text-xs font-semibold hover:bg-blue-100 cursor-pointer transition-colors"
-            >
-              <RotateCcw className="w-3 h-3" />
-              Reset ({shortChannelLabel(selectedChannel)})
-            </button>
-          )}
-          <div className="text-right">
-            <div className="flex items-center justify-end gap-2">
-              <DeltaBadge
-                current={activeChannelStat ? activeChannelStat.sales : totalSales}
-                previous={activeChannelStat ? activeChannelStat.prevSales : totalPrevSales}
-                suffix={comparisonLabel}
-                titlePrefix={comparisonLabel}
-              />
-              <span className="text-base sm:text-xl font-extrabold text-slate-900 font-mono-num leading-none">
-                {formatINR(activeChannelStat ? activeChannelStat.sales : totalSales)}
-              </span>
-            </div>
-            <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
-              {(activeChannelStat ? activeChannelStat.count : totalOrders).toLocaleString('en-IN')} Orders
-              {hasPrevData && (activeChannelStat ? activeChannelStat.prevSales : totalPrevSales) !== null && (
-                <span className="text-slate-400">
-                  {' '}· {comparisonLabel === 'vs yest' ? 'yest' : 'prev'} {formatINR((activeChannelStat ? activeChannelStat.prevSales : totalPrevSales) || 0)}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
+        {selectedChannel !== 'ALL' && (
+          <button
+            type="button"
+            onClick={() => onSelectChannel('ALL')}
+            className="inline-flex items-center gap-1.5 min-h-[36px] rounded-full bg-blue-50 border border-blue-200 text-blue-700 px-3 py-1 text-xs font-semibold hover:bg-blue-100 cursor-pointer transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset Filter
+          </button>
+        )}
       </div>
 
       {channelStats.length === 0 ? (
-        <div className="h-44 flex items-center justify-center text-sm text-slate-400">
+        <div className="h-28 flex items-center justify-center text-sm text-slate-400">
           No orders match the current date or brand filter.
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
-          {/* Big Donut Summary */}
-          <div className="md:col-span-4 flex flex-col items-center justify-center">
-            <div className="relative w-44 h-44 sm:w-52 sm:h-52">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={channelStats}
-                    dataKey="sales"
-                    nameKey="name"
-                    innerRadius="60%"
-                    outerRadius="90%"
-                    paddingAngle={2.5}
-                    onClick={(entry) => {
-                      if (entry?.name) {
-                        onSelectChannel(selectedChannel === entry.name ? 'ALL' : entry.name);
-                      }
-                    }}
-                  >
-                    {channelStats.map((entry) => {
-                      const dimmed = selectedChannel !== 'ALL' && selectedChannel !== entry.name;
-                      return (
-                        <Cell
-                          key={entry.name}
-                          fill={entry.color}
-                          fillOpacity={dimmed ? 0.28 : 1}
-                          stroke={selectedChannel === entry.name ? '#0F172A' : '#FFFFFF'}
-                          strokeWidth={selectedChannel === entry.name ? 2 : 1.5}
-                          className="cursor-pointer transition-opacity duration-200"
-                        />
-                      );
-                    })}
-                  </Pie>
-                  <Tooltip
-                    formatter={(value: number, _name: string, item: { payload?: { label?: string; count?: number; sharePct?: number } }) => [
-                      `${formatINR(value)} (${item?.payload?.sharePct ?? 0}% · ${item?.payload?.count ?? 0} orders)`,
-                      item?.payload?.label || 'Channel',
-                    ]}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none px-4 text-center">
-                <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
-                  {activeChannelStat ? activeChannelStat.label : 'Total Sales'}
-                </span>
-                <span className="text-lg sm:text-xl font-extrabold text-slate-900 font-mono-num leading-tight mt-0.5">
-                  {formatINR(activeChannelStat ? activeChannelStat.sales : totalSales)}
-                </span>
-                <span className="text-xs font-medium text-slate-500 mt-0.5">
-                  {(activeChannelStat ? activeChannelStat.count : totalOrders).toLocaleString('en-IN')} Orders
-                </span>
-              </div>
-            </div>
+        <>
+          {/* Single 100% Proportional Stacked Share Bar */}
+          <div
+            className="mt-4 flex h-3.5 w-full gap-0.5 overflow-hidden rounded-full bg-slate-100"
+            role="img"
+            aria-label="Revenue share by channel"
+          >
+            {channelStats.map((ch) => {
+              const isDimmed = selectedChannel !== 'ALL' && selectedChannel !== ch.name;
+              return (
+                <button
+                  key={ch.name}
+                  type="button"
+                  onClick={() => onSelectChannel(selectedChannel === ch.name ? 'ALL' : ch.name)}
+                  title={`${ch.label}: ${ch.sharePct}% (${formatINR(ch.sales)})`}
+                  style={{
+                    width: `${Math.max(2, ch.sharePct)}%`,
+                    backgroundColor: ch.color,
+                  }}
+                  className={`h-full cursor-pointer transition-opacity duration-200 ${
+                    isDimmed ? 'opacity-25 hover:opacity-70' : 'opacity-100'
+                  }`}
+                />
+              );
+            })}
           </div>
 
-          {/* Dedicated Bar for Every Channel (Mobile + Desktop Friendly) */}
-          <div className="md:col-span-8 space-y-2.5">
+          {/* 4 Channel Tiles (2x2 Mobile, 4x1 Desktop) */}
+          <div className="mt-3.5 grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
             {channelStats.map((ch) => {
               const isSelected = selectedChannel === ch.name;
               const isDimmed = selectedChannel !== 'ALL' && !isSelected;
-              const barWidthPct = Math.max(4, Math.round((ch.sales / maxChannelSales) * 100));
 
               return (
                 <button
                   key={ch.name}
                   type="button"
                   onClick={() => onSelectChannel(isSelected ? 'ALL' : ch.name)}
-                  className={`w-full text-left rounded-xl border p-2.5 sm:p-3 transition-all cursor-pointer ${
+                  style={{
+                    borderLeftColor: ch.color,
+                    backgroundColor: isSelected ? `${ch.color}10` : undefined,
+                  }}
+                  className={`min-h-[96px] rounded-xl border border-slate-200 border-l-4 p-3 text-left transition-all cursor-pointer active:scale-[0.98] ${
                     isSelected
-                      ? 'border-blue-500 bg-blue-50/40 ring-1 ring-blue-500/40 shadow-2xs'
-                      : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50/70'
+                      ? 'ring-1 ring-blue-500/40 shadow-2xs'
+                      : 'bg-white hover:bg-slate-50/70'
                   } ${isDimmed ? 'opacity-50 hover:opacity-85' : 'opacity-100'}`}
                 >
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0"
-                        style={{ backgroundColor: ch.color }}
-                      />
-                      <span className="text-sm sm:text-[15px] font-bold text-slate-900 truncate">
-                        {ch.label}
-                      </span>
-                      <span
-                        className="text-[11px] font-bold px-2 py-0.5 rounded-full font-mono-num shrink-0"
-                        style={{
-                          backgroundColor: `${ch.color}18`,
-                          color: ch.color,
-                        }}
-                      >
-                        {ch.sharePct}%
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col items-end shrink-0 ml-auto font-mono-num">
-                      <div className="flex items-center gap-2 flex-wrap justify-end">
-                        <span className="text-xs sm:text-sm font-medium text-slate-500">
-                          {ch.count.toLocaleString('en-IN')} {ch.count === 1 ? 'order' : 'orders'}
-                        </span>
-                        <span className="text-sm sm:text-base font-extrabold text-slate-900">
-                          {formatINR(ch.sales)}
-                        </span>
-                        <DeltaBadge
-                          current={ch.sales}
-                          previous={ch.prevSales}
-                          titlePrefix={comparisonLabel}
-                        />
-                      </div>
-                      {hasPrevData && ch.prevSales !== null && (
-                        <div className="text-[11px] text-slate-400 leading-tight mt-0.5">
-                          {comparisonLabel === 'vs yest' ? 'yest' : 'prev'} {formatINR(ch.prevSales)}
-                          {ch.prevCount !== null ? ` · ${ch.prevCount.toLocaleString('en-IN')} ord` : ''}
-                        </div>
-                      )}
-                    </div>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate text-xs font-bold text-slate-800">{ch.label}</span>
+                    <span
+                      className="text-xs font-bold font-mono-num shrink-0"
+                      style={{ color: ch.color }}
+                    >
+                      {ch.sharePct}%
+                    </span>
                   </div>
 
-                  {/* Full-width proportional bar */}
-                  <div className="mt-2 w-full h-3 sm:h-3.5 bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all duration-500 ease-out"
-                      style={{
-                        width: `${barWidthPct}%`,
-                        backgroundColor: ch.color,
-                      }}
+                  <div className="mt-1 font-mono-num text-lg sm:text-xl font-extrabold text-slate-900 leading-tight">
+                    {formatINR(ch.sales)}
+                  </div>
+
+                  <div className="mt-1.5 flex items-center justify-between gap-1 flex-wrap">
+                    <span className="text-xs font-medium text-slate-600 font-mono-num">
+                      {ch.count} ord
+                    </span>
+                    <DeltaBadge
+                      current={ch.sales}
+                      previous={ch.prevSales}
+                      titlePrefix={comparisonLabel}
                     />
                   </div>
+
+                  {hasPrevData && ch.prevSales !== null && (
+                    <div className="mt-1 text-[11px] font-medium text-slate-600 font-mono-num truncate">
+                      {comparisonLabel === 'vs yest' ? 'yest' : 'prev'} {formatINR(ch.prevSales)}
+                      {ch.prevCount !== null ? ` · ${ch.prevCount} ord` : ''}
+                    </div>
+                  )}
                 </button>
               );
             })}
           </div>
-        </div>
+        </>
       )}
     </section>
   );

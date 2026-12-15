@@ -408,6 +408,7 @@ export function App() {
             <KpiRow
               filteredOrders={finalOrders}
               allDateChannelOrders={channelFilteredOrders}
+              previousOrders={previousHeroOrders}
               skuCatalog={skuCatalog}
             />
 

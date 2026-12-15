@@ -1,38 +1,26 @@
 import React from 'react';
-import { IndianRupee, TrendingUp, AlertTriangle } from 'lucide-react';
 import type { OmsOrder, SkuCatalogItem } from '../types';
-import { formatINR, isCancelledOrReturned } from '../lib/formatters';
+import { formatINR, isCancelledOrReturned, normalizePaymentType } from '../lib/formatters';
+import { DeltaBadge } from './ChannelHero';
 
 interface KpiRowProps {
   filteredOrders: OmsOrder[];
   allDateChannelOrders: OmsOrder[];
+  previousOrders?: OmsOrder[];
   skuCatalog: Record<string, SkuCatalogItem>;
 }
 
-export const KpiRow: React.FC<KpiRowProps> = ({
-  filteredOrders,
-  allDateChannelOrders,
-  skuCatalog,
-}) => {
-  const activeOrders = filteredOrders.filter((o) => !isCancelledOrReturned(o.order_status));
-  const cancelledOrders = allDateChannelOrders.filter((o) => isCancelledOrReturned(o.order_status));
-
-  const newOrderCount = activeOrders.length;
-  const channelCount = new Set(filteredOrders.map((o) => o.channel_name).filter(Boolean)).size;
-  const totalUnits = filteredOrders.reduce((acc, o) => acc + (o.qty || 0), 0);
-
-  const grossSales = filteredOrders.reduce((acc, o) => acc + (o.total || 0), 0);
-  const aov = filteredOrders.length > 0 ? grossSales / filteredOrders.length : 0;
-
-  const totalIgst = filteredOrders.reduce((acc, o) => acc + (o.igst_amount || 0), 0);
-  const totalCgst = filteredOrders.reduce((acc, o) => acc + (o.cgst_amount || 0), 0);
-  const totalSgst = filteredOrders.reduce((acc, o) => acc + (o.sgst_amount || 0), 0);
-  const totalTax = totalIgst + totalCgst + totalSgst;
-
+function computeMarginStats(orders: OmsOrder[], skuCatalog: Record<string, SkuCatalogItem>) {
+  const grossSales = orders.reduce((acc, o) => acc + (o.total || 0), 0);
+  const totalTax = orders.reduce(
+    (acc, o) => acc + (o.igst_amount || 0) + (o.cgst_amount || 0) + (o.sgst_amount || 0),
+    0
+  );
   let totalCogs = 0;
   let totalFees = 0;
   let cogsSetCount = 0;
-  for (const o of filteredOrders) {
+
+  for (const o of orders) {
     const skuKey = o.product_sku_code || '';
     const baseKey = skuKey.split(' | ')[0];
     const cat = skuCatalog[skuKey] || skuCatalog[baseKey];
@@ -44,9 +32,29 @@ export const KpiRow: React.FC<KpiRowProps> = ({
     }
     totalFees += o.total_channel_fees || 0;
   }
+
   const estMargin =
     cogsSetCount > 0 ? grossSales - totalCogs - totalTax - totalFees : grossSales * 0.22;
   const marginPct = grossSales > 0 ? Math.round((estMargin / grossSales) * 1000) / 10 : 0;
+
+  return { grossSales, totalTax, totalFees, cogsSetCount, estMargin, marginPct };
+}
+
+export const KpiRow: React.FC<KpiRowProps> = ({
+  filteredOrders,
+  allDateChannelOrders,
+  previousOrders = [],
+  skuCatalog,
+}) => {
+  const cancelledOrders = allDateChannelOrders.filter((o) => isCancelledOrReturned(o.order_status));
+  const totalUnits = filteredOrders.reduce((acc, o) => acc + (o.qty || 0), 0);
+  const aov = filteredOrders.length > 0 ? filteredOrders.reduce((s, o) => s + (o.total || 0), 0) / filteredOrders.length : 0;
+  const prepaidCount = filteredOrders.filter((o) => normalizePaymentType(o.order_type) !== 'COD').length;
+  const codCount = filteredOrders.length - prepaidCount;
+
+  const currentMargin = computeMarginStats(filteredOrders, skuCatalog);
+  const prevMargin =
+    previousOrders.length > 0 ? computeMarginStats(previousOrders, skuCatalog).estMargin : null;
 
   const cancelValue = cancelledOrders.reduce((acc, o) => acc + (o.total || 0), 0);
   const cancelRate =
@@ -54,90 +62,91 @@ export const KpiRow: React.FC<KpiRowProps> = ({
       ? Math.round((cancelledOrders.length / allDateChannelOrders.length) * 1000) / 10
       : 0;
 
+  const isCancelAlert = cancelRate >= 3;
+
   return (
-    <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-      {/* 1. New Orders */}
-      <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5 shadow-2xs flex flex-col justify-between">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-500">New Orders</span>
-          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
-            {totalUnits.toLocaleString('en-IN')} units
+    <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+      {/* 1. Double-Wide Hero KPI: Est. Net Margin */}
+      <div className="col-span-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 sm:p-4 shadow-2xs flex flex-col justify-between">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+            Est. Net Margin
+          </span>
+          <DeltaBadge
+            current={currentMargin.estMargin}
+            previous={prevMargin}
+            titlePrefix="Yesterday Margin"
+          />
+        </div>
+
+        <div className="mt-1.5 flex items-baseline gap-2.5 flex-wrap">
+          <span className="font-mono-num text-2xl sm:text-3xl font-extrabold text-slate-900">
+            {formatINR(currentMargin.estMargin)}
+          </span>
+          <span className="text-base sm:text-lg font-bold text-emerald-700 font-mono-num">
+            {currentMargin.marginPct}%
           </span>
         </div>
-        <div className="mt-1 flex items-end justify-between">
-          <span className="text-2xl font-bold text-slate-900 font-mono-num">
-            {newOrderCount.toLocaleString('en-IN')}
-          </span>
-          <div className="flex items-end gap-0.5 h-5">
-            {[35, 55, 45, 70, 60, 85, 100].map((h, i) => (
-              <span key={i} className="w-1 rounded-t bg-emerald-400/80" style={{ height: `${h}%` }} />
-            ))}
-          </div>
+
+        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+          <div
+            className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+            style={{ width: `${Math.min(100, Math.max(0, currentMargin.marginPct))}%` }}
+          />
         </div>
-        <p className="mt-1 text-[11px] text-slate-400">
-          Across {channelCount} channel{channelCount === 1 ? '' : 's'}
+
+        <p className="mt-2 text-xs text-slate-600 truncate">
+          COGS set {currentMargin.cogsSetCount}/{filteredOrders.length} orders ·{' '}
+          {currentMargin.totalFees > 0 ? 'Post-fees & tax' : 'Excl. commission'}
         </p>
       </div>
 
-      {/* 2. Gross Sales */}
-      <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5 shadow-2xs flex flex-col justify-between">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-500">Gross Sales</span>
-          <div className="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
-            <IndianRupee className="w-3.5 h-3.5" />
-          </div>
-        </div>
-        <div className="mt-1">
-          <span className="text-2xl font-bold text-slate-900 font-mono-num">
-            {formatINR(grossSales)}
+      {/* 2. Orders · Units & AOV */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs flex flex-col justify-between">
+        <span className="text-xs font-medium text-slate-500">Orders · Units</span>
+        <div className="mt-1 font-mono-num text-xl sm:text-2xl font-extrabold text-slate-900">
+          {filteredOrders.length.toLocaleString('en-IN')}{' '}
+          <span className="text-sm font-semibold text-slate-500">
+            / {totalUnits.toLocaleString('en-IN')} u
           </span>
         </div>
-        <p className="mt-1 text-[11px] text-slate-400">
-          Avg. order value{' '}
-          <span className="font-semibold text-slate-600 font-mono-num">{formatINR(aov)}</span>
-        </p>
+        <div className="mt-1.5 text-xs text-slate-600 font-mono-num">
+          AOV <strong className="text-slate-800">{formatINR(aov)}</strong>
+          <span className="hidden sm:inline text-slate-400">
+            {' '}· {prepaidCount} PP / {codCount} COD
+          </span>
+        </div>
       </div>
 
-      {/* 3. Est. Net Margin with Confidence Sub-label */}
+      {/* 3. Cancellations & GST (Calm Neutral below 3%, Alert Rose >= 3%) */}
       <div
-        className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5 shadow-2xs flex flex-col justify-between"
-        title={`COGS set on ${cogsSetCount}/${filteredOrders.length} orders`}
+        className={`rounded-2xl border p-3.5 shadow-2xs flex flex-col justify-between ${
+          isCancelAlert
+            ? 'border-rose-300 bg-rose-50/70'
+            : 'border-slate-200 bg-white'
+        }`}
       >
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-500">Est. Net Margin</span>
-          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-mono-num">
-            {marginPct}%
+        <div className="flex items-center justify-between gap-1">
+          <span className={`text-xs font-medium ${isCancelAlert ? 'text-rose-700' : 'text-slate-500'}`}>
+            Cancellations
+          </span>
+          <span
+            className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full font-mono-num ${
+              isCancelAlert ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {cancelRate}%
           </span>
         </div>
-        <div className="mt-1 flex items-center gap-2">
-          <span className="text-2xl font-bold text-slate-900 font-mono-num">
-            {formatINR(estMargin)}
+        <div className="mt-1 font-mono-num text-xl sm:text-2xl font-extrabold text-slate-900">
+          {cancelledOrders.length.toLocaleString('en-IN')}{' '}
+          <span className={`text-sm font-semibold ${isCancelAlert ? 'text-rose-700' : 'text-slate-500'}`}>
+            · {formatINR(cancelValue)}
           </span>
-          <TrendingUp className="w-4 h-4 text-emerald-500" />
         </div>
-        <p className="mt-1 text-[11px] text-slate-400 truncate">
-          COGS set {cogsSetCount}/{filteredOrders.length} • {totalFees > 0 ? 'Net fees' : 'Excl. comm.'}
-        </p>
-      </div>
-
-      {/* 4. Cancellations & Tax */}
-      <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5 shadow-2xs flex flex-col justify-between">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-500">Cancellations & Tax</span>
-          <div className="w-6 h-6 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
-            <AlertTriangle className="w-3.5 h-3.5" />
-          </div>
+        <div className="mt-1.5 text-xs text-slate-600 font-mono-num truncate">
+          Est. GST <strong className="text-slate-800">{formatINR(currentMargin.totalTax)}</strong>
         </div>
-        <div className="mt-1 flex items-baseline gap-2">
-          <span className="text-2xl font-bold text-slate-900 font-mono-num">
-            {cancelledOrders.length.toLocaleString('en-IN')}
-          </span>
-          <span className="text-xs text-rose-600 font-mono-num">({formatINR(cancelValue)})</span>
-        </div>
-        <p className="mt-1 text-[11px] text-slate-400">
-          {cancelRate}% cancel • Est. GST{' '}
-          <span className="font-semibold text-slate-600 font-mono-num">{formatINR(totalTax)}</span>
-        </p>
       </div>
     </section>
   );

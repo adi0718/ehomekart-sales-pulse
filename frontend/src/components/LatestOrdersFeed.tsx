@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Flame, Sparkles } from 'lucide-react';
+import { Sparkles, ChevronDown, ChevronRight } from 'lucide-react';
 import type { OmsOrder, SkuCatalogItem } from '../types';
 import {
   formatINR,
@@ -16,10 +16,27 @@ interface LatestOrdersFeedProps {
 
 type FeedWindow = '2h' | '6h' | 'today';
 
+interface GroupedOrderRow {
+  key: string;
+  channelName: string;
+  channelLabel: string;
+  channelColor: string;
+  skuCode: string;
+  rawSku: string;
+  brand: string;
+  status: string;
+  cancelled: boolean;
+  latestDate: string | null;
+  totalAmount: number;
+  totalQty: number;
+  items: OmsOrder[];
+}
+
 export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuCatalog }) => {
   const [windowMode, setWindowMode] = useState<FeedWindow>('2h');
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
-  const { recentOrders, totalWindowValue } = useMemo(() => {
+  const { groups, channelStrip, totalWindowOrders, totalWindowValue } = useMemo(() => {
     const now = Date.now();
     const cutoff =
       windowMode === '2h'
@@ -28,7 +45,7 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
         ? now - 6 * 3600 * 1000
         : now - 24 * 3600 * 1000;
 
-    const list = orders
+    const sorted = orders
       .filter((o) => {
         if (!o.order_date) return false;
         const ts = new Date(o.order_date).getTime();
@@ -39,11 +56,63 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
         const tb = b.order_date ? new Date(b.order_date).getTime() : 0;
         return tb - ta;
       })
-      .slice(0, 20);
+      .slice(0, 40);
 
-    const val = list.reduce((s, o) => s + (o.total || 0), 0);
-    return { recentOrders: list, totalWindowValue: val };
+    // Channel strip totals across this time window
+    const chMap = new Map<string, { label: string; color: string; count: number; sales: number }>();
+    for (const o of sorted) {
+      const ch = o.channel_name || 'Unknown';
+      const ex = chMap.get(ch) || {
+        label: shortChannelLabel(ch),
+        color: getChannelColor(ch),
+        count: 0,
+        sales: 0,
+      };
+      ex.count += 1;
+      ex.sales += o.total || 0;
+      chMap.set(ch, ex);
+    }
+
+    // Group consecutive identical (channel_name + product_sku_code) orders cleanly
+    const grouped: GroupedOrderRow[] = [];
+    for (const o of sorted) {
+      const ch = o.channel_name || 'Unknown';
+      const sku = o.product_sku_code || 'UNKNOWN';
+      const prev = grouped[grouped.length - 1];
+      if (prev && prev.channelName === ch && prev.skuCode === sku) {
+        prev.totalAmount += o.total || 0;
+        prev.totalQty += o.qty || 1;
+        prev.items.push(o);
+      } else {
+        grouped.push({
+          key: o.channel_sub_order_id,
+          channelName: ch,
+          channelLabel: shortChannelLabel(ch),
+          channelColor: getChannelColor(ch),
+          skuCode: sku,
+          rawSku: o.channel_sku_raw || '',
+          brand: o.brand || '',
+          status: o.order_status || 'Pending',
+          cancelled: isCancelledOrReturned(o.order_status),
+          latestDate: o.order_date,
+          totalAmount: o.total || 0,
+          totalQty: o.qty || 1,
+          items: [o],
+        });
+      }
+    }
+
+    const totalVal = sorted.reduce((s, o) => s + (o.total || 0), 0);
+    return {
+      groups: grouped.slice(0, 20),
+      channelStrip: Array.from(chMap.values()).sort((a, b) => b.sales - a.sales),
+      totalWindowOrders: sorted.length,
+      totalWindowValue: totalVal,
+    };
   }, [orders, windowMode]);
+
+  const ROW_GRID =
+    'grid items-center gap-x-3 px-3 sm:px-4 py-2 grid-cols-[54px_1fr_auto] sm:grid-cols-[100px_112px_minmax(0,1fr)_90px_92px]';
 
   return (
     <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
@@ -55,11 +124,11 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
           </h2>
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-mono-num">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            {recentOrders.length} live · {formatINR(totalWindowValue)}
+            {totalWindowOrders} live · {formatINR(totalWindowValue)}
           </span>
         </div>
 
-        <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium">
+        <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-xs font-medium">
           {(
             [
               ['2h', '2H'],
@@ -71,7 +140,7 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
               key={key}
               type="button"
               onClick={() => setWindowMode(key)}
-              className={`px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
+              className={`min-h-[34px] px-3 py-1 rounded-md transition-colors cursor-pointer ${
                 windowMode === key
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -83,189 +152,181 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
         </div>
       </div>
 
-      {recentOrders.length === 0 ? (
+      {/* Channel Strip Summary Right Above Rows */}
+      {channelStrip.length > 0 && (
+        <div className="px-3.5 sm:px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center gap-2 overflow-x-auto no-scrollbar">
+          {channelStrip.map((c) => (
+            <div
+              key={c.label}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-200 bg-white text-[11px] font-mono-num shrink-0"
+            >
+              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
+              <span className="font-semibold text-slate-700">{c.label}</span>
+              <span className="font-bold text-slate-900">{c.count}</span>
+              <span className="text-slate-400">·</span>
+              <span className="font-bold text-slate-900">{formatINR(c.sales)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {groups.length === 0 ? (
         <div className="py-5 text-center text-xs text-slate-400">
           No orders recorded in this time window for the current filter.
         </div>
       ) : (
-        <div className="max-h-72 overflow-y-auto">
-          {/* Desktop Compact 5-Column Layout */}
-          <div className="hidden md:block">
-            <div className="sticky top-0 z-10 grid grid-cols-[135px_115px_1fr_95px_90px] items-center gap-2 px-4 py-1.5 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-              <span>Time</span>
-              <span>Channel</span>
-              <span>Mapped EK-SKU</span>
-              <span>Status</span>
-              <span className="text-right">Amount</span>
-            </div>
+        <div className="max-h-[420px] overflow-y-auto overscroll-contain">
+          {/* Desktop Sticky Header */}
+          <div
+            className={`hidden sm:grid sticky top-0 z-10 ${ROW_GRID} bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wide text-slate-500`}
+          >
+            <span>Time</span>
+            <span>Channel</span>
+            <span>Mapped EK-SKU</span>
+            <span>Status</span>
+            <span className="text-right">Amount</span>
+          </div>
 
-            <div className="divide-y divide-slate-100">
-              {recentOrders.map((o) => {
-                const cancelled = isCancelledOrReturned(o.order_status);
-                const chColor = getChannelColor(o.channel_name);
-                const dt = o.order_date ? new Date(o.order_date) : null;
-                const minsAgo = dt ? Math.max(1, Math.round((Date.now() - dt.getTime()) / 60000)) : 0;
-                const istTime = dt
-                  ? dt.toLocaleTimeString('en-IN', {
-                      timeZone: 'Asia/Kolkata',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      hour12: true,
-                    })
-                  : '';
-                const isFresh = minsAgo <= 15;
-                const skuKey = o.product_sku_code || '';
-                const baseKey = skuKey.split(' | ')[0];
-                const rawKey = o.channel_sku_raw || '';
-                const rawCat = rawKey ? skuCatalog[rawKey] : undefined;
-                const cat = skuCatalog[skuKey] || skuCatalog[baseKey];
-                const thumb =
-                  (rawCat?.image_url && !rawCat.image_url.includes('placehold.co') ? rawCat.image_url : '') ||
-                  cat?.image_url ||
-                  getPlaceholderThumb(skuKey);
+          <ul className="divide-y divide-slate-100">
+            {groups.map((g) => {
+              const dt = g.latestDate ? new Date(g.latestDate) : null;
+              const minsAgo = dt ? Math.max(1, Math.round((Date.now() - dt.getTime()) / 60000)) : 0;
+              const agoShort =
+                minsAgo < 60 ? `${minsAgo}m` : `${Math.floor(minsAgo / 60)}h ${minsAgo % 60}m`;
+              const istTime = dt
+                ? dt.toLocaleTimeString('en-IN', {
+                    timeZone: 'Asia/Kolkata',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: true,
+                  })
+                : '';
 
-                return (
+              const baseKey = g.skuCode.split(' | ')[0];
+              const rawCat = g.rawSku ? skuCatalog[g.rawSku] : undefined;
+              const cat = skuCatalog[g.skuCode] || skuCatalog[baseKey];
+              const thumb =
+                (rawCat?.image_url && !rawCat.image_url.includes('placehold.co')
+                  ? rawCat.image_url
+                  : '') ||
+                cat?.image_url ||
+                getPlaceholderThumb(g.skuCode);
+
+              const isMulti = g.items.length > 1;
+              const isExpanded = expandedKey === g.key;
+              const isNew = g.status.toLowerCase() === 'new' || minsAgo <= 15;
+
+              return (
+                <li key={g.key}>
                   <div
-                    key={o.channel_sub_order_id}
-                    className="grid grid-cols-[135px_115px_1fr_95px_90px] items-center gap-2 px-4 py-1.5 text-xs hover:bg-slate-50/80 transition-colors"
-                    style={{ borderLeft: `3px solid ${chColor}` }}
+                    onClick={() => isMulti && setExpandedKey(isExpanded ? null : g.key)}
+                    style={{ borderLeftColor: g.channelColor }}
+                    className={`${ROW_GRID} border-l-4 min-h-[54px] text-xs transition-colors ${
+                      isMulti ? 'cursor-pointer hover:bg-slate-50/90' : 'hover:bg-slate-50/70'
+                    }`}
                   >
-                    <span className="flex items-center gap-1.5 text-[11px] font-mono-num text-slate-500 truncate">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          isFresh ? 'bg-emerald-500 animate-ping' : minsAgo <= 60 ? 'bg-emerald-400' : 'bg-slate-300'
-                        }`}
-                      />
-                      <span>
-                        {minsAgo < 60 ? `${minsAgo}m` : `${Math.floor(minsAgo / 60)}h ${minsAgo % 60}m`} · {istTime}
-                      </span>
+                    {/* Time */}
+                    <div className="leading-tight font-mono-num">
+                      <div className="text-xs font-bold text-slate-900 tabular-nums">{agoShort}</div>
+                      <div className="hidden sm:block text-[10px] text-slate-400">{istTime}</div>
+                    </div>
+
+                    {/* Desktop Channel Chip */}
+                    <span
+                      className="hidden sm:inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-full text-[11px] font-semibold truncate"
+                      style={{ backgroundColor: `${g.channelColor}18`, color: g.channelColor }}
+                    >
+                      {g.channelLabel}
                     </span>
 
-                    <span className="truncate">
-                      <span
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold"
-                        style={{ backgroundColor: `${chColor}16`, color: chColor }}
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: chColor }} />
-                        {shortChannelLabel(o.channel_name)}
-                      </span>
-                    </span>
-
+                    {/* SKU Photo + Name + Grouped Repeat Badge */}
                     <div className="flex items-center gap-2.5 min-w-0">
                       <img
                         src={thumb}
-                        alt={skuKey}
-                        className="w-8 h-8 rounded-lg object-cover border border-slate-200 bg-slate-50 shrink-0"
+                        alt={g.skuCode}
+                        className="w-9 h-9 rounded-lg object-cover border border-slate-200 bg-slate-50 shrink-0"
                       />
-                      <span className="font-mono font-bold text-slate-900 truncate">{skuKey}</span>
-                      {(o.qty || 1) > 1 && (
-                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold font-mono-num shrink-0">
-                          ×{o.qty}
-                        </span>
-                      )}
-                      {o.brand && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold shrink-0">
-                          {o.brand}
-                        </span>
-                      )}
-                      {isFresh && <Flame className="w-3.5 h-3.5 text-orange-500 shrink-0" />}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-bold text-xs sm:text-[13px] text-slate-900 truncate">
+                            {g.skuCode}
+                          </span>
+                          {(isMulti || g.totalQty > 1) && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-800 text-[10px] font-bold font-mono-num shrink-0">
+                              ×{isMulti ? g.items.length : g.totalQty}
+                              {isMulti &&
+                                (isExpanded ? (
+                                  <ChevronDown className="w-2.5 h-2.5" />
+                                ) : (
+                                  <ChevronRight className="w-2.5 h-2.5" />
+                                ))}
+                            </span>
+                          )}
+                          {g.brand && (
+                            <span className="hidden sm:inline px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold shrink-0">
+                              {g.brand}
+                            </span>
+                          )}
+                        </div>
+                        <div className="sm:hidden text-[10px] text-slate-500 truncate mt-0.5">
+                          <span className="font-semibold" style={{ color: g.channelColor }}>
+                            {g.channelLabel}
+                          </span>
+                          {g.brand ? ` · ${g.brand}` : ''} · {g.status}
+                        </div>
+                      </div>
                     </div>
 
-                    <span>
+                    {/* Desktop Status Dot + Short Label */}
+                    <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 truncate">
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                          cancelled ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          g.cancelled
+                            ? 'bg-rose-500'
+                            : isNew
+                            ? 'bg-emerald-500'
+                            : 'bg-amber-500'
                         }`}
-                      >
-                        {o.order_status}
-                      </span>
+                      />
+                      {g.status}
                     </span>
 
-                    <span className="font-mono-num font-bold text-slate-900 text-right tabular-nums">
-                      {formatINR(o.total)}
+                    {/* Amount */}
+                    <span className="text-right font-mono-num font-extrabold text-xs sm:text-sm text-slate-900 tabular-nums shrink-0">
+                      {formatINR(g.totalAmount)}
                     </span>
                   </div>
-                );
-              })}
-            </div>
-          </div>
 
-          {/* Mobile Compact Visual Card Feed (Prominent SKU Photo, Zero Clipped Text) */}
-          <div className="md:hidden divide-y divide-slate-100">
-            {recentOrders.map((o) => {
-              const cancelled = isCancelledOrReturned(o.order_status);
-              const chColor = getChannelColor(o.channel_name);
-              const dt = o.order_date ? new Date(o.order_date) : null;
-              const minsAgo = dt ? Math.max(1, Math.round((Date.now() - dt.getTime()) / 60000)) : 0;
-              const isFresh = minsAgo <= 15;
-              const skuKey = o.product_sku_code || '';
-              const baseKey = skuKey.split(' | ')[0];
-              const rawKey = o.channel_sku_raw || '';
-              const rawCat = rawKey ? skuCatalog[rawKey] : undefined;
-              const cat = skuCatalog[skuKey] || skuCatalog[baseKey];
-              const thumb =
-                (rawCat?.image_url && !rawCat.image_url.includes('placehold.co') ? rawCat.image_url : '') ||
-                cat?.image_url ||
-                getPlaceholderThumb(skuKey);
-
-              return (
-                <div
-                  key={o.channel_sub_order_id}
-                  className="flex items-center gap-2.5 px-3 py-2"
-                  style={{ borderLeft: `3px solid ${chColor}` }}
-                >
-                  <div className="relative shrink-0">
-                    <img
-                      src={thumb}
-                      alt={skuKey}
-                      className="w-10 h-10 rounded-lg object-cover border border-slate-200 bg-slate-50"
-                    />
-                    {isFresh && (
-                      <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white animate-pulse" />
-                    )}
-                  </div>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono font-bold text-xs text-slate-900 truncate">{skuKey}</span>
-                      {(o.qty || 1) > 1 && (
-                        <span className="px-1 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[9px] font-bold font-mono-num shrink-0">
-                          ×{o.qty}
-                        </span>
-                      )}
-                      {o.brand && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-semibold shrink-0">
-                          {o.brand}
-                        </span>
-                      )}
+                  {/* Expanded grouped orders */}
+                  {isMulti && isExpanded && (
+                    <div className="bg-slate-50/70 border-t border-slate-100 px-4 py-2 space-y-1">
+                      {g.items.map((ord) => {
+                        const oTime = ord.order_date
+                          ? new Date(ord.order_date).toLocaleTimeString('en-IN', {
+                              timeZone: 'Asia/Kolkata',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hour12: true,
+                            })
+                          : '';
+                        return (
+                          <div
+                            key={ord.channel_sub_order_id}
+                            className="flex items-center justify-between text-[11px] text-slate-600 font-mono-num"
+                          >
+                            <span>
+                              {oTime} · #{ord.channel_order_id || ord.channel_sub_order_id} · {ord.order_status}
+                            </span>
+                            <span className="font-bold text-slate-900">{formatINR(ord.total)}</span>
+                          </div>
+                        );
+                      })}
                     </div>
-                    <div className="flex items-center gap-1.5 mt-1 flex-wrap text-[10px]">
-                      <span
-                        className="px-1.5 py-0.5 rounded-full font-semibold"
-                        style={{ backgroundColor: `${chColor}16`, color: chColor }}
-                      >
-                        {shortChannelLabel(o.channel_name)}
-                      </span>
-                      <span className="text-slate-400 font-mono-num">
-                        {minsAgo < 60 ? `${minsAgo}m ago` : `${Math.floor(minsAgo / 60)}h ${minsAgo % 60}m ago`}
-                      </span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded-full font-semibold ${
-                          cancelled ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'
-                        }`}
-                      >
-                        {o.order_status}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="text-right shrink-0 font-mono-num">
-                    <div className="text-xs font-extrabold text-slate-900">{formatINR(o.total)}</div>
-                  </div>
-                </div>
+                  )}
+                </li>
               );
             })}
-          </div>
+          </ul>
         </div>
       )}
     </section>
