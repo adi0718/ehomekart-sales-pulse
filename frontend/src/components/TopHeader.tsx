@@ -27,6 +27,9 @@ interface TopHeaderProps {
   selectedChannel: string;
   onSelectChannel: (ch: string) => void;
   totalChannelOrders: number;
+  brands?: string[];
+  selectedBrand?: string;
+  onSelectBrand?: (b: string) => void;
   statusMode: StatusFilterMode;
   onStatusModeChange: (mode: StatusFilterMode) => void;
   onUploadFile: (file: File) => void;
@@ -48,6 +51,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   selectedChannel,
   onSelectChannel,
   totalChannelOrders,
+  brands = [],
+  selectedBrand = 'ALL',
+  onSelectBrand,
   statusMode,
   onStatusModeChange,
   onUploadFile,
@@ -240,6 +246,40 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             </button>
           ))}
         </div>
+
+        {/* Third Row: Brand Filter Pills */}
+        {brands.length > 0 && onSelectBrand && (
+          <div className="py-2 border-t border-slate-100 flex items-center gap-2 overflow-x-auto">
+            <span className="text-[11px] font-medium text-slate-400 mr-1 shrink-0">
+              Brands:
+            </span>
+            <button
+              type="button"
+              onClick={() => onSelectBrand('ALL')}
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border transition-colors shrink-0 cursor-pointer ${
+                selectedBrand === 'ALL'
+                  ? 'bg-indigo-50 text-indigo-700 border-indigo-300'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              All Brands
+            </button>
+            {brands.map((b) => (
+              <button
+                key={b}
+                type="button"
+                onClick={() => onSelectBrand(b)}
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border transition-colors shrink-0 cursor-pointer ${
+                  selectedBrand === b
+                    ? 'bg-indigo-50 text-indigo-700 border-indigo-300'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {b}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </header>
   );

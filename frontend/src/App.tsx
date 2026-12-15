@@ -38,6 +38,7 @@ export function App() {
   const [customStart, setCustomStart] = useState(() => getIstDateString(new Date()));
   const [customEnd, setCustomEnd] = useState(() => getIstDateString(new Date()));
   const [selectedChannel, setSelectedChannel] = useState<string>('ALL');
+  const [selectedBrand, setSelectedBrand] = useState<string>('ALL');
   const [statusMode, setStatusMode] = useState<StatusFilterMode>('active');
   const [editingSku, setEditingSku] = useState<SkuCatalogItem | null>(null);
 
@@ -214,11 +215,23 @@ export function App() {
     };
   }, [dateFilteredOrders, statusMode]);
 
-  // Filter by Channel
+  // Dynamic brand options
+  const brandOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const o of dateFilteredOrders) {
+      if (o.brand) set.add(o.brand);
+    }
+    return Array.from(set).sort();
+  }, [dateFilteredOrders]);
+
+  // Filter by Channel & Brand
   const channelFilteredOrders = useMemo(() => {
-    if (selectedChannel === 'ALL') return dateFilteredOrders;
-    return dateFilteredOrders.filter((o) => o.channel_name === selectedChannel);
-  }, [dateFilteredOrders, selectedChannel]);
+    return dateFilteredOrders.filter((o) => {
+      if (selectedChannel !== 'ALL' && o.channel_name !== selectedChannel) return false;
+      if (selectedBrand !== 'ALL' && (o.brand || '') !== selectedBrand) return false;
+      return true;
+    });
+  }, [dateFilteredOrders, selectedChannel, selectedBrand]);
 
   // Filter by Active vs All Status
   const finalOrders = useMemo(() => {
@@ -252,6 +265,9 @@ export function App() {
         selectedChannel={selectedChannel}
         onSelectChannel={setSelectedChannel}
         totalChannelOrders={channelOptions.total}
+        brands={brandOptions}
+        selectedBrand={selectedBrand}
+        onSelectBrand={setSelectedBrand}
         statusMode={statusMode}
         onStatusModeChange={setStatusMode}
         onUploadFile={handleUploadFile}
