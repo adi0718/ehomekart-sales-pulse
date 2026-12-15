@@ -96,6 +96,21 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                 pass
             page.wait_for_timeout(2000)
 
+            # Flipkart defaults "To Accept" / "To Pack" to Smart Groups view; switch to "Order ID" view
+            if tile_key in {"pendingToAccept", "pendingToPack"}:
+                order_id_btn = page.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')").last
+                if order_id_btn.count() > 0 and order_id_btn.is_visible():
+                    try:
+                        with page.expect_response(
+                            lambda r: "orchestrator/graphql" in r.url
+                            and "GetShipmentListByOrderId" in (r.request.post_data or ""),
+                            timeout=12000,
+                        ):
+                            order_id_btn.click(force=True)
+                    except Exception:
+                        pass
+                    page.wait_for_timeout(2000)
+
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
                 browser.close()
                 print(
