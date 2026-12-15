@@ -85,6 +85,19 @@ jobs:
             echo "AMAZON_SESSION_JSON not set; skipping Seller Central sync."
           fi
 
+      - name: Run Flipkart Upcoming & Pending sync (optional)
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          FLIPKART_SESSION_JSON: ${{ secrets.FLIPKART_SESSION_JSON }}
+        run: |
+          if [ -n "$FLIPKART_SESSION_JSON" ]; then
+            python scraper/sync_flipkart.py
+          else
+            echo "FLIPKART_SESSION_JSON not set; skipping Flipkart sync."
+          fi
+
       - name: Clean up session files
         if: always()
         run: rm -f scraper/oms_session.json scraper/amazon_session.json scraper/flipkart_session.json
