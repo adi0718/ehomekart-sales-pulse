@@ -14,6 +14,7 @@ import { AuthGate } from './components/AuthGate';
 import { TopHeader } from './components/TopHeader';
 import { KpiRow } from './components/KpiRow';
 import { AnalyticsRow } from './components/AnalyticsRow';
+import { SummaryStrip } from './components/SummaryStrip';
 import { LatestOrdersFeed } from './components/LatestOrdersFeed';
 import { SkuTable } from './components/SkuTable';
 import { SkuModal } from './components/SkuModal';
@@ -301,11 +302,14 @@ export function App() {
         <KpiRow
           filteredOrders={finalOrders}
           allDateChannelOrders={channelFilteredOrders}
+          skuCatalog={skuCatalog}
         />
 
         <AnalyticsRow orders={finalOrders} />
 
-        <LatestOrdersFeed orders={finalOrders} />
+        <SummaryStrip orders={finalOrders} />
+
+        <LatestOrdersFeed orders={finalOrders} skuCatalog={skuCatalog} />
 
         <SkuTable
           orders={finalOrders}

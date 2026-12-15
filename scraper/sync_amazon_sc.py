@@ -20,6 +20,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
+from sku_mapper import SkuMapper
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "amazon_session.json"
@@ -82,7 +83,9 @@ def fetch_seller_central_orders(session_path: Path, max_pages: int = 3) -> list[
     return list(captured_orders.values())
 
 
-def transform_sc_orders(raw_orders: list[dict[str, Any]], days: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def transform_sc_orders(
+    raw_orders: list[dict[str, Any]], days: int, mapper: SkuMapper
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Map Seller Central /orders-api/search JSON into oms_orders & sku_catalog rows."""
     now_utc = datetime.now(timezone.utc)
     cutoff_utc = now_utc - timedelta(days=days)
@@ -111,12 +114,16 @@ def transform_sc_orders(raw_orders: list[dict[str, Any]], days: int) -> tuple[li
         for idx, item in enumerate(o.get("orderItems") or []):
             item_id = str(item.get("orderItemId") or f"{oid}_{idx}").strip()
             sub_id = f"AMZSC_{item_id}"
-            sku = str(item.get("sellerSku") or item.get("asin") or "UNKNOWN_SKU").strip()
-            title = str(item.get("productName") or item.get("extendedTitle") or sku).strip()
+            raw_sku = str(item.get("sellerSku") or item.get("asin") or "UNKNOWN_SKU").strip()
+            asin = str(item.get("asin") or "").strip()
+            title = str(item.get("productName") or item.get("extendedTitle") or raw_sku).strip()
             qty = int(item.get("quantityOrdered") or 0)
             unit_price_obj = item.get("unitPrice") or {}
             unit_price = float(unit_price_obj.get("Amount") or 0.0)
             total = round(unit_price * max(qty, 1), 2)
+
+            resolved = mapper.resolve(channel_name, raw_sku, asin)
+            final_sku = resolved["product_sku_code"]
 
             records.append({
                 "channel_sub_order_id": sub_id,
@@ -126,9 +133,12 @@ def transform_sc_orders(raw_orders: list[dict[str, Any]], days: int) -> tuple[li
                 "order_status": status,
                 "order_type": order_type,
                 "category_name": "MISC",
-                "product_sku_code": sku,
+                "product_sku_code": final_sku,
+                "channel_sku_raw": resolved["channel_sku_raw"],
+                "brand": resolved["brand"],
+                "pack_qty": resolved["pack_qty"],
                 "product_name": title,
-                "listing_sku_code": str(item.get("asin") or "").strip() or None,
+                "listing_sku_code": asin or None,
                 "qty": qty,
                 "selling_price_per_item": round(unit_price, 2),
                 "total": total,
@@ -136,9 +146,9 @@ def transform_sc_orders(raw_orders: list[dict[str, Any]], days: int) -> tuple[li
                 "synced_at": now_iso,
             })
 
-            if sku and sku not in seen_skus:
-                seen_skus[sku] = {
-                    "product_sku_code": sku,
+            if final_sku and final_sku not in seen_skus:
+                seen_skus[final_sku] = {
+                    "product_sku_code": final_sku,
                     "display_name": title[:200],
                     "category_name": "MISC",
                     "image_url": item.get("imageUrl") or "",
@@ -148,7 +158,7 @@ def transform_sc_orders(raw_orders: list[dict[str, Any]], days: int) -> tuple[li
     return records, list(seen_skus.values())
 
 
-def sync_sc_to_supabase(records: list[dict[str, Any]], skus: list[dict[str, Any]]) -> None:
+def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int) -> None:
     """Deduplicate against OMSGuru orders and upsert missing/Pending Seller Central orders."""
     from supabase import create_client
 
@@ -158,6 +168,10 @@ def sync_sc_to_supabase(records: list[dict[str, Any]], skus: list[dict[str, Any]
         raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set.")
 
     client = create_client(url, key)
+    mapper = SkuMapper.from_supabase(client)
+    records, skus = transform_sc_orders(raw_orders, days=days, mapper=mapper)
+    total_val = sum(r["total"] for r in records)
+    print(f"Seller Central fetched: {len(raw_orders)} orders -> {len(records)} items (₹{total_val:,.2f})")
 
     order_ids = sorted({r["channel_order_id"] for r in records if r.get("channel_order_id")})
     existing_omsguru_oids: set[str] = set()
@@ -225,15 +239,13 @@ def main() -> None:
     args = parser.parse_args()
 
     raw = fetch_seller_central_orders(Path(args.session), max_pages=args.pages)
-    records, skus = transform_sc_orders(raw, days=args.days)
-    total_val = sum(r["total"] for r in records)
-    print(f"Seller Central fetched: {len(raw)} orders -> {len(records)} items (₹{total_val:,.2f})")
-
     if args.dry_run:
-        print("[DRY RUN] Skipping Supabase upsert.")
+        records, _ = transform_sc_orders(raw, days=args.days, mapper=SkuMapper([]))
+        total_val = sum(r["total"] for r in records)
+        print(f"[DRY RUN] Seller Central fetched: {len(raw)} orders -> {len(records)} items (₹{total_val:,.2f})")
         return
 
-    sync_sc_to_supabase(records, skus)
+    sync_sc_to_supabase(raw, days=args.days)
 
 
 if __name__ == "__main__":

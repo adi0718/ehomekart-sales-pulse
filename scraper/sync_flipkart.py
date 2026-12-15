@@ -1,14 +1,8 @@
 """
-sync_flipkart.py - Fetch Flipkart Seller Hub 'Upcoming' and 'Pending to Accept' orders
-and upsert missing orders into Supabase oms_orders.
-
-Key invariants:
-  1. Attributes Upcoming orders strictly to their Order Date ('creationTime' in IST),
-     even though their dispatch date is in the future.
-  2. Tallies against oms_orders by 'channel_order_id' ('OD...'):
-     - Placeholder rows use channel_sub_order_id = 'FKSC_<orderItemId>'.
-     - If an Order ID already exists in oms_orders from OMSGuru (non-FKSC_),
-       any stale FKSC_ placeholder is deleted and the order is skipped (zero double counting).
+sync_flipkart.py - Fetch Flipkart Seller Hub Upcoming, To Accept, To Pack,
+To Dispatch, and In Transit orders by letting Flipkart's authenticated SPA
+fetch each tile cleanly, resolving FINAL EK-SKU via SkuMapper, and tallying
+against oms_orders.
 """
 
 from __future__ import annotations
@@ -18,9 +12,11 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
+from sku_mapper import SkuMapper
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "flipkart_session.json"
@@ -28,12 +24,14 @@ DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "flipkart_session.json"
 FLIPKART_TILES = [
     ("upcoming", "Upcoming"),
     ("pendingToAccept", "Pending"),
+    ("pendingToPack", "Packed"),
+    ("pendingToDispatch", "Ready to ship"),
+    ("inTransit", "In Transit"),
 ]
 
 
-def fetch_flipkart_tiles(session_path: Path) -> list[tuple[str, dict[str, Any]]]:
-    """Visit Flipkart Upcoming and Pending to Accept tiles and capture GraphQL shipments."""
-    from urllib.parse import quote
+def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, Any]]]:
+    """Visit each Flipkart Active Orders tile via reload so SPA fires GraphQL with valid headers."""
     from playwright.sync_api import sync_playwright
 
     if not session_path.exists():
@@ -45,7 +43,7 @@ def fetch_flipkart_tiles(session_path: Path) -> list[tuple[str, dict[str, Any]]]
             print(f"ERROR: Flipkart session not found at {session_path}", file=sys.stderr)
             sys.exit(2)
 
-    captured: dict[str, tuple[str, dict[str, Any]]] = {}
+    results: dict[str, tuple[str, dict[str, Any]]] = {}
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -55,60 +53,61 @@ def fetch_flipkart_tiles(session_path: Path) -> list[tuple[str, dict[str, Any]]]
         )
         page = context.new_page()
 
-        current_status_label = "Upcoming"
+        current_label = "Upcoming"
+        last_page_info: dict[str, Any] = {}
 
         def on_response(resp: Any) -> None:
             if "orchestrator/graphql" in resp.url and resp.status == 200:
                 try:
                     data = resp.json()
-                    sgs = (
-                        ((data.get("data") or {}).get("filteredShipmentGroups") or {}).get("shipmentGroups")
-                        or []
-                    )
-                    for sg in sgs:
+                    fsg = (data.get("data") or {}).get("filteredShipmentGroups") or {}
+                    if not fsg:
+                        return
+                    last_page_info["hasMore"] = bool((fsg.get("pageInfo") or {}).get("hasMore"))
+                    last_page_info["total"] = (fsg.get("pageInfo") or {}).get("total")
+                    for sg in fsg.get("shipmentGroups") or []:
                         for sh in sg.get("shipments") or []:
                             oid = sh.get("orderId")
-                            if oid:
-                                captured[oid] = (current_status_label, sh)
+                            if oid and oid not in results:
+                                results[oid] = (current_label, sh)
                 except Exception:
                     pass
 
         page.on("response", on_response)
 
-        # Load Active Orders directly on Upcoming tile
-        upcoming_url = "https://seller.flipkart.com/index.html#dashboard/active-orders?query=%7B%22activeShipmentTile%22%3A%22upcoming%22%7D"
-        page.goto(upcoming_url, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(8000)
+        for idx, (tile_key, status_label) in enumerate(FLIPKART_TILES):
+            current_label = status_label
+            last_page_info.clear()
+            query = quote(f'{{"activeShipmentTile":"{tile_key}"}}')
+            url = f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={query}"
 
-        if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
-            browser.close()
-            print(
-                "FLIPKART_SESSION_EXPIRED: Redirected to Flipkart login. "
-                "Re-run scraper/save_flipkart_session.py and update FLIPKART_SESSION_JSON.",
-                file=sys.stderr,
-            )
-            sys.exit(2)
+            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            if idx > 0:
+                page.reload(wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(6000)
 
-        if not captured:
-            tile_up = page.locator("text=Upcoming Orders").first
-            if tile_up.count() > 0:
-                tile_up.click()
-                page.wait_for_timeout(7000)
+            if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
+                browser.close()
+                print(
+                    "FLIPKART_SESSION_EXPIRED: Redirected to Flipkart login. "
+                    "Re-run scraper/save_flipkart_session.py and update FLIPKART_SESSION_JSON.",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
 
-        # Click "To Accept" tile for Pending to Accept orders
-        current_status_label = "Pending"
-        tile_accept = page.locator("text=To Accept").first
-        if tile_accept.count() > 0:
-            tile_accept.click()
-            page.wait_for_timeout(7000)
+            # Paginate page 2 if hasMore (for Upcoming / Pending to capture >20 items)
+            if tile_key in {"upcoming", "pendingToAccept"} and last_page_info.get("hasMore"):
+                next_btn = page.locator("button:has-text('Next'), a:has-text('Next'), [aria-label='Next Page']").first
+                if next_btn.count() > 0 and next_btn.is_visible() and next_btn.is_enabled():
+                    next_btn.click()
+                    page.wait_for_timeout(5000)
 
         browser.close()
 
-    return list(captured.values())
+    return list(results.values())
 
 
 def parse_fk_ist_timestamp(raw: str | None) -> str | None:
-    """Parse Flipkart '2026-12-12T19:54:09' (IST) into ISO-8601 UTC string."""
     if not raw:
         return None
     s = str(raw).strip()
@@ -123,8 +122,8 @@ def parse_fk_ist_timestamp(raw: str | None) -> str | None:
 
 def transform_flipkart_shipments(
     items: list[tuple[str, dict[str, Any]]],
+    mapper: SkuMapper,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Convert Flipkart GraphQL shipments into oms_orders & sku_catalog rows."""
     now_iso = datetime.now(timezone.utc).isoformat()
     records_by_sub_id: dict[str, dict[str, Any]] = {}
     seen_skus: dict[str, dict[str, Any]] = {}
@@ -141,10 +140,18 @@ def transform_flipkart_shipments(
 
         specs = (sh.get("shipmentContents") or {}).get("shipmentGroupSpecs") or []
         spec_product = ((specs[0].get("listing") or {}).get("product") or {}) if specs else {}
-        sku = str(spec_product.get("sku") or spec_product.get("fsn") or "UNKNOWN_SKU").strip()
-        fsn = str(spec_product.get("fsn") or "").strip() or None
-        title = str(spec_product.get("displayTitle") or spec_product.get("title") or sku).strip()
+        raw_sku = str(spec_product.get("sku") or spec_product.get("fsn") or "UNKNOWN_SKU").strip()
+        fsn = str(spec_product.get("fsn") or "").strip()
+        listing_id = str((specs[0].get("listing") or {}).get("listingId") or fsn).strip() if specs else fsn
+        title = str(spec_product.get("displayTitle") or spec_product.get("title") or raw_sku).strip()
         img_url = str(spec_product.get("primaryImageUrl") or "").strip()
+
+        tracking = sh.get("tracking") or {}
+        courier = str(tracking.get("courierName") or tracking.get("logisticsPartner") or "").strip() or None
+        tracker = str(tracking.get("trackingId") or "").strip() or None
+
+        resolved = mapper.resolve("ARK TRADERS - Flipkart", raw_sku, listing_id or fsn)
+        final_sku = resolved["product_sku_code"]
 
         order_items = sh.get("shipmentOrderItems") or []
         item_count = max(len(order_items), 1)
@@ -164,19 +171,24 @@ def transform_flipkart_shipments(
                 "order_status": status_label,
                 "order_type": order_type,
                 "category_name": "MISC",
-                "product_sku_code": sku,
+                "product_sku_code": final_sku,
+                "channel_sku_raw": resolved["channel_sku_raw"],
+                "brand": resolved["brand"],
+                "pack_qty": resolved["pack_qty"],
                 "product_name": title[:200],
-                "listing_sku_code": fsn,
+                "listing_sku_code": fsn or None,
                 "qty": qty,
                 "selling_price_per_item": unit_price,
                 "total": per_item_total,
                 "cod_collectible": per_item_total if order_type == "COD" else 0.0,
+                "shipping_company": courier,
+                "shipment_tracker": tracker,
                 "synced_at": now_iso,
             }
 
-            if sku and sku not in seen_skus:
-                seen_skus[sku] = {
-                    "product_sku_code": sku,
+            if final_sku and final_sku not in seen_skus:
+                seen_skus[final_sku] = {
+                    "product_sku_code": final_sku,
                     "display_name": title[:200],
                     "category_name": "MISC",
                     "image_url": img_url,
@@ -186,8 +198,7 @@ def transform_flipkart_shipments(
     return list(records_by_sub_id.values()), list(seen_skus.values())
 
 
-def sync_flipkart_to_supabase(records: list[dict[str, Any]], skus: list[dict[str, Any]]) -> None:
-    """Tally against OMSGuru orders and upsert missing Upcoming / Pending Flipkart orders."""
+def sync_flipkart_to_supabase(items: list[tuple[str, dict[str, Any]]]) -> None:
     from supabase import create_client
 
     url = os.getenv("SUPABASE_URL", "").strip()
@@ -196,6 +207,15 @@ def sync_flipkart_to_supabase(records: list[dict[str, Any]], skus: list[dict[str
         raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set.")
 
     client = create_client(url, key)
+    mapper = SkuMapper.from_supabase(client)
+    records, skus = transform_flipkart_shipments(items, mapper)
+
+    upcoming_cnt = sum(1 for r in records if r["order_status"] == "Upcoming")
+    pending_cnt = sum(1 for r in records if r["order_status"] == "Pending")
+    total_val = sum(r["total"] for r in records)
+    print(
+        f"Flipkart fetched: {len(records)} items (Upcoming={upcoming_cnt}, Pending={pending_cnt}, ₹{total_val:,.2f})"
+    )
 
     order_ids = sorted({r["channel_order_id"] for r in records if r.get("channel_order_id")})
     existing_omsguru_oids: set[str] = set()
@@ -223,7 +243,7 @@ def sync_flipkart_to_supabase(records: list[dict[str, Any]], skus: list[dict[str
 
     to_upsert = [r for r in records if r["channel_order_id"] not in existing_omsguru_oids]
     if not to_upsert:
-        print("All Flipkart Upcoming/Pending orders are already covered by OMSGuru.")
+        print("All Flipkart active/upcoming orders are already covered by OMSGuru.")
         return
 
     if skus:
@@ -234,20 +254,13 @@ def sync_flipkart_to_supabase(records: list[dict[str, Any]], skus: list[dict[str
     for i in range(0, len(to_upsert), 200):
         chunk = to_upsert[i : i + 200]
         client.table("oms_orders").upsert(chunk, on_conflict="channel_sub_order_id").execute()
-    print(f"Upserted {len(to_upsert)} Flipkart (Upcoming/Pending) order item(s) to oms_orders.")
+    print(f"Upserted {len(to_upsert)} Flipkart (Upcoming/Active) order item(s) to oms_orders.")
 
 
 def main() -> None:
     load_dotenv()
-    raw = fetch_flipkart_tiles(DEFAULT_SESSION_PATH)
-    records, skus = transform_flipkart_shipments(raw)
-    upcoming_cnt = sum(1 for r in records if r["order_status"] == "Upcoming")
-    pending_cnt = sum(1 for r in records if r["order_status"] == "Pending")
-    total_val = sum(r["total"] for r in records)
-    print(
-        f"Flipkart fetched: {len(records)} items (Upcoming={upcoming_cnt}, Pending={pending_cnt}, ₹{total_val:,.2f})"
-    )
-    sync_flipkart_to_supabase(records, skus)
+    raw = fetch_flipkart_shipments(DEFAULT_SESSION_PATH)
+    sync_flipkart_to_supabase(raw)
 
 
 if __name__ == "__main__":

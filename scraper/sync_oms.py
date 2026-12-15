@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 from dotenv import load_dotenv
+from sku_mapper import SkuMapper
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "oms_session.json"
@@ -377,38 +378,28 @@ def upsert_to_supabase(orders: list[dict[str, Any]], skus: list[dict[str, Any]])
 
     # 0. Resolve FINAL EK-SKU, brand, and pack_qty from sku_mapping
     try:
-        map_res = client.table("sku_mapping").select("*").execute()
-        mapping_rows = map_res.data or []
+        mapper = SkuMapper.from_supabase(client)
     except Exception:
-        mapping_rows = []
+        mapper = SkuMapper([])
 
-    if mapping_rows:
-        by_platform = {r["platform_sku"].upper(): r for r in mapping_rows if r.get("platform_sku")}
-        by_fsn = {r["fsn"].upper(): r for r in mapping_rows if r.get("fsn")}
-        by_channel_sku = {r["channel_sku"].upper(): r for r in mapping_rows if r.get("channel_sku")}
-
+    if mapper.by_platform or mapper.by_channel_sku:
+        resolved_skus: dict[str, dict[str, Any]] = {}
         for o in orders:
             raw_sku = o.get("channel_sku_raw") or o.get("product_sku_code") or ""
-            o["channel_sku_raw"] = raw_sku
-            ch = (o.get("channel_name") or "").lower()
-            prefix = "AMAZON" if "amazon" in ch else ("FLIPKART" if "flipkart" in ch else ch.split("-")[0].strip().upper())
-            list_sku = (o.get("listing_sku_code") or "").strip()
-
-            m = (
-                by_platform.get(f"{prefix}_{list_sku}".upper())
-                or by_platform.get(f"{prefix}_{raw_sku}".upper())
-                or by_fsn.get(list_sku.upper())
-                or (by_fsn.get(list_sku[3:].upper()) if list_sku.upper().startswith("LST") else None)
-                or by_channel_sku.get(list_sku.upper())
-                or by_channel_sku.get(raw_sku.upper())
-            )
-            if m:
-                o["product_sku_code"] = m["final_ek_sku"]
-                o["brand"] = m.get("brand")
-                o["pack_qty"] = int(m.get("pack_qty") or 1)
-            elif raw_sku and not raw_sku.startswith("UNMAPPED |"):
-                o["product_sku_code"] = f"UNMAPPED | {raw_sku}"
-                o["pack_qty"] = 1
+            res = mapper.resolve(o.get("channel_name") or "", raw_sku, o.get("listing_sku_code") or "")
+            o["product_sku_code"] = res["product_sku_code"]
+            o["channel_sku_raw"] = res["channel_sku_raw"]
+            o["brand"] = res["brand"]
+            o["pack_qty"] = res["pack_qty"]
+            final_sku = res["product_sku_code"]
+            if final_sku not in resolved_skus:
+                resolved_skus[final_sku] = {
+                    "product_sku_code": final_sku,
+                    "display_name": o.get("product_name") or final_sku,
+                    "category_name": o.get("category_name") or "MISC",
+                    "updated_at": o.get("synced_at"),
+                }
+        skus = list(resolved_skus.values())
 
     # 1. Auto-insert newly discovered SKUs (ON CONFLICT DO NOTHING)
     if skus:

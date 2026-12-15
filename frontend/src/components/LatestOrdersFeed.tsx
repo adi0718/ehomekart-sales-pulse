@@ -1,15 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { Clock } from 'lucide-react';
-import type { OmsOrder } from '../types';
-import { channelBadgeCode, formatINR, isCancelledOrReturned } from '../lib/formatters';
+import type { OmsOrder, SkuCatalogItem } from '../types';
+import {
+  channelBadgeCode,
+  formatINR,
+  getPlaceholderThumb,
+  isCancelledOrReturned,
+  shortChannelLabel,
+} from '../lib/formatters';
 
 interface LatestOrdersFeedProps {
   orders: OmsOrder[];
+  skuCatalog: Record<string, SkuCatalogItem>;
 }
 
 type FeedWindow = '2h' | '6h' | 'today';
 
-export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders }) => {
+export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuCatalog }) => {
   const [windowMode, setWindowMode] = useState<FeedWindow>('2h');
 
   const recentOrders = useMemo(() => {
@@ -32,23 +38,22 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders }) =>
         const tb = b.order_date ? new Date(b.order_date).getTime() : 0;
         return tb - ta;
       })
-      .slice(0, 12);
+      .slice(0, 15);
   }, [orders, windowMode]);
 
   return (
-    <section className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <div className="w-6 h-6 rounded-md bg-blue-50 text-blue-600 flex items-center justify-center">
-            <Clock className="w-3.5 h-3.5" />
-          </div>
+    <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+      <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
           <h2 className="text-sm font-semibold text-slate-900">
-            Latest Orders (Last 2 Hours)
+            Latest Orders ({windowMode === '2h' ? 'Last 2 Hours' : windowMode === '6h' ? 'Last 6 Hours' : 'Today'})
           </h2>
-          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-            {recentOrders.length} recent
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+            {recentOrders.length} Orders Live
           </span>
         </div>
+
         <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium">
           {(
             [
@@ -74,43 +79,89 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders }) =>
       </div>
 
       {recentOrders.length === 0 ? (
-        <div className="py-4 text-center text-xs text-slate-400">
-          No orders recorded in the last 2 hours for the current filter.
+        <div className="py-6 text-center text-xs text-slate-400">
+          No orders recorded in this time window for the current filter.
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+        <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
           {recentOrders.map((o) => {
             const badge = channelBadgeCode(o.channel_name);
             const cancelled = isCancelledOrReturned(o.order_status);
-            const minsAgo = o.order_date
-              ? Math.max(1, Math.round((Date.now() - new Date(o.order_date).getTime()) / 60000))
-              : 0;
+            const dt = o.order_date ? new Date(o.order_date) : null;
+            const minsAgo = dt ? Math.max(1, Math.round((Date.now() - dt.getTime()) / 60000)) : 0;
+            const istTime = dt
+              ? dt.toLocaleTimeString('en-IN', {
+                  timeZone: 'Asia/Kolkata',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: true,
+                })
+              : '';
+            const skuKey = o.product_sku_code || '';
+            const baseKey = skuKey.split(' | ')[0];
+            const cat = skuCatalog[skuKey] || skuCatalog[baseKey];
+            const thumb = cat?.image_url || getPlaceholderThumb(skuKey);
+            const cityState = [o.buyer_city, o.buyer_state].filter(Boolean).join(', ') || 'India';
+
             return (
               <div
                 key={o.channel_sub_order_id}
-                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-100 bg-slate-50/60 hover:bg-slate-50 text-xs"
+                className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs hover:bg-slate-50/70"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-mono font-semibold text-slate-900 truncate">
-                      {o.product_sku_code}
-                    </span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${badge.colorClass}`}
-                    >
-                      {badge.code}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                    {minsAgo < 60 ? `${minsAgo}m ago` : `${Math.floor(minsAgo / 60)}h ${minsAgo % 60}m ago`} •{' '}
-                    <span className={cancelled ? 'text-rose-600 font-medium' : 'text-emerald-600 font-medium'}>
-                      {o.order_status}
-                    </span>
-                  </p>
+                <div className="flex items-center gap-3 min-w-[180px]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                  <span className="text-slate-500 text-[11px] font-mono-num">
+                    {minsAgo < 60
+                      ? `${minsAgo}m ago`
+                      : `${Math.floor(minsAgo / 60)}h ${minsAgo % 60}m ago`}{' '}
+                    • {istTime}
+                  </span>
                 </div>
-                <div className="text-right font-mono-num shrink-0">
-                  <div className="font-semibold text-slate-900">{formatINR(o.total)}</div>
-                  <div className="text-[10px] text-slate-400">×{o.qty}</div>
+
+                <span className="font-mono text-[11px] text-slate-500 truncate max-w-[150px]">
+                  #{o.channel_order_id || o.channel_sub_order_id}
+                </span>
+
+                <span
+                  className={`px-2 py-0.5 rounded text-[11px] font-medium border ${badge.colorClass}`}
+                >
+                  {shortChannelLabel(o.channel_name)}
+                </span>
+
+                <div className="flex items-center gap-2 min-w-[170px]">
+                  <img
+                    src={thumb}
+                    alt={skuKey}
+                    className="w-7 h-7 rounded object-cover border border-slate-200 bg-slate-50 shrink-0"
+                  />
+                  <span className="font-mono font-semibold text-slate-900">{skuKey}</span>
+                  {o.brand && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                      {o.brand}
+                    </span>
+                  )}
+                </div>
+
+                <span className="text-[11px] text-slate-500 truncate max-w-[140px] hidden md:inline">
+                  {cityState}
+                </span>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">
+                    {o.order_type || 'PrePaid'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                      cancelled
+                        ? 'bg-rose-50 text-rose-700'
+                        : 'bg-emerald-50 text-emerald-700'
+                    }`}
+                  >
+                    {o.order_status}
+                  </span>
+                  <span className="font-mono-num font-bold text-slate-900 w-20 text-right">
+                    {formatINR(o.total)}
+                  </span>
                 </div>
               </div>
             );

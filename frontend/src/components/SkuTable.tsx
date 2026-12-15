@@ -54,7 +54,8 @@ export const SkuTable: React.FC<SkuTableProps> = ({ orders, skuCatalog, onEditSk
 
     for (const o of orders) {
       const skuCode = o.product_sku_code || 'UNKNOWN_SKU';
-      const catalogItem: SkuCatalogItem = skuCatalog[skuCode] || {
+      const baseCode = skuCode.split(' | ')[0];
+      const catalogItem: SkuCatalogItem = skuCatalog[skuCode] || skuCatalog[baseCode] || {
         product_sku_code: skuCode,
         display_name: o.product_name || skuCode,
         category_name: o.category_name || 'MISC',
@@ -155,9 +156,9 @@ export const SkuTable: React.FC<SkuTableProps> = ({ orders, skuCatalog, onEditSk
       {/* Table Header & Controls */}
       <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-slate-900">New Orders by EK-SKU</h2>
+          <h2 className="text-sm font-semibold text-slate-900">Product Sales by Mapped EK-SKU</h2>
           <p className="text-xs text-slate-400">
-            Showing {filteredAndSorted.length} SKUs across {orders.length.toLocaleString('en-IN')} orders • Click thumbnail to edit image/COGS, or click row to inspect orders
+            Showing {filteredAndSorted.length} mapped EK-SKUs across {orders.length.toLocaleString('en-IN')} orders • Click thumbnail to edit image/COGS, or click row to inspect orders
           </p>
         </div>
 
