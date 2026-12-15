@@ -152,11 +152,44 @@ def load_master_mapping(
     return by_sku, by_ek_sku, by_final_ek
 
 
-def score_image_candidate(path: Path, with_mtime: bool = False) -> tuple[int, float, str]:
-    """Lower score = better hero/main image, strongly preferring 2026 > 2025 > NEW > ZZ > avoiding OLD."""
+def _is_white_background_or_banner(path: Path) -> int:
+    """Inspect a tiny 48x48 sample with PIL; return penalty (+180 for white bg, 0 for natural lifestyle)."""
+    try:
+        with Image.open(path) as im:
+            rgb = im.convert("RGB").resize((48, 48))
+            px = list(rgb.getdata())
+            border = [
+                px[i]
+                for i in range(48 * 48)
+                if i < 96 or i >= 48 * 46 or i % 48 < 2 or i % 48 >= 46
+            ]
+            bw = sum(
+                1 for r, g, b in border
+                if r >= 232 and g >= 232 and b >= 232 and max(r, g, b) - min(r, g, b) <= 15
+            ) / max(len(border), 1)
+            aw = sum(
+                1 for r, g, b in px
+                if r >= 238 and g >= 238 and b >= 238 and max(r, g, b) - min(r, g, b) <= 12
+            ) / max(len(px), 1)
+            if bw >= 0.40 or aw >= 0.50:
+                return 180
+            if bw <= 0.15:
+                return -25
+            return 0
+    except Exception:
+        return 0
+
+
+def score_image_candidate(
+    path: Path,
+    with_io: bool = False,
+) -> tuple[int, float, str]:
+    """Lower score = clean, text-free lifestyle photo (2026/2025/NEW/ZZ, no white bg, no text overlays)."""
     p_str = str(path).lower()
-    name = path.stem.lower()
+    name = path.stem.lower().strip()
     score = 50
+
+    # Recency / folder preference (ZZ = new)
     if "2026" in p_str:
         score -= 70
     elif "2025" in p_str:
@@ -164,24 +197,32 @@ def score_image_candidate(path: Path, with_mtime: bool = False) -> tuple[int, fl
     elif "2024" in p_str:
         score -= 20
 
-    if any(k in p_str for k in ("new", "latest", "final", "white bg", "white_bg", "studio", "e-com")):
-        score -= 30
+    if any(k in p_str for k in ("new", "latest", "final")):
+        score -= 25
     if any(k in p_str for k in ("\\zz\\", "/zz/", "-zz", "zz-", " zz ")):
         score -= 15
     if any(k in p_str for k in ("\\old\\", "/old/", " old ", "\\extra\\", ".picasaoriginals")):
-        score += 65
-    if any(k in p_str for k in ("banner", "brochure", "lifestyle", "\\mnc\\", "/mnc/", "infographic")):
-        score += 35
+        score += 70
 
-    if name in {"1", "01", "main", "hero", "front", "white"}:
-        score -= 25
-    elif name.startswith(("1_", "1-", "01_")) or name.endswith(("_1", "-1")):
-        score -= 10
-    elif "screenshot" in name or "whatsapp" in name:
-        score += 20
+    # Strong lifestyle & no-text signals (0 / 00 / ALT 0 / Gemini / Lifestyle folders are text-free!)
+    if name in {"0", "00", "alt 0", "alt0", "0_0"} or name.startswith(("alt 0", "alt_0")):
+        score -= 100
+    if any(k in p_str for k in ("lifestyle", "lifstyel", "outdoor", "garden", "park", "gemini_generated", "chatgpt image")):
+        score -= 80
+    if any(k in p_str for k in ("white bg", "white_bg", "white-bg", "studio_white")):
+        score += 180
+
+    # Penalize text/graphic-heavy listing cards (page-000x, untitled design, infographics, brochures, 1..8)
+    if any(k in p_str for k in ("untitled design", "_page-", "ilovepdf", "infographic", "banner", "brochure", "\\ebc\\", "/ebc/", "\\mnc\\", "/mnc/", "bullet")):
+        score += 90
+    if name in {"1", "01", "2", "3", "4", "5", "6", "7", "8"}:
+        score += 25
+    if name.startswith(("ad", "screenshot", "whatsapp")):
+        score += 80
 
     mtime = 0.0
-    if with_mtime:
+    if with_io:
+        score += _is_white_background_or_banner(path)
         try:
             mtime = path.stat().st_mtime
         except OSError:
@@ -190,9 +231,9 @@ def score_image_candidate(path: Path, with_mtime: bool = False) -> tuple[int, fl
 
 
 def _pick_best_candidate(matches: list[Path]) -> Path:
-    matches.sort(key=lambda p: score_image_candidate(p, with_mtime=False))
-    top_n = matches[:6]
-    top_n.sort(key=lambda p: score_image_candidate(p, with_mtime=True))
+    matches.sort(key=lambda p: score_image_candidate(p, with_io=False))
+    top_n = matches[:12]
+    top_n.sort(key=lambda p: score_image_candidate(p, with_io=True))
     return top_n[0]
 
 
