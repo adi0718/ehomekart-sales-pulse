@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+.env.local
+scraper/oms_session.json
+scraper/amazon_session.json
+scraper/flipkart_session.json
+*.csv.zip
+__pycache__/
+*.pyc
+.DS_Store

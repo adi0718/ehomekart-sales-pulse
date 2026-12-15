@@ -1,0 +1,67 @@
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import type { OmsOrder, SkuCatalogItem } from '../types';
+
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
+const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+
+export const supabase: SupabaseClient | null = isSupabaseConfigured
+  ? createClient(supabaseUrl, supabaseAnonKey)
+  : null;
+
+export async function fetchOrdersFromSupabase(): Promise<OmsOrder[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('oms_orders')
+    .select('*')
+    .order('order_date', { ascending: false })
+    .limit(5000);
+
+  if (error) throw error;
+  return (data as OmsOrder[]) || [];
+}
+
+export async function fetchSkuCatalogFromSupabase(): Promise<SkuCatalogItem[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('sku_catalog')
+    .select('*')
+    .order('product_sku_code', { ascending: true });
+
+  if (error) throw error;
+  return (data as SkuCatalogItem[]) || [];
+}
+
+export async function upsertSkuCatalogItem(item: Partial<SkuCatalogItem> & { product_sku_code: string }): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase
+    .from('sku_catalog')
+    .upsert({ ...item, updated_at: new Date().toISOString() }, { onConflict: 'product_sku_code' });
+
+  if (error) throw error;
+}
+
+export async function uploadSkuImage(skuCode: string, file: File): Promise<string> {
+  if (!supabase) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image file'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  const ext = file.name.split('.').pop() || 'png';
+  const safeName = skuCode.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const filePath = `${safeName}_${Date.now()}.${ext}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from('sku-images')
+    .upload(filePath, file, { upsert: true });
+
+  if (uploadError) throw uploadError;
+
+  const { data } = supabase.storage.from('sku-images').getPublicUrl(filePath);
+  return data.publicUrl;
+}

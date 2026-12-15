@@ -1,0 +1,90 @@
+name: eHomeKart OMSGuru Sync
+
+on:
+  schedule:
+    # Daytime IST (9:00 AM - 1:00 AM IST = 03:30 - 19:30 UTC): every 5 mins (--days 1)
+    - cron: '30,35,40,45,50,55 3 * * *'
+    - cron: '*/5 4-19 * * *'
+    # Nighttime IST (1:00 AM - 9:00 AM IST = 19:30 - 03:30 UTC): every 2 hours (--days 7)
+    - cron: '0 20,22,0,2 * * *'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Number of days to sync (auto: 1 day / 7 night)'
+        required: false
+        default: ''
+
+jobs:
+  sync-omsguru:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'scraper/requirements.txt'
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('scraper/requirements.txt') }}
+
+      - name: Install Python dependencies & Playwright
+        run: |
+          pip install -r scraper/requirements.txt
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium --with-deps
+          else
+            playwright install-deps chromium
+          fi
+
+      - name: Write OMSGuru session state
+        env:
+          OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
+        run: |
+          if [ -z "$OMS_SESSION_JSON" ]; then
+            echo "::error::OMS_SESSION_JSON secret is not set."
+            exit 1
+          fi
+          printf '%s' "$OMS_SESSION_JSON" > scraper/oms_session.json
+
+      - name: Run OMSGuru sync worker
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          INPUT_DAYS: ${{ github.event.inputs.days }}
+        run: |
+          if [ -n "$INPUT_DAYS" ]; then
+            SYNC_DAYS="$INPUT_DAYS"
+          elif [ "${{ github.event.schedule }}" = "0 20,22,0,2 * * *" ]; then
+            SYNC_DAYS="7"
+          else
+            SYNC_DAYS="1"
+          fi
+          echo "Running sync with --days $SYNC_DAYS"
+          python scraper/sync_oms.py --days "$SYNC_DAYS"
+
+      - name: Run Amazon Seller Central sync (optional)
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
+        run: |
+          if [ -n "$AMAZON_SESSION_JSON" ]; then
+            python scraper/sync_amazon_sc.py --days 2 --pages 2
+          else
+            echo "AMAZON_SESSION_JSON not set; skipping Seller Central sync."
+          fi
+
+      - name: Clean up session files
+        if: always()
+        run: rm -f scraper/oms_session.json scraper/amazon_session.json scraper/flipkart_session.json

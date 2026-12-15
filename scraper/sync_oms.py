@@ -1,0 +1,476 @@
+"""
+sync_oms.py - Automated OMSGuru Order Report fetcher & Supabase upserter.
+
+Supports:
+  1. Headless Playwright export from OMSGuru Reports -> Order Report using oms_session.json.
+  2. --days N (e.g., --days 14) for overnight order status reconciliation.
+  3. --local-file <path> to parse and ingest a local .csv.zip or .csv export directly.
+  4. --dry-run to validate parsing & totals without writing to Supabase.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import math
+import os
+import sys
+import tempfile
+import zipfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+from dotenv import load_dotenv
+
+IST = ZoneInfo("Asia/Kolkata")
+DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "oms_session.json"
+OMSGURU_BASE_URL = os.getenv("OMSGURU_BASE_URL", "https://client.omsguru.com")
+OMSGURU_ORDERS_URL = os.getenv("OMSGURU_REPORT_URL", f"{OMSGURU_BASE_URL}/orders")
+
+BACKTICK_COLUMNS = [
+    "Channel Order Id",
+    "Channel Sub Order Id",
+    "Shipment Tracker",
+    "Return Tracking Id",
+]
+
+TIMESTAMP_MAPPING = {
+    "Order Date": "order_date",
+    "Invoice Date": "invoice_date",
+    "Sla Date": "sla_date",
+    "Shipment Date": "shipment_date",
+    "Delivery Date": "delivery_date",
+    "Return Date": "return_date",
+    "Return Delivered Date": "return_delivered_date",
+}
+
+NUMERIC_MAPPING = {
+    "Selling Price Per Item": "selling_price_per_item",
+    "Shipping Charge Per Item": "shipping_charge_per_item",
+    "Promo Discount": "promo_discount",
+    "Total": "total",
+    "COD Collectible": "cod_collectible",
+    "Tax Rate": "tax_rate",
+    "Cgst Amount": "cgst_amount",
+    "Sgst Amount": "sgst_amount",
+    "Igst Amount": "igst_amount",
+    "Tax Due": "tax_due",
+    "Tax Refund": "tax_refund",
+    "Cost of Goods": "cost_of_goods",
+    "Total Channel Fees": "total_channel_fees",
+    "Settlement Amount": "settlement_amount",
+    "Expected Payment": "expected_payment",
+    "Net Profit": "net_profit",
+    "Payment Received": "payment_received",
+}
+
+STRING_MAPPING = {
+    "Channel Sub Order Id": "channel_sub_order_id",
+    "Channel Order Id": "channel_order_id",
+    "Invoice ID": "invoice_id",
+    "Invoice Number": "invoice_number",
+    "Channel Id": "channel_id",
+    "Channel Name": "channel_name",
+    "Warehouse Name": "warehouse_name",
+    "Order Status": "order_status",
+    "Order Type": "order_type",
+    "Category Name": "category_name",
+    "Product Sku Code": "product_sku_code",
+    "Product Name": "product_name",
+    "Listing Sku Code": "listing_sku_code",
+    "Shipping Company": "shipping_company",
+    "Shipment Tracker": "shipment_tracker",
+    "Return Tracking Id": "return_tracking_id",
+    "Return Reason": "return_reason",
+    "Return Sub Reason": "return_sub_reason",
+    "Buyer Name": "buyer_name",
+    "Buyer City": "buyer_city",
+    "Buyer State": "buyer_state",
+    "Buyer Pin Code": "buyer_pin_code",
+}
+
+
+def strip_backtick(val: Any) -> str | None:
+    """Strip leading backticks and surrounding whitespace from OMSGuru IDs."""
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return None
+    s = str(val).strip()
+    if s.startswith("`"):
+        s = s.lstrip("`").strip()
+    return s if s and s.lower() != "nan" else None
+
+
+def parse_oms_timestamp(val: Any) -> str | None:
+    """Parse OMSGuru timestamp strings (IST) into ISO-8601 UTC strings."""
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return None
+    s = str(val).strip()
+    if not s or s.lower() in {"nan", "nat", "none", "-"}:
+        return None
+
+    dt = pd.to_datetime(s, errors="coerce")
+    if pd.isna(dt):
+        return None
+    py_dt = dt.to_pydatetime()
+    if py_dt.tzinfo is None:
+        py_dt = py_dt.replace(tzinfo=IST)
+    return py_dt.astimezone(timezone.utc).isoformat()
+
+
+def format_inr(amount: float) -> str:
+    """Format a number in Indian Rupee comma notation (e.g. 22,984 or 55,81,266.27)."""
+    neg = amount < 0
+    amount = abs(amount)
+    int_part, dec_part = f"{amount:.2f}".split(".")
+    if len(int_part) > 3:
+        last3 = int_part[-3:]
+        rest = int_part[:-3]
+        groups = []
+        while len(rest) > 2:
+            groups.append(rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            groups.append(rest)
+        int_formatted = ",".join(reversed(groups)) + "," + last3
+    else:
+        int_formatted = int_part
+    formatted = f"₹{int_formatted}" if dec_part == "00" else f"₹{int_formatted}.{dec_part}"
+    return f"-{formatted}" if neg else formatted
+
+
+def read_oms_export(file_path: Path) -> pd.DataFrame:
+    """Load an OMSGuru .csv.zip or .csv file into a DataFrame."""
+    if not file_path.exists():
+        raise FileNotFoundError(f"Export file not found: {file_path}")
+
+    if file_path.suffix.lower() == ".zip":
+        with zipfile.ZipFile(file_path, "r") as zf:
+            csv_names = [n for n in zf.namelist() if n.lower().endswith(".csv")]
+            if not csv_names:
+                raise ValueError(f"No CSV file found inside zip: {file_path}")
+            with zf.open(csv_names[0]) as raw_f:
+                return pd.read_csv(io.TextIOWrapper(raw_f, encoding="utf-8-sig"), dtype=str)
+    return pd.read_csv(file_path, encoding="utf-8-sig", dtype=str)
+
+
+def transform_orders(df: pd.DataFrame) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Clean OMSGuru DataFrame and return (order_records, sku_catalog_records)."""
+    for col in BACKTICK_COLUMNS:
+        if col in df.columns:
+            df[col] = df[col].apply(strip_backtick)
+
+    # Drop rows missing primary key
+    df = df[df["Channel Sub Order Id"].notna() & (df["Channel Sub Order Id"] != "")].copy()
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    orders_by_id: dict[str, dict[str, Any]] = {}
+    seen_skus: dict[str, dict[str, Any]] = {}
+
+    for _, row in df.iterrows():
+        rec: dict[str, Any] = {"synced_at": now_iso}
+
+        for csv_col, db_col in STRING_MAPPING.items():
+            raw = row.get(csv_col)
+            if raw is None or (isinstance(raw, float) and pd.isna(raw)):
+                rec[db_col] = None
+            elif csv_col in BACKTICK_COLUMNS:
+                rec[db_col] = strip_backtick(raw)
+            else:
+                val = str(raw).strip()
+                rec[db_col] = val if val and val.lower() != "nan" else None
+
+        for csv_col, db_col in TIMESTAMP_MAPPING.items():
+            rec[db_col] = parse_oms_timestamp(row.get(csv_col))
+
+        qty_raw = pd.to_numeric(row.get("Qty"), errors="coerce")
+        qty_val = 0 if (pd.isna(qty_raw) or not math.isfinite(float(qty_raw))) else int(qty_raw)
+        rec["qty"] = qty_val
+
+        for csv_col, db_col in NUMERIC_MAPPING.items():
+            num_raw = pd.to_numeric(row.get(csv_col), errors="coerce")
+            num_val = 0.0 if (pd.isna(num_raw) or not math.isfinite(float(num_raw))) else float(num_raw)
+            rec[db_col] = round(num_val, 4)
+
+        sub_id = rec.get("channel_sub_order_id")
+        if sub_id:
+            orders_by_id[sub_id] = rec
+
+        sku_code = rec.get("product_sku_code")
+        if sku_code and sku_code not in seen_skus:
+            seen_skus[sku_code] = {
+                "product_sku_code": sku_code,
+                "display_name": rec.get("product_name") or sku_code,
+                "category_name": rec.get("category_name") or "MISC",
+                "updated_at": now_iso,
+            }
+
+    return list(orders_by_id.values()), list(seen_skus.values())
+
+
+def _trigger_export_and_download(page: Any, export_url: str, notifications_url: str, download_dir: Path, tag: str) -> Path:
+    """Navigate to an OMSGuru orders tab, click Export, and download via Notifications."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    page.goto(export_url, wait_until="domcontentloaded", timeout=60000)
+    export_btn = page.locator("#exportOrders a, a[title='Export Orders']").first
+    export_btn.wait_for(state="visible", timeout=30000)
+
+    # Record existing download hrefs before triggering so we grab the newly created one
+    page.goto(notifications_url, wait_until="domcontentloaded", timeout=60000)
+    prev_hrefs = {
+        a.get_attribute("href")
+        for a in page.locator("a[href*='/orders/download/']").all()
+        if a.get_attribute("href")
+    }
+
+    page.goto(export_url, wait_until="domcontentloaded", timeout=60000)
+    export_btn = page.locator("#exportOrders a, a[title='Export Orders']").first
+    export_btn.wait_for(state="visible", timeout=30000)
+    export_btn.click()
+    page.wait_for_timeout(3000)
+
+    download_link = None
+    for attempt in range(24):
+        page.goto(notifications_url, wait_until="domcontentloaded", timeout=60000)
+        for a in page.locator("a[href*='/orders/download/']").all():
+            href = a.get_attribute("href")
+            if href and href not in prev_hrefs and a.is_visible():
+                download_link = a
+                break
+        if download_link is not None:
+            break
+        if attempt >= 4:
+            unseen = page.locator("tr:has-text('Unseen') a[href*='/orders/download/']").first
+            if unseen.count() > 0 and unseen.is_visible():
+                download_link = unseen
+                break
+        page.wait_for_timeout(5000)
+
+    if download_link is None:
+        raise RuntimeError(f"Timed out waiting for OMSGuru Export notification link ({tag}).")
+
+    try:
+        with page.expect_download(timeout=120000) as download_info:
+            download_link.click()
+        download = download_info.value
+        dest = download_dir / f"{tag}_{download.suggested_filename or 'order_info.csv.zip'}"
+        download.save_as(str(dest))
+        print(f"Downloaded OMSGuru {tag} export: {dest}")
+        return dest
+    except PlaywrightTimeoutError as exc:
+        raise RuntimeError(f"Timed out waiting for OMSGuru {tag} download: {exc}") from exc
+
+
+def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> list[Path]:
+    """Use headless Playwright + saved session to download All Orders and New Orders exports."""
+    import json
+    from urllib.parse import quote
+    from playwright.sync_api import sync_playwright
+
+    if not session_path.exists():
+        env_session = os.getenv("OMS_SESSION_JSON", "").strip()
+        if env_session:
+            session_path.parent.mkdir(parents=True, exist_ok=True)
+            session_path.write_text(env_session, encoding="utf-8")
+        else:
+            print(
+                f"ERROR: Session file not found at {session_path} and OMS_SESSION_JSON is empty.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
+    now_ist = datetime.now(IST)
+    start_ist = (now_ist - timedelta(days=max(days - 1, 0))).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    from_str = start_ist.strftime("%m/%d/%Y %I:%M %p")
+    to_str = now_ist.strftime("%m/%d/%Y %I:%M %p")
+    filter_json = json.dumps({"order_date": [from_str, to_str]})
+    filtered_orders_url = f"{OMSGURU_ORDERS_URL}?filter={quote(filter_json)}"
+    new_orders_url = f"{OMSGURU_BASE_URL}/orders/newOrders"
+    notifications_url = f"{OMSGURU_BASE_URL}/notifications"
+    print(f"Fetching OMSGuru All Orders ({from_str} -> {to_str}, {days}d) + New Orders tab...")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            storage_state=str(session_path),
+            accept_downloads=True,
+            viewport={"width": 1366, "height": 860},
+        )
+        page = context.new_page()
+        page.on("dialog", lambda dialog: dialog.accept())
+
+        page.goto(OMSGURU_ORDERS_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(2000)
+
+        current_url = page.url.lower()
+        login_visible = page.locator("input[type='password']").count() > 0
+        if "login" in current_url or "signin" in current_url or login_visible:
+            browser.close()
+            print(
+                "SESSION_EXPIRED: OMSGuru redirected to login screen. "
+                "Please re-run scraper/save_session.py and update the OMS_SESSION_JSON secret.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
+        # Select active warehouse if OMSGuru defaults to "Show Data For All Warehouses" (-1)
+        wh_selected = page.evaluate("""() => {
+            const sel = document.getElementById('warehouseSelector');
+            if (!sel || sel.value !== '-1') return false;
+            const opt = Array.from(sel.options).find(o => o.value && o.value !== '-1');
+            if (!opt) return false;
+            if (window.jQuery) {
+                window.jQuery('#warehouseSelector').val(opt.value).trigger('change');
+            } else {
+                sel.value = opt.value;
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            return true;
+        }""")
+        if wh_selected:
+            page.wait_for_timeout(4000)
+
+        # Trigger "Fetch New Orders" on New tab so OMSGuru pulls latest channel orders first
+        try:
+            page.goto(new_orders_url, wait_until="domcontentloaded", timeout=60000)
+            fetch_btn = page.locator("button:has-text('Fetch New Orders'), a:has-text('Fetch New Orders')").first
+            if fetch_btn.count() > 0 and fetch_btn.is_visible():
+                fetch_btn.click()
+                print("Triggered OMSGuru 'Fetch New Orders'...")
+                page.wait_for_timeout(6000)
+        except Exception as exc:
+            print(f"[WARN] Could not trigger Fetch New Orders (continuing): {exc}")
+
+        downloaded: list[Path] = []
+        downloaded.append(
+            _trigger_export_and_download(page, filtered_orders_url, notifications_url, download_dir, "all_orders")
+        )
+        try:
+            downloaded.append(
+                _trigger_export_and_download(page, new_orders_url, notifications_url, download_dir, "new_orders")
+            )
+        except Exception as exc:
+            print(f"[WARN] Could not export New Orders tab (continuing with All Orders): {exc}")
+
+        browser.close()
+        return downloaded
+
+
+def upsert_to_supabase(orders: list[dict[str, Any]], skus: list[dict[str, Any]]) -> None:
+    """Batch-upsert orders and auto-insert newly discovered SKUs into Supabase."""
+    from supabase import create_client
+
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not url or not key:
+        raise RuntimeError(
+            "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set to upsert to Supabase. "
+            "Pass --dry-run to test parsing locally without Supabase."
+        )
+
+    client = create_client(url, key)
+
+    # 1. Auto-insert newly discovered SKUs (ON CONFLICT DO NOTHING)
+    if skus:
+        for i in range(0, len(skus), 500):
+            chunk = skus[i : i + 500]
+            client.table("sku_catalog").upsert(
+                chunk, on_conflict="product_sku_code", ignore_duplicates=True
+            ).execute()
+        print(f"Synced {len(skus)} unique SKUs to sku_catalog (new SKUs auto-inserted).")
+
+    # 2. Preserve existing non-midnight order_date timestamps (e.g. reconciled from Seller Central)
+    # when OMSGuru only provides a date-only midnight IST (18:30:00+00:00) timestamp.
+    midnight_sub_ids = [
+        o["channel_sub_order_id"]
+        for o in orders
+        if o.get("order_date") and str(o["order_date"]).endswith("T18:30:00+00:00")
+    ]
+    existing_exact_dates: dict[str, str] = {}
+    for i in range(0, len(midnight_sub_ids), 200):
+        chunk_ids = midnight_sub_ids[i : i + 200]
+        res = (
+            client.table("oms_orders")
+            .select("channel_sub_order_id, order_date")
+            .in_("channel_sub_order_id", chunk_ids)
+            .execute()
+        )
+        for row in res.data or []:
+            dt_str = row.get("order_date") or ""
+            if dt_str and not ("T18:30:00" in dt_str):
+                existing_exact_dates[row["channel_sub_order_id"]] = dt_str
+
+    if existing_exact_dates:
+        for o in orders:
+            exact = existing_exact_dates.get(o["channel_sub_order_id"])
+            if exact:
+                o["order_date"] = exact
+        print(f"Preserved {len(existing_exact_dates)} exact non-midnight order_date timestamp(s).")
+
+    # 3. Batch-upsert oms_orders (ON CONFLICT DO UPDATE)
+    batch_size = 500
+    for i in range(0, len(orders), batch_size):
+        chunk = orders[i : i + batch_size]
+        client.table("oms_orders").upsert(chunk, on_conflict="channel_sub_order_id").execute()
+        print(f"Upserted orders {i + 1}..{i + len(chunk)} of {len(orders)}")
+
+
+def main() -> None:
+    load_dotenv()
+
+    parser = argparse.ArgumentParser(description="Sync OMSGuru Order Report to Supabase.")
+    parser.add_argument("--local-file", type=str, help="Path to local .csv.zip or .csv export")
+    parser.add_argument("--days", type=int, default=1, help="Number of days to fetch (default: 1 = today)")
+    parser.add_argument("--session", type=str, default=str(DEFAULT_SESSION_PATH), help="Path to oms_session.json")
+    parser.add_argument("--dry-run", action="store_true", help="Parse and summarize without upserting to Supabase")
+    args = parser.parse_args()
+
+    if args.local_file:
+        export_path = Path(args.local_file).resolve()
+        df = read_oms_export(export_path)
+    else:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            export_paths = fetch_omsguru_exports(Path(args.session), args.days, Path(tmpdir))
+            dfs = [read_oms_export(p) for p in export_paths]
+            df = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
+
+    orders, skus = transform_orders(df)
+    total_gross = sum(o["total"] for o in orders)
+    total_qty = sum(o["qty"] for o in orders)
+    channels = sorted({o["channel_name"] for o in orders if o.get("channel_name")})
+
+    print("\n--- OMSGuru Parse Summary ---")
+    print(f"Rows parsed       : {len(orders)}")
+    print(f"Total units (Qty) : {total_qty}")
+    print(f"Total Gross Sales : {format_inr(total_gross)} ({total_gross:.2f})")
+    print(f"Unique SKUs       : {len(skus)}")
+    print(f"Channels ({len(channels)})      : {', '.join(channels)}")
+    if orders:
+        sample = orders[0]
+        print(
+            f"Sample IDs (stripped): sub_order={sample['channel_sub_order_id']} | "
+            f"order={sample['channel_order_id']} | tracker={sample['shipment_tracker']}"
+        )
+
+    if args.dry_run:
+        print("\n[DRY RUN] Skipping Supabase upsert.")
+        return
+
+    if not os.getenv("SUPABASE_URL") or not os.getenv("SUPABASE_SERVICE_ROLE_KEY"):
+        print(
+            "\n[INFO] SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not configured; "
+            "skipping Supabase upsert (use --dry-run to suppress this notice)."
+        )
+        return
+
+    upsert_to_supabase(orders, skus)
+    print("\nSync completed successfully.")
+
+
+if __name__ == "__main__":
+    main()

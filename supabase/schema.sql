@@ -1,0 +1,173 @@
+-- ============================================================================
+-- eHomeKart Sales Pulse - Supabase PostgreSQL Schema & RLS Policies
+-- ============================================================================
+
+-- 1. Core Orders Table (mapped from 118-column OMSGuru Order Report CSV)
+CREATE TABLE IF NOT EXISTS public.oms_orders (
+    channel_sub_order_id TEXT PRIMARY KEY,
+    channel_order_id TEXT,
+    invoice_id TEXT,
+    invoice_number TEXT,
+
+    -- Timestamps
+    order_date TIMESTAMPTZ,
+    invoice_date TIMESTAMPTZ,
+    sla_date TIMESTAMPTZ,
+    shipment_date TIMESTAMPTZ,
+    delivery_date TIMESTAMPTZ,
+    return_date TIMESTAMPTZ,
+    return_delivered_date TIMESTAMPTZ,
+
+    -- Channel & Warehouse
+    channel_id TEXT,
+    channel_name TEXT,
+    warehouse_name TEXT,
+    order_status TEXT,
+    order_type TEXT,
+
+    -- Product & SKU
+    category_name TEXT,
+    product_sku_code TEXT,
+    product_name TEXT,
+    listing_sku_code TEXT,
+    qty INTEGER DEFAULT 0,
+
+    -- Pricing & Financials (INR)
+    selling_price_per_item NUMERIC DEFAULT 0,
+    shipping_charge_per_item NUMERIC DEFAULT 0,
+    promo_discount NUMERIC DEFAULT 0,
+    total NUMERIC DEFAULT 0,
+    cod_collectible NUMERIC DEFAULT 0,
+
+    -- Taxes
+    tax_rate NUMERIC DEFAULT 0,
+    cgst_amount NUMERIC DEFAULT 0,
+    sgst_amount NUMERIC DEFAULT 0,
+    igst_amount NUMERIC DEFAULT 0,
+    tax_due NUMERIC DEFAULT 0,
+    tax_refund NUMERIC DEFAULT 0,
+
+    -- Unit Economics & Settlement
+    cost_of_goods NUMERIC DEFAULT 0,
+    total_channel_fees NUMERIC DEFAULT 0,
+    settlement_amount NUMERIC DEFAULT 0,
+    expected_payment NUMERIC DEFAULT 0,
+    net_profit NUMERIC DEFAULT 0,
+    payment_received NUMERIC DEFAULT 0,
+
+    -- Logistics & Returns
+    shipping_company TEXT,
+    shipment_tracker TEXT,
+    return_tracking_id TEXT,
+    return_reason TEXT,
+    return_sub_reason TEXT,
+
+    -- Buyer Geography
+    buyer_name TEXT,
+    buyer_city TEXT,
+    buyer_state TEXT,
+    buyer_pin_code TEXT,
+
+    -- Sync Metadata
+    synced_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Indexes for fast dashboard filtering & aggregations
+CREATE INDEX IF NOT EXISTS idx_oms_orders_order_date ON public.oms_orders (order_date DESC);
+CREATE INDEX IF NOT EXISTS idx_oms_orders_channel_name ON public.oms_orders (channel_name);
+CREATE INDEX IF NOT EXISTS idx_oms_orders_order_status ON public.oms_orders (order_status);
+CREATE INDEX IF NOT EXISTS idx_oms_orders_sku ON public.oms_orders (product_sku_code);
+CREATE INDEX IF NOT EXISTS idx_oms_orders_synced_at ON public.oms_orders (synced_at DESC);
+
+-- 2. SKU Catalog Table (Product thumbnails, display names & COGS)
+CREATE TABLE IF NOT EXISTS public.sku_catalog (
+    product_sku_code TEXT PRIMARY KEY,
+    display_name TEXT,
+    category_name TEXT,
+    image_url TEXT,
+    unit_cogs NUMERIC DEFAULT 0,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 3. Row Level Security (RLS) - Restricted to Authenticated Users
+ALTER TABLE public.oms_orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sku_catalog ENABLE ROW LEVEL SECURITY;
+
+-- Policies for oms_orders
+DROP POLICY IF EXISTS "Authenticated users can read oms_orders" ON public.oms_orders;
+CREATE POLICY "Authenticated users can read oms_orders"
+    ON public.oms_orders FOR SELECT
+    TO authenticated
+    USING (true);
+
+DROP POLICY IF EXISTS "Authenticated users can insert oms_orders" ON public.oms_orders;
+CREATE POLICY "Authenticated users can insert oms_orders"
+    ON public.oms_orders FOR INSERT
+    TO authenticated
+    WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Authenticated users can update oms_orders" ON public.oms_orders;
+CREATE POLICY "Authenticated users can update oms_orders"
+    ON public.oms_orders FOR UPDATE
+    TO authenticated
+    USING (true)
+    WITH CHECK (true);
+
+-- Policies for sku_catalog
+DROP POLICY IF EXISTS "Authenticated users can read sku_catalog" ON public.sku_catalog;
+CREATE POLICY "Authenticated users can read sku_catalog"
+    ON public.sku_catalog FOR SELECT
+    TO authenticated
+    USING (true);
+
+DROP POLICY IF EXISTS "Authenticated users can insert sku_catalog" ON public.sku_catalog;
+CREATE POLICY "Authenticated users can insert sku_catalog"
+    ON public.sku_catalog FOR INSERT
+    TO authenticated
+    WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Authenticated users can update sku_catalog" ON public.sku_catalog;
+CREATE POLICY "Authenticated users can update sku_catalog"
+    ON public.sku_catalog FOR UPDATE
+    TO authenticated
+    USING (true)
+    WITH CHECK (true);
+
+-- 4. Explicit Role Grants (required for PostgREST / service_role & authenticated)
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.oms_orders, public.sku_catalog TO service_role;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.oms_orders, public.sku_catalog TO authenticated;
+
+-- 5. Supabase Storage Bucket for SKU Product Images
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('sku-images', 'sku-images', true)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public read access for sku-images" ON storage.objects;
+CREATE POLICY "Public read access for sku-images"
+    ON storage.objects FOR SELECT
+    TO public
+    USING (bucket_id = 'sku-images');
+
+DROP POLICY IF EXISTS "Authenticated upload access for sku-images" ON storage.objects;
+CREATE POLICY "Authenticated upload access for sku-images"
+    ON storage.objects FOR INSERT
+    TO authenticated
+    WITH CHECK (bucket_id = 'sku-images');
+
+DROP POLICY IF EXISTS "Authenticated update access for sku-images" ON storage.objects;
+CREATE POLICY "Authenticated update access for sku-images"
+    ON storage.objects FOR UPDATE
+    TO authenticated
+    USING (bucket_id = 'sku-images');
+
+-- 5. Seed Initial SKU Catalog Rows (from OMSGuru sample CSV)
+INSERT INTO public.sku_catalog (product_sku_code, display_name, category_name, image_url, unit_cogs)
+VALUES
+    ('PG_6216', 'Funride Kids Folding Elephant Slide with Basketball Hoop', 'SLIDE', 'https://placehold.co/120x120/eef2ff/4f46e5?text=PG_6216', 1450),
+    ('PG_206', 'Funride Garden Swing for Toddlers, Outdoor/Indoor', 'SWING', 'https://placehold.co/120x120/ecfdf5/059669?text=PG_206', 890),
+    ('FR-RUSH_Yellow', 'Funride Rush Kids Kick Scooter, Yellow', 'SCOOTER', 'https://placehold.co/120x120/fefce8/ca8a04?text=FR-RUSH_Y', 780),
+    ('FR-RUSH_Black', 'Funride Rush Kids Kick Scooter, Black', 'SCOOTER', 'https://placehold.co/120x120/f1f5f9/334155?text=FR-RUSH_B', 780),
+    ('FR-LEHAR_Pink', 'Funride Lehar Musical Baby Swing, Pink', 'SWING', 'https://placehold.co/120x120/fdf2f8/db2777?text=FR-LEHAR_P', 420),
+    ('PG_602', 'Funride Utility Attachment Basket / Small Rider Toy', 'MISC', 'https://placehold.co/120x120/fff7ed/ea580c?text=PG_602', 260)
+ON CONFLICT (product_sku_code) DO NOTHING;

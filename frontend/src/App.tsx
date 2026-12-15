@@ -1,0 +1,309 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import type { DateRangePreset, OmsOrder, SkuCatalogItem, StatusFilterMode } from './types';
+import {
+  fetchOrdersFromSupabase,
+  fetchSkuCatalogFromSupabase,
+  isSupabaseConfigured,
+  supabase,
+  upsertSkuCatalogItem,
+} from './lib/supabase';
+import { parseOmsFile, SEEDED_SKUS } from './lib/omsParser';
+import { isCancelledOrReturned } from './lib/formatters';
+import { AuthGate } from './components/AuthGate';
+import { TopHeader } from './components/TopHeader';
+import { KpiRow } from './components/KpiRow';
+import { AnalyticsRow } from './components/AnalyticsRow';
+import { SkuTable } from './components/SkuTable';
+import { SkuModal } from './components/SkuModal';
+
+function getIstDateString(date: Date): string {
+  const istMs = date.getTime() + 5.5 * 3600 * 1000;
+  return new Date(istMs).toISOString().slice(0, 10);
+}
+
+export function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authChecked, setAuthChecked] = useState(!isSupabaseConfigured);
+  const [demoMode, setDemoMode] = useState(!isSupabaseConfigured);
+
+  const [orders, setOrders] = useState<OmsOrder[]>([]);
+  const [skuCatalog, setSkuCatalog] = useState<Record<string, SkuCatalogItem>>(SEEDED_SKUS);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const [datePreset, setDatePreset] = useState<DateRangePreset>(
+    isSupabaseConfigured ? 'today' : 'all'
+  );
+  const [customStart, setCustomStart] = useState(() => getIstDateString(new Date()));
+  const [customEnd, setCustomEnd] = useState(() => getIstDateString(new Date()));
+  const [selectedChannel, setSelectedChannel] = useState<string>('ALL');
+  const [statusMode, setStatusMode] = useState<StatusFilterMode>('active');
+  const [editingSku, setEditingSku] = useState<SkuCatalogItem | null>(null);
+
+  // Check Supabase Auth session
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setAuthChecked(true);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      setSession(newSession);
+    });
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  const loadSampleZip = useCallback(async () => {
+    setIsLoading(true);
+    setErrorBanner(null);
+    try {
+      const resp = await fetch('/sample_orders.csv.zip');
+      if (!resp.ok) {
+        setIsLoading(false);
+        return;
+      }
+      const blob = await resp.blob();
+      const { orders: parsedOrders, skuCatalog: parsedSkus } = await parseOmsFile(
+        blob,
+        'sample_orders.csv.zip'
+      );
+      setOrders(parsedOrders);
+      setSkuCatalog((prev) => ({ ...parsedSkus, ...prev }));
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to load sample dataset');
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  const loadFromSupabase = useCallback(async () => {
+    if (!supabase) return;
+    setIsLoading(true);
+    setErrorBanner(null);
+    try {
+      const [fetchedOrders, fetchedSkus] = await Promise.all([
+        fetchOrdersFromSupabase(),
+        fetchSkuCatalogFromSupabase(),
+      ]);
+      setOrders(fetchedOrders);
+      const skuMap: Record<string, SkuCatalogItem> = { ...SEEDED_SKUS };
+      for (const s of fetchedSkus) {
+        skuMap[s.product_sku_code] = s;
+      }
+      setSkuCatalog(skuMap);
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to fetch from Supabase');
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authChecked) return;
+    if (demoMode) {
+      loadSampleZip();
+    } else if (session) {
+      loadFromSupabase();
+    } else {
+      setIsLoading(false);
+    }
+  }, [authChecked, demoMode, session, loadSampleZip, loadFromSupabase]);
+
+  // Supabase Realtime subscription on oms_orders for live updates without browser refresh
+  useEffect(() => {
+    if (demoMode || !supabase || !session) return;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const channel = supabase
+      .channel('live-oms-orders')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'oms_orders' },
+        () => {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            loadFromSupabase();
+          }, 1500);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      supabase?.removeChannel(channel);
+    };
+  }, [demoMode, session, loadFromSupabase]);
+
+  const handleUploadFile = async (file: File) => {
+    setIsLoading(true);
+    setErrorBanner(null);
+    try {
+      const { orders: parsedOrders, skuCatalog: parsedSkus } = await parseOmsFile(file, file.name);
+      setOrders(parsedOrders);
+      setSkuCatalog((prev) => ({ ...parsedSkus, ...prev }));
+      setDatePreset('all');
+      setSelectedChannel('ALL');
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to parse uploaded file');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleSaveSku = async (updated: SkuCatalogItem) => {
+    if (!demoMode && supabase && session) {
+      await upsertSkuCatalogItem(updated);
+    }
+    setSkuCatalog((prev) => ({
+      ...prev,
+      [updated.product_sku_code]: updated,
+    }));
+  };
+
+  // Last synced timestamp
+  const lastSyncedAt = useMemo(() => {
+    let maxTs: string | null = null;
+    for (const o of orders) {
+      if (o.synced_at && (!maxTs || o.synced_at > maxTs)) {
+        maxTs = o.synced_at;
+      }
+    }
+    return maxTs;
+  }, [orders]);
+
+  // Filter by Date Range first
+  const dateFilteredOrders = useMemo(() => {
+    if (datePreset === 'all') return orders;
+
+    const now = new Date();
+    const todayStr = getIstDateString(now);
+    const yesterdayStr = getIstDateString(new Date(now.getTime() - 86400000));
+    const sevenDaysAgoStr = getIstDateString(new Date(now.getTime() - 6 * 86400000));
+    const thirtyDaysAgoStr = getIstDateString(new Date(now.getTime() - 29 * 86400000));
+
+    return orders.filter((o) => {
+      if (!o.order_date) return false;
+      const ordDateStr = getIstDateString(new Date(o.order_date));
+      if (datePreset === 'today') return ordDateStr === todayStr;
+      if (datePreset === 'yesterday') return ordDateStr === yesterdayStr;
+      if (datePreset === '7d') return ordDateStr >= sevenDaysAgoStr && ordDateStr <= todayStr;
+      if (datePreset === '30d') return ordDateStr >= thirtyDaysAgoStr && ordDateStr <= todayStr;
+      if (datePreset === 'custom') {
+        return ordDateStr >= customStart && ordDateStr <= customEnd;
+      }
+      return true;
+    });
+  }, [orders, datePreset, customStart, customEnd]);
+
+  // Dynamic channel options with counts (respecting statusMode)
+  const channelOptions = useMemo(() => {
+    const base =
+      statusMode === 'active'
+        ? dateFilteredOrders.filter((o) => !isCancelledOrReturned(o.order_status))
+        : dateFilteredOrders;
+    const map = new Map<string, number>();
+    for (const o of base) {
+      const ch = o.channel_name || 'Unknown';
+      map.set(ch, (map.get(ch) || 0) + 1);
+    }
+    return {
+      total: base.length,
+      list: Array.from(map.entries())
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count),
+    };
+  }, [dateFilteredOrders, statusMode]);
+
+  // Filter by Channel
+  const channelFilteredOrders = useMemo(() => {
+    if (selectedChannel === 'ALL') return dateFilteredOrders;
+    return dateFilteredOrders.filter((o) => o.channel_name === selectedChannel);
+  }, [dateFilteredOrders, selectedChannel]);
+
+  // Filter by Active vs All Status
+  const finalOrders = useMemo(() => {
+    if (statusMode === 'all') return channelFilteredOrders;
+    return channelFilteredOrders.filter((o) => !isCancelledOrReturned(o.order_status));
+  }, [channelFilteredOrders, statusMode]);
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center text-xs text-slate-500">
+        Initializing eHomeKart Sales Pulse...
+      </div>
+    );
+  }
+
+  if (!demoMode && isSupabaseConfigured && !session) {
+    return <AuthGate onEnterDemoMode={() => setDemoMode(true)} />;
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+      <TopHeader
+        lastSyncedAt={lastSyncedAt}
+        datePreset={datePreset}
+        onDatePresetChange={setDatePreset}
+        customStart={customStart}
+        customEnd={customEnd}
+        onCustomStartChange={setCustomStart}
+        onCustomEndChange={setCustomEnd}
+        channels={channelOptions.list}
+        selectedChannel={selectedChannel}
+        onSelectChannel={setSelectedChannel}
+        totalChannelOrders={channelOptions.total}
+        statusMode={statusMode}
+        onStatusModeChange={setStatusMode}
+        onUploadFile={handleUploadFile}
+        isDemoMode={demoMode}
+        onRefresh={demoMode ? loadSampleZip : loadFromSupabase}
+        onSignOut={
+          !demoMode && supabase
+            ? () => {
+                supabase?.auth.signOut();
+              }
+            : undefined
+        }
+        isLoading={isLoading}
+      />
+
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+        {errorBanner && (
+          <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl px-4 py-3 flex items-center justify-between">
+            <span>{errorBanner}</span>
+            <button
+              type="button"
+              onClick={() => setErrorBanner(null)}
+              className="font-semibold underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <KpiRow
+          filteredOrders={finalOrders}
+          allDateChannelOrders={channelFilteredOrders}
+        />
+
+        <AnalyticsRow orders={finalOrders} />
+
+        <SkuTable
+          orders={finalOrders}
+          skuCatalog={skuCatalog}
+          onEditSku={(sku) => setEditingSku(sku)}
+        />
+      </main>
+
+      {editingSku && (
+        <SkuModal
+          sku={editingSku}
+          onClose={() => setEditingSku(null)}
+          onSave={handleSaveSku}
+        />
+      )}
+    </div>
+  );
+}
+
+export default App;

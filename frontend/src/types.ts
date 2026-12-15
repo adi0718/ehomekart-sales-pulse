@@ -1,0 +1,62 @@
+export interface OmsOrder {
+  channel_sub_order_id: string;
+  channel_order_id: string;
+  invoice_id: string;
+  invoice_number: string;
+  order_date: string | null;
+  invoice_date: string | null;
+  sla_date: string | null;
+  shipment_date: string | null;
+  delivery_date: string | null;
+  return_date: string | null;
+  return_delivered_date: string | null;
+  channel_id: string;
+  channel_name: string;
+  warehouse_name: string;
+  order_status: string;
+  order_type: string;
+  category_name: string;
+  product_sku_code: string;
+  product_name: string;
+  listing_sku_code: string;
+  qty: number;
+  selling_price_per_item: number;
+  shipping_charge_per_item: number;
+  promo_discount: number;
+  total: number;
+  cod_collectible: number;
+  tax_rate: number;
+  cgst_amount: number;
+  sgst_amount: number;
+  igst_amount: number;
+  tax_due: number;
+  tax_refund: number;
+  cost_of_goods: number;
+  total_channel_fees: number;
+  settlement_amount: number;
+  expected_payment: number;
+  net_profit: number;
+  payment_received: number;
+  shipping_company: string;
+  shipment_tracker: string;
+  return_tracking_id: string;
+  return_reason: string;
+  return_sub_reason: string;
+  buyer_name: string;
+  buyer_city: string;
+  buyer_state: string;
+  buyer_pin_code: string;
+  synced_at: string;
+}
+
+export interface SkuCatalogItem {
+  product_sku_code: string;
+  display_name: string;
+  category_name: string;
+  image_url: string;
+  unit_cogs: number;
+  updated_at: string;
+}
+
+export type DateRangePreset = 'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom';
+export type StatusFilterMode = 'active' | 'all';
