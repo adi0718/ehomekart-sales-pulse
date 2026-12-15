@@ -101,14 +101,18 @@ export function channelBadgeCode(channelName: string): { code: string; colorClas
 
 export function getChannelColor(channelName: string): string {
   const lower = (channelName || '').toLowerCase();
-  if (lower.includes('direct fulfillment')) return '#2563EB';
-  if (lower.includes('amazon flex')) return '#4F46E5';
+  if (lower.includes('direct fulfillment')) return '#F59E0B';
+  if (lower.includes('amazon flex')) return '#F97316';
   if (lower.includes('amazon')) return '#F59E0B';
-  if (lower.includes('flipkart')) return '#0EA5E9';
+  if (lower.includes('flipkart')) return '#2563EB';
   if (lower.includes('firstcry')) return '#EC4899';
   if (lower.includes('meesho')) return '#8B5CF6';
   if (lower.includes('shopify')) return '#10B981';
   return '#64748B';
+}
+
+export function normalizePaymentType(orderType: string | null | undefined): 'COD' | 'Prepaid' {
+  return (orderType || '').trim().toUpperCase() === 'COD' ? 'COD' : 'Prepaid';
 }
 
 export function getPlaceholderThumb(sku: string): string {

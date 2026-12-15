@@ -11,7 +11,7 @@ import {
 import { parseOmsFile, SEEDED_SKUS } from './lib/omsParser';
 import { isCancelledOrReturned } from './lib/formatters';
 import { AuthGate } from './components/AuthGate';
-import { TopHeader } from './components/TopHeader';
+import { TopHeader, type DashboardTheme } from './components/TopHeader';
 import { KpiRow } from './components/KpiRow';
 import { AnalyticsRow } from './components/AnalyticsRow';
 import { SummaryStrip } from './components/SummaryStrip';
@@ -41,10 +41,20 @@ export function App() {
   const [customEnd, setCustomEnd] = useState(() => getIstDateString(new Date()));
   const [selectedChannel, setSelectedChannel] = useState<string>('ALL');
   const [selectedBrand, setSelectedBrand] = useState<string>('ALL');
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [unmappedOnly, setUnmappedOnly] = useState(false);
   const [statusMode, setStatusMode] = useState<StatusFilterMode>('active');
+  const [theme, setTheme] = useState<DashboardTheme>(() => {
+    const saved = localStorage.getItem('ehomekart_theme') as DashboardTheme | null;
+    return saved || 'cloud';
+  });
   const [editingSku, setEditingSku] = useState<SkuCatalogItem | null>(null);
 
-  // Check Supabase Auth session
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('ehomekart_theme', theme);
+  }, [theme]);
+
   useEffect(() => {
     if (!supabase) return;
     supabase.auth.getSession().then(({ data }) => {
@@ -113,7 +123,6 @@ export function App() {
     }
   }, [authChecked, demoMode, session, loadSampleZip, loadFromSupabase]);
 
-  // Supabase Realtime subscription on oms_orders for live updates without browser refresh
   useEffect(() => {
     if (demoMode || !supabase || !session) return;
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -163,7 +172,6 @@ export function App() {
     }));
   };
 
-  // Last synced timestamp
   const lastSyncedAt = useMemo(() => {
     let maxTs: string | null = null;
     for (const o of orders) {
@@ -174,7 +182,6 @@ export function App() {
     return maxTs;
   }, [orders]);
 
-  // Filter by Date Range first
   const dateFilteredOrders = useMemo(() => {
     if (datePreset === 'all') return orders;
 
@@ -198,7 +205,6 @@ export function App() {
     });
   }, [orders, datePreset, customStart, customEnd]);
 
-  // Dynamic channel options with counts (respecting statusMode)
   const channelOptions = useMemo(() => {
     const base =
       statusMode === 'active'
@@ -217,7 +223,6 @@ export function App() {
     };
   }, [dateFilteredOrders, statusMode]);
 
-  // Dynamic brand options
   const brandOptions = useMemo(() => {
     const set = new Set<string>();
     for (const o of dateFilteredOrders) {
@@ -226,7 +231,6 @@ export function App() {
     return Array.from(set).sort();
   }, [dateFilteredOrders]);
 
-  // Filter by Channel & Brand
   const channelFilteredOrders = useMemo(() => {
     return dateFilteredOrders.filter((o) => {
       if (selectedChannel !== 'ALL' && o.channel_name !== selectedChannel) return false;
@@ -235,7 +239,6 @@ export function App() {
     });
   }, [dateFilteredOrders, selectedChannel, selectedBrand]);
 
-  // Filter by Active vs All Status
   const finalOrders = useMemo(() => {
     if (statusMode === 'all') return channelFilteredOrders;
     return channelFilteredOrders.filter((o) => !isCancelledOrReturned(o.order_status));
@@ -243,7 +246,7 @@ export function App() {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center text-xs text-slate-500">
+      <div className="min-h-screen flex items-center justify-center text-xs text-slate-500">
         Initializing eHomeKart Sales Pulse...
       </div>
     );
@@ -254,7 +257,7 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+    <div className="min-h-screen flex flex-col">
       <TopHeader
         lastSyncedAt={lastSyncedAt}
         datePreset={datePreset}
@@ -272,6 +275,8 @@ export function App() {
         onSelectBrand={setSelectedBrand}
         statusMode={statusMode}
         onStatusModeChange={setStatusMode}
+        theme={theme}
+        onThemeChange={setTheme}
         onUploadFile={handleUploadFile}
         isDemoMode={demoMode}
         onRefresh={demoMode ? loadSampleZip : loadFromSupabase}
@@ -285,9 +290,9 @@ export function App() {
         isLoading={isLoading}
       />
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-3 space-y-3">
         {errorBanner && (
-          <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl px-4 py-3 flex items-center justify-between">
+          <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl px-4 py-2.5 flex items-center justify-between">
             <span>{errorBanner}</span>
             <button
               type="button"
@@ -305,9 +310,18 @@ export function App() {
           skuCatalog={skuCatalog}
         />
 
-        <AnalyticsRow orders={finalOrders} />
+        <AnalyticsRow
+          orders={finalOrders}
+          datePreset={datePreset}
+          selectedChannel={selectedChannel}
+          onSelectChannel={setSelectedChannel}
+          onSelectCategory={(cat) => setSelectedCategory(cat)}
+        />
 
-        <SummaryStrip orders={finalOrders} />
+        <SummaryStrip
+          orders={finalOrders}
+          onFilterUnmapped={() => setUnmappedOnly(true)}
+        />
 
         <LatestOrdersFeed orders={finalOrders} skuCatalog={skuCatalog} />
 
@@ -315,6 +329,10 @@ export function App() {
           orders={finalOrders}
           skuCatalog={skuCatalog}
           onEditSku={(sku) => setEditingSku(sku)}
+          externalCategory={selectedCategory}
+          onClearExternalCategory={() => setSelectedCategory('ALL')}
+          unmappedOnly={unmappedOnly}
+          onToggleUnmappedOnly={setUnmappedOnly}
         />
       </main>
 

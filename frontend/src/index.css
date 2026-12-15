@@ -1,14 +1,100 @@
 @import "tailwindcss";
 
+:root,
+[data-theme="cloud"] {
+  --bg-page: #F8FAFC;
+  --bg-card: #FFFFFF;
+  --bg-subtle: #F1F5F9;
+  --border-card: #E2E8F0;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #94A3B8;
+  --accent: #2563EB;
+}
+
+[data-theme="midnight"] {
+  --bg-page: #0B1120;
+  --bg-card: #111827;
+  --bg-subtle: #1E293B;
+  --border-card: #1F2937;
+  --text-primary: #F8FAFC;
+  --text-secondary: #CBD5E1;
+  --text-muted: #64748B;
+  --accent: #38BDF8;
+}
+
+[data-theme="emerald"] {
+  --bg-page: #F2F9F6;
+  --bg-card: #FFFFFF;
+  --bg-subtle: #E6F4EE;
+  --border-card: #CDE5DA;
+  --text-primary: #06281E;
+  --text-secondary: #376152;
+  --text-muted: #6B9080;
+  --accent: #059669;
+}
+
+[data-theme="ivory"] {
+  --bg-page: #FAF7F2;
+  --bg-card: #FFFFFF;
+  --bg-subtle: #F3EDE2;
+  --border-card: #E6DEC8;
+  --text-primary: #1C1917;
+  --text-secondary: #57534E;
+  --text-muted: #A8A29E;
+  --accent: #D97706;
+}
+
 @layer base {
   body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background-color: #F8FAFC;
-    color: #0F172A;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
 
   .font-mono-num {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* Theme overrides for standard card/surface utilities */
+[data-theme="midnight"] .theme-card {
+  background-color: var(--bg-card) !important;
+  border-color: var(--border-card) !important;
+  color: var(--text-primary) !important;
+}
+[data-theme="midnight"] .bg-white {
+  background-color: var(--bg-card);
+}
+[data-theme="midnight"] .bg-slate-50,
+[data-theme="midnight"] .bg-slate-50\/80,
+[data-theme="midnight"] .bg-slate-100 {
+  background-color: var(--bg-subtle);
+}
+[data-theme="midnight"] .border-slate-200,
+[data-theme="midnight"] .border-slate-100 {
+  border-color: var(--border-card);
+}
+[data-theme="midnight"] .text-slate-900,
+[data-theme="midnight"] .text-slate-800 {
+  color: var(--text-primary);
+}
+[data-theme="midnight"] .text-slate-700,
+[data-theme="midnight"] .text-slate-600 {
+  color: var(--text-secondary);
+}
+[data-theme="midnight"] .text-slate-500,
+[data-theme="midnight"] .text-slate-400 {
+  color: var(--text-muted);
+}
+
+[data-theme="emerald"] .bg-white,
+[data-theme="ivory"] .bg-white {
+  background-color: var(--bg-card);
+}
+[data-theme="emerald"] .border-slate-200,
+[data-theme="ivory"] .border-slate-200 {
+  border-color: var(--border-card);
 }
