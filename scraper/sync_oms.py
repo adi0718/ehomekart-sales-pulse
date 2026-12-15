@@ -386,17 +386,23 @@ def upsert_to_supabase(orders: list[dict[str, Any]], skus: list[dict[str, Any]])
         resolved_skus: dict[str, dict[str, Any]] = {}
         for o in orders:
             raw_sku = o.get("channel_sku_raw") or o.get("product_sku_code") or ""
-            res = mapper.resolve(o.get("channel_name") or "", raw_sku, o.get("listing_sku_code") or "")
+            res = mapper.resolve(
+                o.get("channel_name") or "",
+                raw_sku,
+                o.get("listing_sku_code") or "",
+                o.get("category_name") or "MISC",
+            )
             o["product_sku_code"] = res["product_sku_code"]
             o["channel_sku_raw"] = res["channel_sku_raw"]
             o["brand"] = res["brand"]
             o["pack_qty"] = res["pack_qty"]
+            o["category_name"] = res["category_name"]
             final_sku = res["product_sku_code"]
             if final_sku not in resolved_skus:
                 resolved_skus[final_sku] = {
                     "product_sku_code": final_sku,
                     "display_name": o.get("product_name") or final_sku,
-                    "category_name": o.get("category_name") or "MISC",
+                    "category_name": res["category_name"],
                     "updated_at": o.get("synced_at"),
                 }
         skus = list(resolved_skus.values())

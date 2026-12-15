@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS public.sku_mapping (
     base_ek_sku TEXT NOT NULL,
     pack_qty INTEGER NOT NULL DEFAULT 1,
     brand TEXT,
+    category2 TEXT,
     final_ek_sku TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sku_mapping_fsn ON public.sku_mapping(fsn);

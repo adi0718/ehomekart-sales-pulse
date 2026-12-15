@@ -199,7 +199,7 @@ def transform_flipkart_shipments(
                 "channel_name": "ARK TRADERS - Flipkart",
                 "order_status": status_label,
                 "order_type": order_type,
-                "category_name": "MISC",
+                "category_name": resolved["category_name"],
                 "product_sku_code": final_sku,
                 "channel_sku_raw": resolved["channel_sku_raw"],
                 "brand": resolved["brand"],
@@ -219,7 +219,7 @@ def transform_flipkart_shipments(
                 seen_skus[final_sku] = {
                     "product_sku_code": final_sku,
                     "display_name": title[:200],
-                    "category_name": "MISC",
+                    "category_name": resolved["category_name"],
                     "image_url": img_url,
                     "updated_at": now_iso,
                 }

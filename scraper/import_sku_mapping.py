@@ -1,6 +1,6 @@
 """
-import_sku_mapping.py - Load 7-column SKU mapping from NEW MASTER CALCULATOR - 2027.xlsx (MASTER.MAP)
-into Supabase's public.sku_mapping table.
+import_sku_mapping.py - Load 7-column SKU mapping + Category2 from NEW MASTER CALCULATOR - 2027.xlsx
+(Query1 / MASTER.MAP) into Supabase's public.sku_mapping table.
 """
 
 from __future__ import annotations
@@ -42,6 +42,9 @@ def main() -> None:
 
         fsn = str(r[idx["FSN"]] or "").strip() or None
         brand = str(r[idx["BRAND"]] or "").strip() or None
+        cat2 = str(r[idx["Category2"]] or "").strip() if idx.get("Category2") is not None else ""
+        cat1 = str(r[idx["Category"]] or "").strip() if idx.get("Category") is not None else ""
+        category2 = cat2 or cat1 or "MISC"
         try:
             pack_qty = int(float(r[idx["QTY"]] or 1))
         except (TypeError, ValueError):
@@ -54,6 +57,7 @@ def main() -> None:
             "base_ek_sku": base_ek_sku or channel_sku,
             "pack_qty": max(pack_qty, 1),
             "brand": brand,
+            "category2": category2,
             "final_ek_sku": final_ek_sku,
         }
 
@@ -61,7 +65,7 @@ def main() -> None:
     client = create_client(url, key)
     for i in range(0, len(records), 500):
         client.table("sku_mapping").upsert(records[i : i + 500], on_conflict="platform_sku").execute()
-    print(f"Upserted {len(records)} rows into Supabase sku_mapping!")
+    print(f"Upserted {len(records)} rows (with Category2) into Supabase sku_mapping!")
 
 
 if __name__ == "__main__":

@@ -147,7 +147,7 @@ def transform_sc_orders(
                 "channel_name": channel_name,
                 "order_status": status,
                 "order_type": order_type,
-                "category_name": "MISC",
+                "category_name": resolved["category_name"],
                 "product_sku_code": final_sku,
                 "channel_sku_raw": resolved["channel_sku_raw"],
                 "brand": resolved["brand"],
@@ -165,7 +165,7 @@ def transform_sc_orders(
                 seen_skus[final_sku] = {
                     "product_sku_code": final_sku,
                     "display_name": title[:200],
-                    "category_name": "MISC",
+                    "category_name": resolved["category_name"],
                     "image_url": item.get("imageUrl") or "",
                     "updated_at": now_iso,
                 }

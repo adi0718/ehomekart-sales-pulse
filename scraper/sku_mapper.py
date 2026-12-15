@@ -1,10 +1,17 @@
 """
-sku_mapper.py - Shared Channel-Aware FINAL EK-SKU resolver backed by Supabase sku_mapping.
+sku_mapper.py - Shared Channel-Aware FINAL EK-SKU & Category2 resolver backed by Supabase sku_mapping.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+PACK_WORDS = {
+    "ONE": 1, "TWO": 2, "THREE": 3, "FOUR": 4, "FIVE": 5, "SIX": 6,
+    "EIGHT": 8, "TEN": 10, "TWELVE": 12, "TWENTY": 20,
+    "2CHAIRS": 2, "4CHAIRS": 4, "5CHAIRS": 5, "10CHAIRS": 10, "12CHAIRS": 12,
+}
 
 
 def normalize_channel_prefix(channel_name: str) -> str:
@@ -18,6 +25,17 @@ def normalize_channel_prefix(channel_name: str) -> str:
     if "meesho" in ch:
         return "MEESHO"
     return ch.split("-")[0].strip().upper() or "OTHER"
+
+
+def _infer_pack_qty(sku_str: str) -> int | None:
+    upper = (sku_str or "").upper()
+    for word, qty in PACK_WORDS.items():
+        if re.search(rf"(?:^|[_-]){word}(?:$|[_-])", upper):
+            return qty
+    m = re.search(r"(\d+)\s*CHAIRS", upper)
+    if m:
+        return int(m.group(1))
+    return None
 
 
 class SkuMapper:
@@ -37,6 +55,8 @@ class SkuMapper:
         self.by_final_ek = {
             r["final_ek_sku"].upper(): r for r in mapping_rows if r.get("final_ek_sku")
         }
+        # Sorted longest-first for reliable prefix fallback
+        self.base_keys_desc = sorted(self.by_base_ek.keys(), key=len, reverse=True)
 
     @classmethod
     def from_supabase(cls, client: Any) -> "SkuMapper":
@@ -56,6 +76,7 @@ class SkuMapper:
         channel_name: str,
         raw_sku: str,
         listing_sku: str = "",
+        fallback_category: str = "MISC",
     ) -> dict[str, Any]:
         raw = (raw_sku or "").strip()
         if raw.startswith("UNMAPPED | "):
@@ -89,7 +110,33 @@ class SkuMapper:
                 "channel_sku_raw": raw or lst or None,
                 "brand": m.get("brand"),
                 "pack_qty": int(m.get("pack_qty") or 1),
+                "category_name": m.get("category2") or fallback_category or "MISC",
             }
+
+        # Match 5: Variant / prefix fallback against base_ek_sku (handles -NEW, _Color, FirstCry packs)
+        for candidate in (raw, lst):
+            cand_up = (candidate or "").upper()
+            if not cand_up:
+                continue
+            # Strip common suffixes like -NEW, -NEW1, -EK21
+            cleaned = re.sub(r"-(NEW\d*|EK\d+|BB|RK)$", "", cand_up)
+            inferred_pack = _infer_pack_qty(cand_up) or 1
+            for base_k in self.base_keys_desc:
+                if len(base_k) >= 4 and (
+                    cleaned == base_k
+                    or cleaned.startswith(f"{base_k}_")
+                    or cleaned.startswith(f"{base_k}-")
+                ):
+                    base_row = self.by_base_ek[base_k]
+                    target_final = f"{base_row['base_ek_sku']} | {inferred_pack}"
+                    exact_pack_row = self.by_final_ek.get(target_final.upper()) or base_row
+                    return {
+                        "product_sku_code": target_final,
+                        "channel_sku_raw": raw or lst or None,
+                        "brand": exact_pack_row.get("brand"),
+                        "pack_qty": inferred_pack,
+                        "category_name": exact_pack_row.get("category2") or fallback_category or "MISC",
+                    }
 
         fallback = f"UNMAPPED | {raw}" if raw else "UNMAPPED"
         return {
@@ -97,4 +144,5 @@ class SkuMapper:
             "channel_sku_raw": raw or lst or None,
             "brand": None,
             "pack_qty": 1,
+            "category_name": fallback_category or "MISC",
         }
