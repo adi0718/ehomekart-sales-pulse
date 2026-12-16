@@ -183,7 +183,7 @@ def parse_all_date_cards(page: Page) -> dict[str, Any]:
           // Collect candidate clickable date cards in Create section
           const seenTxt = new Set();
           const dateCards = [];
-          const candidates = Array.from(document.querySelectorAll('.create-picklist-card, [role="button"], button, div'));
+          const candidates = Array.from(document.querySelectorAll('.create-picklist-card'));
           for (const el of candidates) {
             const raw = (el.innerText || '').replace(/\\s+/g, ' ').trim();
             if (!raw || raw.length > 160 || seenTxt.has(raw)) continue;
@@ -194,14 +194,14 @@ def parse_all_date_cards(page: Page) -> dict[str, Any]:
             if (!(isToday || isTomorrow || isDay || isPrepull)) continue;
             if (!/orders? to be picked|available for picking/i.test(raw)) continue;
             seenTxt.add(raw);
-            const mPick = raw.match(/(\\d+)\\s+orders? to be picked/i);
+            const mPick = raw.match(/(\\d+)\\s+(?:of\\s+\\d+\\s+)?orders? to be picked/i);
             const mAvail = raw.match(/(\\d+)\\s+available for picking/i);
             const toBePicked = mPick ? parseInt(mPick[1], 10) : 0;
             const available = mAvail ? parseInt(mAvail[1], 10) : toBePicked;
             const disabled = (el.className || '').includes('disabled');
             dateCards.push({
               kind: isToday ? 'today' : isTomorrow ? 'tomorrow' : isPrepull ? 'prepull' : 'future',
-              title: raw.split(/\\d+\\s+orders?|\\d+\\s+available/i)[0].trim(),
+              title: raw.split(/\\d+\\s+(?:of\\s+\\d+\\s+)?orders?|\\d+\\s+available/i)[0].trim(),
               raw,
               toBePicked,
               available,
@@ -390,24 +390,21 @@ def run_pick_bot(
             },
         )
 
-        # Active pick lists summary
+        # Skip toggling away from Create before activating (prevents React re-mount race)
         active_pick_summary = ""
         active_tab = page.locator("button, a, [role='tab']").filter(has_text=re.compile(r"Active pick lists", re.I)).first
-        if active_tab.count() > 0:
-            try:
-                active_tab.click(timeout=5000)
-                page.wait_for_timeout(1000)
-                active_pick_summary = f"Active pick lists: {page.locator('table tbody tr').count()}"
-                if create_tab.count() > 0:
-                    create_tab.click(timeout=5000)
-                    page.wait_for_timeout(1200)
-            except Exception:
-                pass
 
         slot_summaries: list[str] = []
         ready_orders = 0
 
         if dry_run:
+            if active_tab.count() > 0:
+                try:
+                    active_tab.click(timeout=5000)
+                    page.wait_for_timeout(1000)
+                    active_pick_summary = f"Active pick lists: {page.locator('table tbody tr').count()}"
+                except Exception:
+                    pass
             future_breakdown = ", ".join(
                 f"{c['title']} ({c['available']}/{c['toBePicked']})" for c in future_cards if c["toBePicked"] > 0
             )
@@ -446,20 +443,31 @@ def run_pick_bot(
                         targets_to_click.append(("Pre-pull Order", r"Pre-pull Order"))
 
             for label, pat in targets_to_click:
-                tile = page.locator("button, div[role='button'], .create-picklist-card, a, div").filter(
+                tile = page.locator(".create-picklist-card").filter(
                     has_text=re.compile(pat, re.I)
                 ).first
                 if tile.count() == 0:
                     continue
                 try:
+                    tile.scroll_into_view_if_needed()
                     tile.click(timeout=5000)
-                    page.wait_for_timeout(1500)
-                    act_cnt, ord_cnt, slots = _activate_visible_table(page)
-                    if act_cnt > 0:
+                    try:
+                        page.locator("button:has-text('Activate pick list'):not([disabled])").first.wait_for(
+                            state="visible", timeout=5000
+                        )
+                    except Exception:
+                        page.wait_for_timeout(1500)
+
+                    # Loop passes in case a date card has multiple carrier pickup time slots (e.g. 2:00 PM & 4:00 PM)
+                    for _slot_pass in range(4):
+                        act_cnt, ord_cnt, slots = _activate_visible_table(page)
+                        if act_cnt == 0:
+                            break
                         activated_count += act_cnt
                         ready_orders += ord_cnt
                         activated_labels.append(f"{label}: {ord_cnt} ord")
                         slot_summaries.extend(slots)
+                        page.wait_for_timeout(1500)
                 except Exception as exc:
                     print(f"Warning activating {label}: {exc}")
 
