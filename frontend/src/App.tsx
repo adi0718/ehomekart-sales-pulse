@@ -544,6 +544,8 @@ export function App() {
               orders={finalOrders}
               previousOrders={previousFilteredKpiOrders}
               datePreset={datePreset}
+              portalProfits={portalProfits}
+              skuCatalog={skuCatalog}
             />
 
             <SummaryStrip

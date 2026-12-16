@@ -94,17 +94,20 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
   skuCatalog = {},
 }) => {
   const [viewBy, setViewBy] = useState<'channel' | 'brand'>('channel');
+  const [heroMetric, setHeroMetric] = useState<'sales' | 'profit'>('sales');
+  const isProfitHero = heroMetric === 'profit';
 
   const {
     channelStats,
     brandStats,
     totalSales,
+    totalProfit,
     totalOrders,
     totalPrevSales,
+    totalPrevProfit,
     totalPrevOrders,
     hasPrevData,
   } = useMemo(() => {
-    // 1. Channel aggregation (respecting selectedBrand filter if set)
     const chInput =
       selectedBrand === 'ALL' ? orders : orders.filter((o) => (o.brand || 'MISC') === selectedBrand);
     const chPrevInput =
@@ -117,6 +120,7 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
       { name: string; label: string; sales: number; profit: number; matchedProfitCnt: number; count: number; color: string }
     >();
     let chTotSales = 0;
+    let chTotProfit = 0;
     for (const o of chInput) {
       const name = o.channel_name || 'Unknown';
       const ex = chMap.get(name) || {
@@ -134,31 +138,39 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
       if (matchedSheet) ex.matchedProfitCnt += 1;
       ex.count += 1;
       chTotSales += o.total || 0;
+      chTotProfit += lineProfit;
       chMap.set(name, ex);
     }
 
-    const chPrevMap = new Map<string, { sales: number; count: number }>();
+    const chPrevMap = new Map<string, { sales: number; profit: number; count: number }>();
     let chPrevTot = 0;
+    let chPrevProfTot = 0;
     let chPrevCnt = 0;
     for (const o of chPrevInput) {
       const name = o.channel_name || 'Unknown';
-      const ex = chPrevMap.get(name) || { sales: 0, count: 0 };
+      const ex = chPrevMap.get(name) || { sales: 0, profit: 0, count: 0 };
+      const { lineProfit } = resolveOrderLineProfit(o, portalProfits, skuCatalog);
       ex.sales += o.total || 0;
+      ex.profit += lineProfit;
       ex.count += 1;
       chPrevTot += o.total || 0;
+      chPrevProfTot += lineProfit;
       chPrevCnt += 1;
       chPrevMap.set(name, ex);
     }
 
     const prevChAvail = chPrevInput.length > 0;
+    const denomCh = isProfitHero ? Math.max(chTotProfit, 1) : chTotSales;
     const computedChannels = Array.from(chMap.values())
-      .sort((a, b) => b.sales - a.sales)
+      .sort((a, b) => (isProfitHero ? b.profit - a.profit : b.sales - a.sales))
       .map((item) => {
         const p = chPrevMap.get(item.name);
+        const val = isProfitHero ? item.profit : item.sales;
         return {
           ...item,
-          sharePct: chTotSales > 0 ? Math.round((item.sales / chTotSales) * 1000) / 10 : 0,
+          sharePct: denomCh > 0 ? Math.max(0, Math.round((val / denomCh) * 1000) / 10) : 0,
           prevSales: prevChAvail ? p?.sales || 0 : null,
+          prevProfit: prevChAvail ? p?.profit || 0 : null,
           prevCount: prevChAvail ? p?.count || 0 : null,
         };
       });
@@ -176,78 +188,98 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
       {
         name: string;
         sales: number;
+        profit: number;
         count: number;
         color: string;
         laneSales: Record<string, number>;
+        laneProfit: Record<string, number>;
         laneRawName: Record<string, string>;
       }
     >();
     let brTotSales = 0;
+    let brTotProfit = 0;
     for (const o of brInput) {
       const brand = (o.brand || 'MISC').trim();
       const ex = brMap.get(brand) || {
         name: brand,
         sales: 0,
+        profit: 0,
         count: 0,
         color: getBrandColor(brand),
         laneSales: { flex: 0, fk: 0, df: 0, fc: 0 },
+        laneProfit: { flex: 0, fk: 0, df: 0, fc: 0 },
         laneRawName: {},
       };
+      const { lineProfit } = resolveOrderLineProfit(o, portalProfits, skuCatalog);
       ex.sales += o.total || 0;
+      ex.profit += lineProfit;
       ex.count += 1;
       brTotSales += o.total || 0;
+      brTotProfit += lineProfit;
 
       const chName = o.channel_name || '';
       const lane = CHANNEL_LANES.find((l) => l.match(chName));
       if (lane) {
         ex.laneSales[lane.key] += o.total || 0;
+        ex.laneProfit[lane.key] += lineProfit;
         if (!ex.laneRawName[lane.key]) ex.laneRawName[lane.key] = chName;
       }
       brMap.set(brand, ex);
     }
 
-    const brPrevMap = new Map<string, { sales: number; count: number }>();
+    const brPrevMap = new Map<string, { sales: number; profit: number; count: number }>();
     let brPrevTot = 0;
+    let brPrevProfTot = 0;
     let brPrevCnt = 0;
     for (const o of brPrevInput) {
       const brand = (o.brand || 'MISC').trim();
-      const ex = brPrevMap.get(brand) || { sales: 0, count: 0 };
+      const ex = brPrevMap.get(brand) || { sales: 0, profit: 0, count: 0 };
+      const { lineProfit } = resolveOrderLineProfit(o, portalProfits, skuCatalog);
       ex.sales += o.total || 0;
+      ex.profit += lineProfit;
       ex.count += 1;
       brPrevTot += o.total || 0;
+      brPrevProfTot += lineProfit;
       brPrevCnt += 1;
       brPrevMap.set(brand, ex);
     }
 
     const prevBrAvail = brPrevInput.length > 0;
+    const denomBr = isProfitHero ? Math.max(brTotProfit, 1) : brTotSales;
     const computedBrands = Array.from(brMap.values())
-      .sort((a, b) => b.sales - a.sales)
+      .sort((a, b) => (isProfitHero ? b.profit - a.profit : b.sales - a.sales))
       .map((item) => {
         const p = brPrevMap.get(item.name);
+        const val = isProfitHero ? item.profit : item.sales;
         return {
           ...item,
-          sharePct: brTotSales > 0 ? Math.round((item.sales / brTotSales) * 1000) / 10 : 0,
+          sharePct: denomBr > 0 ? Math.max(0, Math.round((val / denomBr) * 1000) / 10) : 0,
           prevSales: prevBrAvail ? p?.sales || 0 : null,
+          prevProfit: prevBrAvail ? p?.profit || 0 : null,
           prevCount: prevBrAvail ? p?.count || 0 : null,
         };
       });
 
     const isChView = viewBy === 'channel';
     const totS = isChView ? chTotSales : brTotSales;
+    const totP = isChView ? chTotProfit : brTotProfit;
     const totO = isChView ? chInput.length : brInput.length;
     const prevS = isChView ? (prevChAvail ? chPrevTot : null) : prevBrAvail ? brPrevTot : null;
+    const prevP = isChView ? (prevChAvail ? chPrevProfTot : null) : prevBrAvail ? brPrevProfTot : null;
     const prevO = isChView ? (prevChAvail ? chPrevCnt : null) : prevBrAvail ? brPrevCnt : null;
 
     return {
       channelStats: computedChannels,
       brandStats: computedBrands,
       totalSales: totS,
+      totalProfit: totP,
       totalOrders: totO,
       totalPrevSales: prevS,
+      totalPrevProfit: prevP,
       totalPrevOrders: prevO,
       hasPrevData: isChView ? prevChAvail : prevBrAvail,
     };
-  }, [orders, previousOrders, selectedChannel, selectedBrand, viewBy, portalProfits, skuCatalog]);
+  }, [orders, previousOrders, selectedChannel, selectedBrand, viewBy, isProfitHero, portalProfits, skuCatalog]);
 
   const activeChStat =
     viewBy === 'channel' && selectedChannel !== 'ALL'
@@ -260,8 +292,12 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
 
   const activeStat = activeChStat || activeBrStat;
   const displaySales = activeStat ? activeStat.sales : totalSales;
+  const displayProfit = activeStat ? activeStat.profit : totalProfit;
+  const displayMetric = isProfitHero ? displayProfit : displaySales;
   const displayOrders = activeStat ? activeStat.count : totalOrders;
   const displayPrevSales = activeStat ? activeStat.prevSales : totalPrevSales;
+  const displayPrevProfit = activeStat ? activeStat.prevProfit : totalPrevProfit;
+  const displayPrevMetric = isProfitHero ? displayPrevProfit : displayPrevSales;
   const displayPrevOrders = activeStat ? activeStat.prevCount : totalPrevOrders;
 
   const hasFilter = selectedChannel !== 'ALL' || selectedBrand !== 'ALL';
@@ -273,25 +309,29 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             {activeChStat
-              ? `${activeChStat.label} · Gross Sales`
+              ? `${activeChStat.label} · ${isProfitHero ? 'Approx Profit' : 'Gross Sales'}`
               : activeBrStat
-              ? `${activeBrStat.name} · Gross Sales`
+              ? `${activeBrStat.name} · ${isProfitHero ? 'Approx Profit' : 'Gross Sales'}`
               : viewBy === 'channel'
-              ? 'Gross Sales · By Channel'
-              : 'Gross Sales · By Brand'}
+              ? `${isProfitHero ? 'Approx Portal Profit' : 'Gross Sales'} · By Channel`
+              : `${isProfitHero ? 'Approx Portal Profit' : 'Gross Sales'} · By Brand`}
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-2.5">
-            <span className="font-mono-num text-3xl sm:text-5xl font-extrabold text-slate-900 tracking-tight leading-none">
-              {formatINR(displaySales)}
+            <span
+              className={`font-mono-num text-3xl sm:text-5xl font-extrabold tracking-tight leading-none ${
+                isProfitHero ? 'text-emerald-700' : 'text-slate-900'
+              }`}
+            >
+              {formatINR(displayMetric)}
             </span>
             <DeltaBadge
-              current={displaySales}
-              previous={displayPrevSales}
+              current={displayMetric}
+              previous={displayPrevMetric}
               titlePrefix={comparisonLabel}
             />
-            {hasPrevData && displayPrevSales !== null && (
+            {hasPrevData && displayPrevMetric !== null && (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 font-mono-num">
-                {comparisonLabel === 'vs yest' ? 'Yesterday' : 'Previous'}: {formatINR(displayPrevSales)}
+                {comparisonLabel === 'vs yest' ? 'Yesterday' : 'Previous'}: {formatINR(displayPrevMetric)}
                 {displayPrevOrders !== null ? ` · ${displayPrevOrders} ord` : ''}
               </span>
             )}
@@ -300,7 +340,9 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
             <span className="font-mono-num font-bold text-slate-800">
               {displayOrders.toLocaleString('en-IN')} orders
             </span>{' '}
-            {viewBy === 'channel'
+            {isProfitHero
+              ? `· ${displaySales > 0 ? Math.round((displayProfit / displaySales) * 1000) / 10 : 0}% net margin on ${formatINR(displaySales)}`
+              : viewBy === 'channel'
               ? `across ${channelStats.length} marketplace${channelStats.length === 1 ? '' : 's'}`
               : `across ${brandStats.length} brand${brandStats.length === 1 ? '' : 's'} — each split by channel`}
           </p>
@@ -320,6 +362,32 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
               Reset
             </button>
           )}
+
+          {/* Metric Toggle: Sales | Profit */}
+          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setHeroMetric('sales')}
+              className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                heroMetric === 'sales'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Sales ₹
+            </button>
+            <button
+              type="button"
+              onClick={() => setHeroMetric('profit')}
+              className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                heroMetric === 'profit'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Profit ₹
+            </button>
+          </div>
 
           {/* View By Channel | Brand Toggle */}
           <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
@@ -406,19 +474,23 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                     </div>
 
                     <div className="mt-1 font-mono-num text-lg sm:text-xl font-extrabold text-slate-900 leading-tight">
-                      {formatINR(ch.sales)}
+                      {formatINR(isProfitHero ? ch.profit : ch.sales)}
                     </div>
 
                     <div className="mt-1.5 flex items-center justify-between gap-1 flex-wrap">
                       <span className="text-xs font-medium text-slate-600 font-mono-num">
                         {ch.count} ord
                       </span>
-                      <DeltaBadge current={ch.sales} previous={ch.prevSales} titlePrefix={comparisonLabel} />
+                      <DeltaBadge
+                        current={isProfitHero ? ch.profit : ch.sales}
+                        previous={isProfitHero ? ch.prevProfit : ch.prevSales}
+                        titlePrefix={comparisonLabel}
+                      />
                     </div>
 
                     <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono-num">
                       <span className="text-emerald-700 font-bold truncate">
-                        Profit {formatINR(ch.profit)}
+                        {isProfitHero ? `Sales ${formatINR(ch.sales)}` : `Profit ${formatINR(ch.profit)}`}
                       </span>
                       <span className="text-emerald-600/90 font-semibold shrink-0">
                         {ch.sales > 0 ? `${Math.round((ch.profit / ch.sales) * 1000) / 10}%` : '–'}
@@ -427,7 +499,8 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
 
                     {hasPrevData && ch.prevSales !== null && (
                       <div className="mt-1 text-[11px] font-medium text-slate-600 font-mono-num truncate">
-                        {comparisonLabel === 'vs yest' ? 'yest' : 'prev'} {formatINR(ch.prevSales)}
+                        {comparisonLabel === 'vs yest' ? 'yest' : 'prev'}{' '}
+                        {formatINR(isProfitHero ? (ch.prevProfit || 0) : ch.prevSales)}
                         {ch.prevCount !== null ? ` · ${ch.prevCount} ord` : ''}
                       </div>
                     )}
@@ -495,19 +568,33 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                   </div>
 
                   <div className="mt-1 font-mono-num text-lg sm:text-xl font-extrabold text-slate-900 leading-tight">
-                    {formatINR(br.sales)}
+                    {formatINR(isProfitHero ? br.profit : br.sales)}
                   </div>
 
                   <div className="mt-1.5 flex items-center justify-between gap-1 flex-wrap">
                     <span className="text-xs font-medium text-slate-600 font-mono-num">
                       {br.count} ord
                     </span>
-                    <DeltaBadge current={br.sales} previous={br.prevSales} titlePrefix={comparisonLabel} />
+                    <DeltaBadge
+                      current={isProfitHero ? br.profit : br.sales}
+                      previous={isProfitHero ? br.prevProfit : br.prevSales}
+                      titlePrefix={comparisonLabel}
+                    />
+                  </div>
+
+                  <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono-num">
+                    <span className="text-emerald-700 font-bold truncate">
+                      {isProfitHero ? `Sales ${formatINR(br.sales)}` : `Profit ${formatINR(br.profit)}`}
+                    </span>
+                    <span className="text-emerald-600/90 font-semibold shrink-0">
+                      {br.sales > 0 ? `${Math.round((br.profit / br.sales) * 1000) / 10}%` : '–'}
+                    </span>
                   </div>
 
                   {hasPrevData && br.prevSales !== null && (
                     <div className="mt-1 text-[11px] font-medium text-slate-600 font-mono-num truncate">
-                      {comparisonLabel === 'vs yest' ? 'yest' : 'prev'} {formatINR(br.prevSales)}
+                      {comparisonLabel === 'vs yest' ? 'yest' : 'prev'}{' '}
+                      {formatINR(isProfitHero ? (br.prevProfit || 0) : br.prevSales)}
                       {br.prevCount !== null ? ` · ${br.prevCount} ord` : ''}
                     </div>
                   )}
@@ -516,9 +603,10 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                   <div className="mt-2.5 pt-2 border-t border-slate-100 space-y-1.5">
                     <div className="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-slate-100">
                       {CHANNEL_LANES.map((lane) => {
-                        const val = br.laneSales[lane.key] || 0;
+                        const val = isProfitHero ? br.laneProfit[lane.key] || 0 : br.laneSales[lane.key] || 0;
+                        const denomLane = isProfitHero ? Math.max(br.profit, 1) : brSalesSafe;
                         if (val <= 0) return null;
-                        const pct = Math.max(4, Math.round((val / brSalesSafe) * 100));
+                        const pct = Math.max(4, Math.round((val / denomLane) * 100));
                         return (
                           <div
                             key={lane.key}
@@ -532,7 +620,7 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
 
                     <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] font-mono-num">
                       {CHANNEL_LANES.map((lane) => {
-                        const val = br.laneSales[lane.key] || 0;
+                        const val = isProfitHero ? br.laneProfit[lane.key] || 0 : br.laneSales[lane.key] || 0;
                         const rawCh = br.laneRawName[lane.key];
                         return (
                           <button

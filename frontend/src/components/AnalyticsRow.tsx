@@ -12,23 +12,32 @@ import {
   Tooltip,
   ReferenceLine,
 } from 'recharts';
-import type { DateRangePreset, OmsOrder } from '../types';
+import type { DateRangePreset, OmsOrder, SkuCatalogItem } from '../types';
 import { formatINR } from '../lib/formatters';
+import { resolveOrderLineProfit, type PortalProfitsData } from '../lib/portalProfit';
 
 interface AnalyticsRowProps {
   orders: OmsOrder[];
   previousOrders?: OmsOrder[];
   datePreset: DateRangePreset;
+  portalProfits?: PortalProfitsData | null;
+  skuCatalog?: Record<string, SkuCatalogItem>;
 }
 
 type VelocityMode = 'hourly' | 'equity';
+type MetricMode = 'sales' | 'profit';
 
 export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   orders,
   previousOrders = [],
   datePreset,
+  portalProfits = null,
+  skuCatalog = {},
 }) => {
   const [chartMode, setChartMode] = useState<VelocityMode>('hourly');
+  const [metricMode, setMetricMode] = useState<MetricMode>('sales');
+
+  const isProfit = metricMode === 'profit';
 
   const {
     hourlyData,
@@ -36,12 +45,15 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     isMultiDayEquity,
     currentHourLabel,
     peakLabel,
-    totalSales,
+    totalMetric,
     totalOrders,
     paceDiffAtNow,
     pacePctAtNow,
     nonNullEquityCount,
   } = useMemo(() => {
+    const getVal = (o: OmsOrder) =>
+      isProfit ? resolveOrderLineProfit(o, portalProfits, skuCatalog).lineProfit : o.total || 0;
+
     const nowIstMs = Date.now() + 5.5 * 3600 * 1000;
     const nowIstHour = new Date(nowIstMs).getUTCHours();
     const isToday = datePreset === 'today';
@@ -51,19 +63,19 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       hour: number;
       label: string;
       orders: number | null;
-      sales: number | null;
-      cumSales: number | null;
+      value: number | null;
+      cumValue: number | null;
       cumOrders: number | null;
-      prevCumSales: number | null;
+      prevCumValue: number | null;
     }[] = [];
 
-    const prevHourlySales = new Array<number>(24).fill(0);
+    const prevHourly = new Array<number>(24).fill(0);
     for (const o of previousOrders) {
       if (!o.order_date) continue;
       const dt = new Date(o.order_date);
       if (Number.isNaN(dt.getTime())) continue;
       const h = new Date(dt.getTime() + 5.5 * 3600 * 1000).getUTCHours();
-      if (h >= 0 && h < 24) prevHourlySales[h] += o.total || 0;
+      if (h >= 0 && h < 24) prevHourly[h] += getVal(o);
     }
 
     let nowLabel = '';
@@ -77,10 +89,10 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         hour: h,
         label,
         orders: isFuture ? null : 0,
-        sales: isFuture ? null : 0,
-        cumSales: null,
+        value: isFuture ? null : 0,
+        cumValue: null,
         cumOrders: null,
-        prevCumSales: null,
+        prevCumValue: null,
       });
     }
 
@@ -92,11 +104,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       const istHour = new Date(istMs).getUTCHours();
       if (istHour >= 0 && istHour < buckets.length && buckets[istHour].orders !== null) {
         buckets[istHour].orders = (buckets[istHour].orders || 0) + 1;
-        buckets[istHour].sales = (buckets[istHour].sales || 0) + (o.total || 0);
+        buckets[istHour].value = (buckets[istHour].value || 0) + getVal(o);
       }
     }
 
-    let runningS = 0;
+    let runningV = 0;
     let runningO = 0;
     let runningPrev = 0;
     let curPaceDiff: number | null = null;
@@ -104,41 +116,40 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     const hasPrev = previousOrders.length > 0 && !multiDay;
 
     for (let h = 0; h <= 23; h++) {
-      runningPrev += prevHourlySales[h];
-      if (hasPrev) buckets[h].prevCumSales = runningPrev;
-      if (buckets[h].sales !== null) {
-        runningS += buckets[h].sales || 0;
+      runningPrev += prevHourly[h];
+      if (hasPrev) buckets[h].prevCumValue = runningPrev;
+      if (buckets[h].value !== null) {
+        runningV += buckets[h].value || 0;
         runningO += buckets[h].orders || 0;
-        buckets[h].cumSales = runningS;
+        buckets[h].cumValue = runningV;
         buckets[h].cumOrders = runningO;
         if (isToday && h === nowIstHour && hasPrev) {
-          curPaceDiff = runningS - runningPrev;
-          curPacePct = runningPrev > 0 ? Math.round(((runningS - runningPrev) / runningPrev) * 1000) / 10 : null;
+          curPaceDiff = runningV - runningPrev;
+          curPacePct = runningPrev > 0 ? Math.round(((runningV - runningPrev) / runningPrev) * 1000) / 10 : null;
         }
       }
     }
 
     let peakBucket = buckets[0];
     for (const b of buckets) {
-      if ((b.sales || 0) > (peakBucket?.sales || 0)) peakBucket = b;
+      if ((b.value || 0) > (peakBucket?.value || 0)) peakBucket = b;
     }
     const peak =
-      peakBucket && (peakBucket.sales || 0) > 0
-        ? `${formatINR(peakBucket.sales || 0)} · ${peakBucket.label}`
+      peakBucket && (peakBucket.value || 0) > 0
+        ? `${formatINR(peakBucket.value || 0)} · ${peakBucket.label}`
         : '';
 
-    // Daily cumulative equity curve for multi-day presets
-    let eqData: { label: string; cumSales: number; cumOrders: number; daySales: number; prevCumSales?: number | null }[] =
+    let eqData: { label: string; cumValue: number; cumOrders: number; dayValue: number; prevCumValue?: number | null }[] =
       [];
     if (multiDay) {
-      const dayMap = new Map<string, { sales: number; orders: number }>();
+      const dayMap = new Map<string, { val: number; orders: number }>();
       for (const o of orders) {
         if (!o.order_date) continue;
         const dt = new Date(o.order_date);
         if (Number.isNaN(dt.getTime())) continue;
         const dStr = new Date(dt.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
-        const ex = dayMap.get(dStr) || { sales: 0, orders: 0 };
-        ex.sales += o.total || 0;
+        const ex = dayMap.get(dStr) || { val: 0, orders: 0 };
+        ex.val += getVal(o);
         ex.orders += 1;
         dayMap.set(dStr, ex);
       }
@@ -146,24 +157,24 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       let rs = 0;
       let ro = 0;
       eqData = sortedDays.map(([dStr, val]) => {
-        rs += val.sales;
+        rs += val.val;
         ro += val.orders;
         const dt = new Date(`${dStr}T00:00:00Z`);
         const lbl = dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-        return { label: lbl, cumSales: rs, cumOrders: ro, daySales: val.sales };
+        return { label: lbl, cumValue: rs, cumOrders: ro, dayValue: val.val };
       });
     } else {
       eqData = buckets.map((b) => ({
         label: b.label,
-        cumSales: b.cumSales as number,
+        cumValue: b.cumValue as number,
         cumOrders: b.cumOrders as number,
-        daySales: b.sales || 0,
-        prevCumSales: b.prevCumSales,
+        dayValue: b.value || 0,
+        prevCumValue: b.prevCumValue,
       }));
     }
 
-    const totS = orders.reduce((s, o) => s + (o.total || 0), 0);
-    const nonNullCnt = eqData.filter((d) => d.cumSales !== null && d.cumSales !== undefined).length;
+    const totM = orders.reduce((s, o) => s + getVal(o), 0);
+    const nonNullCnt = eqData.filter((d) => d.cumValue !== null && d.cumValue !== undefined).length;
 
     return {
       hourlyData: buckets,
@@ -171,24 +182,34 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       isMultiDayEquity: multiDay,
       currentHourLabel: isToday ? nowLabel : '',
       peakLabel: peak,
-      totalSales: totS,
+      totalMetric: totM,
       totalOrders: orders.length,
       paceDiffAtNow: curPaceDiff,
       pacePctAtNow: curPacePct,
       nonNullEquityCount: nonNullCnt,
     };
-  }, [orders, previousOrders, datePreset]);
+  }, [orders, previousOrders, datePreset, isProfit, portalProfits, skuCatalog]);
+
+  const barColor = isProfit ? '#059669' : '#6366F1';
+  const lineColor = isProfit ? '#6366F1' : '#10B981';
+  const metricLabel = isProfit ? 'Profit' : 'Sales';
 
   return (
     <section className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-2 flex-wrap">
           <h2 className="text-sm font-semibold text-slate-900">
-            {chartMode === 'hourly' ? 'Hourly Sales & Velocity' : 'Cumulative Sales Equity Curve'}
+            {chartMode === 'hourly'
+              ? `Hourly ${metricLabel} & Velocity`
+              : `Cumulative ${metricLabel} Equity Curve`}
           </h2>
 
           {chartMode === 'hourly' && peakLabel && (
-            <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold font-mono-num">
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-mono-num ${
+                isProfit ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'
+              }`}
+            >
               Peak: {peakLabel}
             </span>
           )}
@@ -196,7 +217,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
           {chartMode === 'equity' && (
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold font-mono-num">
-                {formatINR(totalSales)} · {totalOrders} ord
+                {formatINR(totalMetric)} · {totalOrders} ord
               </span>
               {paceDiffAtNow !== null && (
                 <span
@@ -213,21 +234,29 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-3 flex-wrap">
-          <div className="hidden sm:flex items-center gap-3 text-[11px] text-slate-500">
+        <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+          <div className="hidden lg:flex items-center gap-3 text-[11px] text-slate-500">
             {chartMode === 'hourly' ? (
               <>
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-xs bg-indigo-500 inline-block" /> Sales (₹)
+                  <span
+                    className="w-2 h-2 rounded-xs inline-block"
+                    style={{ backgroundColor: barColor }}
+                  />
+                  {metricLabel} (₹)
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-0.5 bg-emerald-500 inline-block" /> Orders/hr
+                  <span
+                    className="w-2.5 h-0.5 inline-block"
+                    style={{ backgroundColor: lineColor }}
+                  />
+                  Orders/hr
                 </span>
               </>
             ) : (
               <>
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-0.5 bg-emerald-500 inline-block" /> Cumulative ₹
+                  <span className="w-2.5 h-0.5 bg-emerald-500 inline-block" /> Cumulative {metricLabel}
                 </span>
                 {previousOrders.length > 0 && !isMultiDayEquity && (
                   <span className="inline-flex items-center gap-1">
@@ -236,6 +265,32 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 )}
               </>
             )}
+          </div>
+
+          {/* Metric Toggle: Sales | Profit */}
+          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setMetricMode('sales')}
+              className={`min-h-[28px] px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
+                metricMode === 'sales'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Sales ₹
+            </button>
+            <button
+              type="button"
+              onClick={() => setMetricMode('profit')}
+              className={`min-h-[28px] px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
+                metricMode === 'profit'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Profit ₹
+            </button>
           </div>
 
           {/* Chart View Toggle: Hourly Split | Equity Curve */}
@@ -284,13 +339,13 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 tick={{ fontSize: 10, fill: '#64748B' }}
                 axisLine={false}
                 tickLine={false}
-                tickFormatter={(v: number) => (v >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${v}`)}
+                tickFormatter={(v: number) => (Math.abs(v) >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${Math.round(v)}`)}
               />
               <YAxis
                 yAxisId="right"
                 orientation="right"
                 tickCount={4}
-                tick={{ fontSize: 10, fill: '#10B981' }}
+                tick={{ fontSize: 10, fill: lineColor }}
                 axisLine={false}
                 tickLine={false}
                 allowDecimals={false}
@@ -312,15 +367,15 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   fontSize: '11px',
                 }}
                 formatter={(value: number, name: string) => {
-                  if (name === 'sales') return [formatINR(value), 'Sales'];
+                  if (name === 'value') return [formatINR(value), metricLabel];
                   return [value, 'Orders'];
                 }}
               />
               <Bar
                 yAxisId="left"
-                dataKey="sales"
-                fill="#6366F1"
-                fillOpacity={0.8}
+                dataKey="value"
+                fill={barColor}
+                fillOpacity={0.82}
                 radius={[3, 3, 0, 0]}
                 maxBarSize={18}
               />
@@ -328,7 +383,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 yAxisId="right"
                 type="monotone"
                 dataKey="orders"
-                stroke="#10B981"
+                stroke={lineColor}
                 strokeWidth={1.75}
                 dot={false}
                 activeDot={{ r: 4 }}
@@ -359,7 +414,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 axisLine={false}
                 tickLine={false}
                 tickFormatter={(v: number) =>
-                  v >= 100000 ? `₹${(v / 100000).toFixed(1)}L` : v >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${v}`
+                  Math.abs(v) >= 100000
+                    ? `₹${(v / 100000).toFixed(1)}L`
+                    : Math.abs(v) >= 1000
+                    ? `₹${Math.round(v / 1000)}k`
+                    : `₹${Math.round(v)}`
                 }
               />
               {!isMultiDayEquity && currentHourLabel && (
@@ -378,18 +437,18 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   fontSize: '11px',
                 }}
                 formatter={(value: number, name: string, item: { payload?: { cumOrders?: number } }) => {
-                  if (name === 'prevCumSales') return [formatINR(value), 'Yesterday Pace'];
+                  if (name === 'prevCumValue') return [formatINR(value), `Yesterday ${metricLabel} Pace`];
                   const ordTxt =
                     item?.payload?.cumOrders !== undefined && item?.payload?.cumOrders !== null
                       ? ` (${item.payload.cumOrders} ord)`
                       : '';
-                  return [`${formatINR(value)}${ordTxt}`, 'Cumulative Sales'];
+                  return [`${formatINR(value)}${ordTxt}`, `Cumulative ${metricLabel}`];
                 }}
               />
               {!isMultiDayEquity && previousOrders.length > 0 && (
                 <Area
                   type="monotone"
-                  dataKey="prevCumSales"
+                  dataKey="prevCumValue"
                   stroke="#94A3B8"
                   strokeWidth={1.5}
                   strokeDasharray="4 3"
@@ -400,7 +459,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               )}
               <Area
                 type="monotone"
-                dataKey="cumSales"
+                dataKey="cumValue"
                 stroke="#10B981"
                 strokeWidth={2.25}
                 fill="url(#equityGrad)"

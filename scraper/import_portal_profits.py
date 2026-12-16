@@ -24,6 +24,12 @@ from supabase import create_client
 DEFAULT_EXCEL = Path(
     r"H:\My Drive\DOCUMENTS\LISTING - MASTER\MAPPING-BRAND WISE\NEW MASTER CALCULATOR - 2027.xlsx"
 )
+LEGACY_2026_EXCEL = Path(
+    r"H:\My Drive\DOCUMENTS\LISTING - MASTER\MAPPING-BRAND WISE\NEW MASTER CALCULATOR - 2026 - NEW.xlsx"
+)
+LEGACY_MASTER_CALC = Path(
+    r"H:\My Drive\DOCUMENTS\LISTING - MASTER\MAPPING-BRAND WISE\MASTER CALCULATOR.xlsx"
+)
 BUCKET_NAME = "bot-sessions"
 OBJECT_NAME = "portal_profits.json"
 
@@ -116,6 +122,50 @@ def extract_portal_profits(excel_path: Path) -> dict[str, Any]:
             "byId": by_id,
             "byFinal": by_final_avg,
         }
+
+    # Supplement AMAZON_DF with legacy RK WORLD ASINs (e.g. B01MYZADNC) missing from 2027.xlsx
+    if "AMAZON_DF" in portals and LEGACY_2026_EXCEL.exists() and LEGACY_MASTER_CALC.exists():
+        df_portal = portals["AMAZON_DF"]
+        base_costs: dict[str, float] = {}
+        try:
+            wb_mc = openpyxl.load_workbook(LEGACY_MASTER_CALC, read_only=True, data_only=True)
+            for row in wb_mc["Sheet1"].iter_rows(values_only=True):
+                k = str(row[0] or "").strip().upper()
+                v = _to_float(row[3] if len(row) > 3 else None)
+                if k and v is not None and v > 0:
+                    base_costs[k] = v
+        except Exception:
+            pass
+
+        if "MASTER.COST" in wb.sheetnames:
+            for row in wb["MASTER.COST"].iter_rows(min_row=4, values_only=True):
+                k = str(row[0] or "").strip().upper()
+                v = _to_float(row[5] if len(row) > 5 else None)
+                if k and v is not None and v > 0:
+                    base_costs[k] = v
+
+        try:
+            wb_26 = openpyxl.load_workbook(LEGACY_2026_EXCEL, read_only=True, data_only=True)
+            for row in wb_26["RK WORLD"].iter_rows(min_row=2, values_only=True):
+                asin = str(row[0] or "").strip().upper()
+                sku = str(row[1] or "").strip().upper()
+                if not asin or not sku:
+                    continue
+                if asin in df_portal["byId"] or sku in df_portal["bySku"]:
+                    continue
+                gross_tp = _to_float(row[4] if len(row) > 4 else None)
+                deal_ded = _to_float(row[12] if len(row) > 12 else None) or 0.0
+                bc = base_costs.get(sku) or base_costs.get(sku.split("_")[0])
+                if gross_tp is None or bc is None:
+                    continue
+                deal_profit = round(gross_tp - deal_ded - bc)
+                extra_cost = round(bc * 0.15)
+                unit_profit = round(float(deal_profit - extra_cost), 2)
+                df_portal["bySku"][sku] = unit_profit
+                df_portal["byId"][asin] = unit_profit
+                df_portal["rows"] += 1
+        except Exception as exc:
+            print(f"Note: legacy 2026 RK WORLD supplement skipped ({exc})")
 
     return {
         "generatedAt": datetime.now(timezone.utc).isoformat(),
