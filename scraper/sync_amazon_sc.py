@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
-from amazon_session_store import launch_chromium, load_amazon_session, save_amazon_session_to_supabase
+from amazon_session_store import OBJECT_NAME, close_portal_context, load_office_env, open_portal_context
 
 IST = ZoneInfo("Asia/Kolkata")
 SCRAPER_DIR = Path(__file__).resolve().parent
@@ -29,35 +29,31 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
     """Fetch Pending + All recent orders via Seller Central's /orders-api/search endpoint."""
     from playwright.sync_api import sync_playwright
 
-    try:
-        resolved_session, source = load_amazon_session(
-            [session_path, DEFAULT_SESSION_PATH, DEFAULT_FULL_SESSION_PATH],
-            SCRAPER_DIR / "_tmp_sc_session.json",
-        )
-        print(f"Loaded Seller Central session from {source}")
-    except FileNotFoundError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        sys.exit(2)
-
     captured_orders: dict[str, dict[str, Any]] = {}
 
     with sync_playwright() as p:
-        browser = launch_chromium(
-            p,
-            headless=True,
-            args=["--disable-blink-features=AutomationControlled"],
-        )
-        context = browser.new_context(
-            storage_state=resolved_session,
-            viewport={"width": 1366, "height": 860},
-            locale="en-IN",
-            timezone_id="Asia/Kolkata",
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
-        )
-        page = context.new_page()
+        try:
+            browser, context, source, profile_dir = open_portal_context(
+                p,
+                profile_name="amazon_ads_sc",
+                cloud_object_name=OBJECT_NAME,
+                env_keys=("AMAZON_ADS_SESSION_JSON", "AMAZON_SESSION_JSON"),
+                local_fallbacks=[session_path, DEFAULT_SESSION_PATH, DEFAULT_FULL_SESSION_PATH],
+                tmp_out=SCRAPER_DIR / "_tmp_sc_session.json",
+                domain_filter="amazon.",
+                headless=True,
+                viewport={"width": 1366, "height": 860},
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+            print(f"Loaded Seller Central session from {source}")
+        except FileNotFoundError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            sys.exit(2)
+        page = context.pages[0] if context.pages else context.new_page()
 
         page.goto(
             "https://sellercentral.amazon.in/orders-v3/fba/pending?sort=order_date_desc&page=1",
@@ -85,7 +81,7 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
 
         cur = page.url.lower()
         if "ap/signin" in cur or "signin" in cur or page.locator("input[type='password']").count() > 0:
-            browser.close()
+            close_portal_context(browser, context, persist_cloud=False)
             print(
                 "AMAZON_SESSION_EXPIRED: Redirected to Amazon sign-in. "
                 "Use Phone Re-Login or run scraper/save_amazon_session.py.",
@@ -127,14 +123,14 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
                 if not batch or offset >= total:
                     break
 
-        try:
-            saved_bytes = save_amazon_session_to_supabase(context.storage_state())
-            if saved_bytes:
-                print(f"Persisted rolling Amazon cookies ({saved_bytes} bytes) from SC sync.")
-        except Exception as exc:
-            print(f"Note: could not persist rolling SC cookies: {exc}")
-
-        browser.close()
+        close_portal_context(
+            browser,
+            context,
+            cloud_object_name=OBJECT_NAME,
+            domain_filter="amazon.",
+            profile_dir=profile_dir,
+            persist_cloud=True,
+        )
 
     return list(captured_orders.values())
 
@@ -310,7 +306,7 @@ def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int) -> None:
 
 
 def main() -> None:
-    load_dotenv()
+    load_office_env(SCRAPER_DIR.parent / ".env")
     parser = argparse.ArgumentParser(description="Sync Amazon Seller Central orders to Supabase.")
     parser.add_argument("--days", type=int, default=3, help="Lookback days (default: 3)")
     parser.add_argument("--max-orders", type=int, default=200, help="Max orders per query (default: 200)")

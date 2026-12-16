@@ -11,13 +11,30 @@ from __future__ import annotations
 
 import json
 import os
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
+
+from dotenv import load_dotenv
 
 BUCKET_NAME = "bot-sessions"
 OBJECT_NAME = "amazon_session_slim.json"
 OMS_OBJECT_NAME = "oms_session_slim.json"
 SELLERFLEX_OBJECT_NAME = "sellerflex_session_slim.json"
+FLIPKART_OBJECT_NAME = "flipkart_session_slim.json"
+OFFICE_ENV_FILE = Path(r"C:\ehomekart-runner\.env")
+OFFICE_PROFILES_ROOT = Path(r"C:\ehomekart-bot-profiles")
+
+
+def load_office_env(repo_env: Path | None = None) -> None:
+    """Load repo .env if present, plus C:\\ehomekart-runner\\.env on the Office PC."""
+    if repo_env and repo_env.exists():
+        load_dotenv(repo_env)
+    else:
+        load_dotenv()
+    if OFFICE_ENV_FILE.exists():
+        load_dotenv(OFFICE_ENV_FILE)
 
 
 def _normalize_same_site(val: Any) -> str:
@@ -170,3 +187,124 @@ def launch_chromium(playwright: Any, *, headless: bool = True, args: list[str] |
                     args=base_args,
                 )
         raise first_exc
+
+
+def _get_cloud_object_updated_ts(client: Any, object_name: str) -> float:
+    try:
+        items = client.storage.from_(BUCKET_NAME).list(options={"search": object_name})
+        for it in items or []:
+            if it.get("name") == object_name and it.get("updated_at"):
+                dt = datetime.fromisoformat(str(it["updated_at"]).replace("Z", "+00:00"))
+                return dt.timestamp()
+    except Exception:
+        pass
+    return 0.0
+
+
+def open_portal_context(
+    playwright: Any,
+    *,
+    profile_name: str,
+    cloud_object_name: str,
+    env_keys: Sequence[str],
+    local_fallbacks: Sequence[Path],
+    tmp_out: Path,
+    domain_filter: str = "amazon.",
+    headless: bool = True,
+    viewport: dict[str, int] | None = None,
+    accept_downloads: bool = False,
+    user_agent: str | None = None,
+    args: Sequence[str] = (),
+) -> tuple[Any | None, Any, str, Path | None]:
+    """
+    Open a portal Playwright BrowserContext using:
+      1. Persistent Chrome profile under C:\\ehomekart-bot-profiles\\<profile_name> (Office PC)
+         — also pulls any newer Phone/Web Re-Login cookies from Supabase Storage!
+      2. Automatic fallback to cloud storage_state + launch_chromium (GitHub Cloud / laptop / locked profile).
+    """
+    vp = viewport or {"width": 1366, "height": 860}
+    launch_args = list(args)
+    if os.name != "nt" and "--no-sandbox" not in launch_args:
+        launch_args.append("--no-sandbox")
+
+    profile_dir = OFFICE_PROFILES_ROOT / profile_name
+    if os.name == "nt" and profile_dir.exists():
+        chrome_exe = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+        launch_opts: dict[str, Any] = {
+            "headless": headless,
+            "viewport": vp,
+            "locale": "en-IN",
+            "timezone_id": "Asia/Kolkata",
+            "accept_downloads": accept_downloads,
+            "args": launch_args,
+        }
+        if user_agent:
+            launch_opts["user_agent"] = user_agent
+        if chrome_exe.exists():
+            launch_opts["executable_path"] = str(chrome_exe)
+        try:
+            context = playwright.chromium.launch_persistent_context(str(profile_dir), **launch_opts)
+            marker = profile_dir / ".last_cloud_sync_ts"
+            local_ts = float(marker.read_text(encoding="utf-8").strip()) if marker.exists() else 0.0
+            client = _get_supabase_client()
+            if client is not None and cloud_object_name:
+                cloud_ts = _get_cloud_object_updated_ts(client, cloud_object_name)
+                if cloud_ts > local_ts + 2:
+                    try:
+                        raw_bytes = client.storage.from_(BUCKET_NAME).download(cloud_object_name)
+                        parsed = json.loads(raw_bytes.decode("utf-8"))
+                        cookies = parsed.get("cookies") if isinstance(parsed, dict) else []
+                        if cookies:
+                            context.add_cookies(cookies)
+                            print(f"Injected newer Phone/Web session cookies from {cloud_object_name} into {profile_name}.")
+                            marker.write_text(str(time.time()), encoding="utf-8")
+                    except Exception as exc:
+                        print(f"Note: could not sync newer cloud cookies into {profile_name}: {exc}")
+            return None, context, f"office-profile:{profile_name}", profile_dir
+        except Exception as exc:
+            print(f"Note: persistent profile {profile_name} unavailable/locked ({exc}); using cloud session.")
+
+    resolved_session, source = load_cloud_session(
+        cloud_object_name,
+        env_keys,
+        local_fallbacks,
+        tmp_out,
+        domain_filter=domain_filter,
+    )
+    browser = launch_chromium(playwright, headless=headless, args=launch_args)
+    ctx_opts: dict[str, Any] = {
+        "storage_state": resolved_session,
+        "viewport": vp,
+        "locale": "en-IN",
+        "timezone_id": "Asia/Kolkata",
+        "accept_downloads": accept_downloads,
+    }
+    if user_agent:
+        ctx_opts["user_agent"] = user_agent
+    context = browser.new_context(**ctx_opts)
+    return browser, context, source, None
+
+
+def close_portal_context(
+    browser: Any | None,
+    context: Any,
+    *,
+    cloud_object_name: str = "",
+    domain_filter: str = "amazon.",
+    profile_dir: Path | None = None,
+    persist_cloud: bool = True,
+) -> None:
+    if persist_cloud and cloud_object_name:
+        try:
+            saved_bytes = save_cloud_session(cloud_object_name, context.storage_state(), domain_filter=domain_filter)
+            if saved_bytes:
+                print(f"Synced {cloud_object_name} ({saved_bytes} bytes) to Supabase.")
+                if profile_dir and profile_dir.exists():
+                    (profile_dir / ".last_cloud_sync_ts").write_text(str(time.time()), encoding="utf-8")
+        except Exception as exc:
+            print(f"Note: could not sync {cloud_object_name} to Supabase: {exc}")
+    try:
+        context.close()
+    finally:
+        if browser is not None:
+            browser.close()

@@ -23,7 +23,12 @@ from typing import Any
 
 from dotenv import load_dotenv
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
-from amazon_session_store import launch_chromium, load_amazon_session, save_amazon_session_to_supabase
+from amazon_session_store import (
+    OBJECT_NAME,
+    close_portal_context,
+    load_office_env,
+    open_portal_context,
+)
 
 SCRAPER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRAPER_DIR.parent
@@ -49,15 +54,21 @@ def resolve_effective_mode_and_pct(
     requested_mode: str,
     boost_pct_override: float | None,
     portfolio_inc: float = 300.0,
+    force_reset: bool = False,
 ) -> tuple[str, float, str]:
     """Resolve mode ('reset'|'boost'|'portfolio'), amount/%, and human-readable rule label for IST time."""
     dt = now_ist()
     if requested_mode == "portfolio":
         return "portfolio", float(portfolio_inc), f"2H Portfolio Check (+₹{int(portfolio_inc)})"
     if requested_mode == "reset":
-        return "reset", 0.0, "Midnight Reset (₹100)"
+        if force_reset or (dt.hour == 0 and dt.minute <= 45):
+            return "reset", 0.0, "Midnight Reset (₹100)"
+        print(
+            f"SAFETY GUARD: Blocking delayed 'reset' trigger at {dt.strftime('%I:%M %p IST')} "
+            "(only allowed 12:00–12:45 AM IST unless --force-reset); running boost instead."
+        )
     if requested_mode == "auto":
-        if dt.hour == 0 and 1 <= dt.minute <= 15:
+        if dt.hour == 0 and 1 <= dt.minute <= 30:
             return "reset", 0.0, "Midnight Reset (₹100)"
     pct = boost_pct_override if boost_pct_override is not None else (10.0 if dt.hour < 14 else 6.0)
     pct_str = f"{int(pct)}" if float(pct).is_integer() else f"{pct}"
@@ -527,22 +538,52 @@ def _run_portfolio_check_on_page(
         raise
 
 
+def _has_reset_run_today_ist() -> bool:
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not url or not key:
+        return False
+    try:
+        from supabase import create_client
+
+        client = create_client(url, key)
+        today_str = now_ist().strftime("%Y-%m-%d")
+        res = (
+            client.table("ads_budget_logs")
+            .select("id")
+            .eq("run_date_ist", today_str)
+            .eq("mode", "reset")
+            .eq("status", "success")
+            .eq("dry_run", False)
+            .limit(1)
+            .execute()
+        )
+        return bool(res.data)
+    except Exception:
+        return False
+
+
 def run(
     requested_mode: str,
     boost_pct_override: float | None,
     reset_amount: float,
     portfolio_inc: float,
     with_portfolio_if_due: bool,
+    force_reset: bool,
     dry_run: bool,
     record_log: bool,
     headless: bool,
     session_file: Path,
 ) -> None:
-    load_dotenv(ROOT_DIR / ".env")
+    load_office_env(ROOT_DIR / ".env")
     mode, boost_pct, rule_label = resolve_effective_mode_and_pct(
-        requested_mode, boost_pct_override, portfolio_inc=portfolio_inc
+        requested_mode, boost_pct_override, portfolio_inc=portfolio_inc, force_reset=force_reset
     )
-    storage_state = load_storage_state(session_file)
+    if mode == "reset" and not force_reset and _has_reset_run_today_ist():
+        print("Midnight Reset already completed today IST; switching to boost mode instead.")
+        mode, boost_pct, rule_label = resolve_effective_mode_and_pct(
+            "boost", boost_pct_override, portfolio_inc=portfolio_inc
+        )
 
     print(f"[{now_ist_str()}] Amazon Ads Bot | mode={mode} | rule='{rule_label}' | dry_run={dry_run}")
 
@@ -558,22 +599,24 @@ def run(
 
     try:
         with sync_playwright() as p:
-            browser = launch_chromium(
+            browser, context, source, profile_dir = open_portal_context(
                 p,
+                profile_name="amazon_ads_sc",
+                cloud_object_name=OBJECT_NAME,
+                env_keys=("AMAZON_ADS_SESSION_JSON", "AMAZON_SESSION_JSON"),
+                local_fallbacks=[session_file, DEFAULT_SESSION_FILE, DEFAULT_ADS_SESSION_FILE, DEFAULT_FULL_SESSION_FILE],
+                tmp_out=SCRAPER_DIR / "_tmp_ads_session.json",
+                domain_filter="amazon.",
                 headless=headless,
-                args=["--disable-blink-features=AutomationControlled"],
-            )
-            context = browser.new_context(
-                storage_state=storage_state,
                 viewport={"width": 1440, "height": 900},
-                locale="en-IN",
-                timezone_id="Asia/Kolkata",
                 user_agent=(
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                 ),
+                args=["--disable-blink-features=AutomationControlled"],
             )
-            page = context.new_page()
+            print(f"Loaded Amazon session from {source}")
+            page = context.pages[0] if context.pages else context.new_page()
             try:
                 if mode == "portfolio":
                     _run_portfolio_check_on_page(
@@ -669,15 +712,14 @@ def run(
                         record_log=record_log,
                     )
             finally:
-                if logged_in_ok:
-                    try:
-                        saved_bytes = save_amazon_session_to_supabase(context.storage_state())
-                        if saved_bytes:
-                            print(f"Persisted rolling Amazon cookies ({saved_bytes} bytes) to Supabase.")
-                    except Exception as exc:
-                        print(f"Note: could not persist rolling Amazon cookies: {exc}")
-                context.close()
-                browser.close()
+                close_portal_context(
+                    browser,
+                    context,
+                    cloud_object_name=OBJECT_NAME,
+                    domain_filter="amazon.",
+                    profile_dir=profile_dir,
+                    persist_cloud=logged_in_ok,
+                )
     except Exception as exc:
         if not dry_run or record_log:
             log_to_supabase(
@@ -708,6 +750,11 @@ def main() -> None:
         action="store_true",
         help="Also run 2-hourly Portfolio OOB +₹300 check if >=115m since last run",
     )
+    parser.add_argument(
+        "--force-reset",
+        action="store_true",
+        help="Allow --mode reset outside 12:00–12:45 AM IST (manual override only)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Fill form without clicking Save changes")
     parser.add_argument("--record-log", action="store_true", help="Write even dry-run entries to ads_budget_logs")
     parser.add_argument("--headed", action="store_true", help="Show Chromium window")
@@ -720,6 +767,7 @@ def main() -> None:
         reset_amount=args.reset_amount,
         portfolio_inc=args.portfolio_inc,
         with_portfolio_if_due=args.with_portfolio_if_due,
+        force_reset=args.force_reset,
         dry_run=args.dry_run,
         record_log=args.record_log,
         headless=not args.headed,

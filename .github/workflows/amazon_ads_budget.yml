@@ -71,8 +71,9 @@ jobs:
           fi
 
           MODE="${INPUT_MODE:-auto}"
-          if [ "${{ github.event.schedule }}" = "31 18 * * *" ]; then
-            MODE="reset"
+          # Always rely on actual runtime IST time in ads_budget_bot.py (prevents late GitHub crons from wiping midday budgets!)
+          if [ "$MODE" = "reset" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            MODE="auto"
           fi
 
           EXTRA_ARGS=""

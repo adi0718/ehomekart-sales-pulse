@@ -24,8 +24,9 @@ from playwright.sync_api import Page, sync_playwright
 
 from amazon_session_store import (
     SELLERFLEX_OBJECT_NAME,
-    launch_chromium,
-    load_cloud_session,
+    close_portal_context,
+    load_office_env,
+    open_portal_context,
     save_cloud_session,
 )
 
@@ -178,38 +179,35 @@ def run_pick_bot(
     include_prepull: bool,
     notify: bool = False,
 ) -> int:
-    try:
-        resolved_session, source = load_cloud_session(
-            SELLERFLEX_OBJECT_NAME,
-            ("SELLERFLEX_SESSION_JSON",),
-            [LOCAL_SESSION_FILE, LOCAL_SLIM_FILE],
-            TMP_SESSION_FILE,
-            domain_filter="amazon.",
-        )
-        print(f"Loaded Seller Flex session from {source}")
-    except FileNotFoundError as exc:
-        msg = str(exc)
-        print(f"ERROR: {msg}")
-        log_to_supabase(
-            node=target_node,
-            rule_label="Seller Flex Picklist",
-            budget_action="Login Required",
-            orders_count=0,
-            status="error",
-            message="No Seller Flex session saved yet. Open Phone Re-Login -> Seller Flex to sign in once.",
-            dry_run=dry_run,
-        )
-        return 2
-
     with sync_playwright() as p:
-        browser = launch_chromium(p, headless=True)
-        ctx = browser.new_context(
-            storage_state=resolved_session,
-            viewport={"width": 1440, "height": 900},
-            locale="en-IN",
-            timezone_id="Asia/Kolkata",
-        )
-        page = ctx.new_page()
+        try:
+            browser, ctx, source, profile_dir = open_portal_context(
+                p,
+                profile_name="sellerflex",
+                cloud_object_name=SELLERFLEX_OBJECT_NAME,
+                env_keys=("SELLERFLEX_SESSION_JSON",),
+                local_fallbacks=[LOCAL_SESSION_FILE, LOCAL_SLIM_FILE],
+                tmp_out=TMP_SESSION_FILE,
+                domain_filter="amazon.",
+                headless=True,
+                viewport={"width": 1440, "height": 900},
+            )
+            print(f"Loaded Seller Flex session from {source}")
+        except FileNotFoundError as exc:
+            msg = str(exc)
+            print(f"ERROR: {msg}")
+            log_to_supabase(
+                node=target_node,
+                rule_label="Seller Flex Picklist",
+                budget_action="Login Required",
+                orders_count=0,
+                status="error",
+                message="No Seller Flex session saved yet. Open Phone Re-Login -> Seller Flex to sign in once.",
+                dry_run=dry_run,
+            )
+            return 2
+
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(PICK_URL, wait_until="domcontentloaded", timeout=45000)
         try:
             page.locator("input[type='password'], text=/Today,|orders? to be picked|No pick lists/i").first.wait_for(
@@ -246,7 +244,7 @@ def run_pick_bot(
                 )
             except Exception:
                 pass
-            browser.close()
+            close_portal_context(browser, ctx, persist_cloud=False)
             return 2
 
         node_name = ensure_node_selected(page, target_node)
@@ -383,11 +381,14 @@ def run_pick_bot(
                 dry_run=False,
             )
 
-        try:
-            saved_bytes = save_cloud_session(SELLERFLEX_OBJECT_NAME, ctx.storage_state(), domain_filter="amazon.")
-            print(f"Refreshed {SELLERFLEX_OBJECT_NAME} ({saved_bytes} bytes)")
-        except Exception as exc:
-            print(f"Note: could not upload refreshed Seller Flex session: {exc}")
+        close_portal_context(
+            browser,
+            ctx,
+            cloud_object_name=SELLERFLEX_OBJECT_NAME,
+            domain_filter="amazon.",
+            profile_dir=profile_dir,
+            persist_cloud=True,
+        )
 
         if notify or (not dry_run and activated_count > 0):
             try:
@@ -414,12 +415,11 @@ def run_pick_bot(
             except Exception as ntfy_exc:
                 print(f"Note: ntfy card send skipped ({ntfy_exc})")
 
-        browser.close()
     return 0
 
 
 def main() -> None:
-    load_dotenv(ROOT_DIR / ".env")
+    load_office_env(ROOT_DIR / ".env")
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true", help="Inspect picklists without clicking Activate.")
     parser.add_argument("--save-login", action="store_true", help="Open headed browser to sign in manually.")
