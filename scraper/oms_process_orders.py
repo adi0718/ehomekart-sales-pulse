@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import re
 import sys
 import time
+import urllib.parse
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,11 +35,19 @@ from amazon_session_store import (
     close_portal_context,
     load_office_env,
     open_portal_context,
+    update_order_kpi_snapshot,
 )
 from drive_docs import get_channel_dir, make_run_timestamp, save_channel_doc
 
 IST = timezone(timedelta(hours=5, minutes=30))
 OMS_BASE = "https://client.omsguru.com"
+
+OMSGURU_CHANNELS: dict[str, dict[str, Any]] = {
+    "flex": {"id": "48991", "label": "Amazon Flex", "pack_via": "batch", "keywords": ["Amazon Flex"]},
+    "df": {"id": "48998", "label": "Amazon DF", "pack_via": "new_orders", "keywords": ["Direct Fulfillment", "Amazon DF"]},
+    "fc": {"id": "49022", "label": "FirstCry", "pack_via": "new_orders", "keywords": ["FirstCry"]},
+    "flipkart": {"id": "48992", "label": "Flipkart", "pack_via": "new_orders", "keywords": ["Flipkart"]},
+}
 
 
 def now_ist() -> datetime:
@@ -194,6 +204,352 @@ def _select_rows_and_bulk_action(page: Page, action_value: str) -> int:
     confirm_btn.wait_for(state="visible", timeout=10000)
     confirm_btn.click(timeout=10000)
     return count
+
+
+def _parse_sla_date(sla_text: str) -> date | None:
+    m = re.search(r"\b([A-Za-z]+\s+\d{1,2},\s+\d{4})\b", sla_text or "")
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%B %d, %Y").date()
+    except Exception:
+        return None
+
+
+def _matches_date_selection(sla_text: str, selected_dates: set[str], future_date: str = "") -> bool:
+    today_d = now_ist().date()
+    tmr_d = today_d + timedelta(days=1)
+    sla_d = _parse_sla_date(sla_text)
+    if sla_d is None:
+        return "today" in selected_dates
+    if "today" in selected_dates and sla_d <= today_d:
+        return True
+    if "tomorrow" in selected_dates and sla_d == tmr_d:
+        return True
+    if "future" in selected_dates:
+        if future_date:
+            try:
+                target_fd = datetime.strptime(future_date.strip(), "%Y-%m-%d").date()
+                return sla_d == target_fd
+            except Exception:
+                pass
+        return sla_d > tmr_d
+    return False
+
+
+def _channel_filter_qs(channel_id: str) -> str:
+    return urllib.parse.quote(json.dumps({"channel_company_id": {"0": channel_id}}, separators=(",", ":")))
+
+
+def _scan_channel_rows(page: Page, endpoint: str, channel_id: str) -> list[dict[str, str]]:
+    url = f"{OMS_BASE}/orders/{endpoint}?filter={_channel_filter_qs(channel_id)}"
+    page.goto(url, wait_until="domcontentloaded", timeout=35000)
+    page.wait_for_timeout(1500)
+    _ensure_warehouse_and_reload(page)
+    page.goto(url, wait_until="domcontentloaded", timeout=35000)
+    page.wait_for_timeout(1500)
+    _maximize_page_size(page)
+    return page.evaluate(
+        """() => Array.from(document.querySelectorAll('table tbody tr')).map(tr => {
+          const cb = tr.querySelector('input.orders_cb_select');
+          if (!cb) return null;
+          const tds = Array.from(tr.querySelectorAll('td')).map(td => (td.innerText || '').replace(/\\s+/g, ' ').trim());
+          return {
+            cb: cb.value || '',
+            orderCell: tds[1] || '',
+            dateCell: tds[2] || '',
+            skuCell: tds[4] || '',
+            slaCell: tds[6] || ''
+          };
+        }).filter(Boolean)"""
+    )
+
+
+def scan_all_channel_counts(page: Page) -> dict[str, dict[str, int]]:
+    """Scan New Orders per channel (DF, FirstCry, Flipkart, Flex) broken down by Today/Tomorrow/Future SLA."""
+    today_d = now_ist().date()
+    tmr_d = today_d + timedelta(days=1)
+    summary: dict[str, dict[str, int]] = {}
+    for ch_key, cfg in OMSGURU_CHANNELS.items():
+        if ch_key == "flex":
+            batches = _find_pending_flex_batches(page)
+            pending_cnt = 0
+            for b in batches:
+                m = re.search(r"\b(?:New|Packed)\s+(\d+)", b.get("summary", ""), re.I)
+                if m:
+                    pending_cnt += int(m.group(1))
+            summary["flex"] = {"total": pending_cnt, "today": pending_cnt, "tomorrow": 0, "future": 0, "batches": len(batches)}
+            continue
+
+        rows = _scan_channel_rows(page, "newOrders", cfg["id"])
+        t_cnt = m_cnt = f_cnt = 0
+        for r in rows:
+            sd = _parse_sla_date(r.get("slaCell", ""))
+            if sd is None or sd <= today_d:
+                t_cnt += 1
+            elif sd == tmr_d:
+                m_cnt += 1
+            else:
+                f_cnt += 1
+        summary[ch_key] = {"total": len(rows), "today": t_cnt, "tomorrow": m_cnt, "future": f_cnt}
+    update_order_kpi_snapshot("oms_new", summary)
+    return summary
+
+
+def _select_specific_ids_and_submit(page: Page, target_ids: set[str], action_value: str) -> int:
+    _maximize_page_size(page)
+    checked = 0
+    cbs = page.locator("input.orders_cb_select")
+    for idx in range(cbs.count()):
+        cb = cbs.nth(idx)
+        val = (cb.get_attribute("value") or "").strip()
+        if val in target_ids:
+            if not cb.is_checked():
+                cb.check(force=True)
+            checked += 1
+    if checked == 0:
+        return 0
+    page.wait_for_timeout(400)
+    btn = page.locator(f'input.bulkordersSelectButton[value="{action_value}"]').first
+    btn.click(timeout=10000)
+    page.wait_for_timeout(700)
+    confirm_btn = page.locator("#ordersModel1 button#confirm").first
+    if confirm_btn.count() > 0:
+        try:
+            confirm_btn.wait_for(state="visible", timeout=5000)
+            confirm_btn.click(timeout=10000)
+        except Exception:
+            pass
+    return checked
+
+
+def process_channel_orders(
+    channel_key: str,
+    *,
+    selected_dates: set[str] | None = None,
+    future_date: str = "",
+    dry_run: bool = False,
+    run_tag: str | None = None,
+) -> int:
+    cfg = OMSGURU_CHANNELS[channel_key]
+    channel_label = cfg["label"]
+    channel_id = cfg["id"]
+    dates_set = set(selected_dates or {"today", "tomorrow"})
+    run_dt = now_ist()
+    day_str = run_dt.strftime("%Y-%m-%d")
+    effective_tag = run_tag or make_run_timestamp(run_dt)
+    target_drive_dir = get_channel_dir(channel_label, date_ist=day_str, run_tag=effective_tag)
+    saved_files: list[Path] = []
+    matched_ids: list[str] = []
+    batch_name = f"{cfg['label'].replace(' ', '_')}_{effective_tag}"
+    post_status = ""
+
+    with sync_playwright() as p:
+        browser, ctx, source, profile_dir = open_portal_context(
+            p,
+            profile_name="omsguru",
+            cloud_object_name=OMS_OBJECT_NAME,
+            env_keys=("OMS_SESSION_JSON",),
+            local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
+            tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+            domain_filter="omsguru",
+            headless=True,
+            viewport={"width": 1440, "height": 900},
+            accept_downloads=True,
+        )
+        print(f"Loaded OMSGuru session from {source}")
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.on("dialog", lambda d: d.accept())
+
+        try:
+            rows = _scan_channel_rows(page, "newOrders", channel_id)
+            if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
+                _log_process_run(
+                    channel_label=channel_label,
+                    action="Session Expired",
+                    count=0,
+                    status="error",
+                    message=f"OMSGuru session expired before {channel_label} check.",
+                    dry_run=dry_run,
+                )
+                return 2
+
+            matched_rows = [
+                r for r in rows if _matches_date_selection(r.get("slaCell", ""), dates_set, future_date=future_date)
+            ]
+            matched_ids = [r["cb"] for r in matched_rows if r.get("cb")]
+            dates_desc = "+".join(sorted(dates_set)) + (f" ({future_date})" if future_date else "")
+            print(f"{channel_label}: {len(matched_ids)} of {len(rows)} New order(s) match [{dates_desc}]")
+            for r in matched_rows[:10]:
+                print("  *", r["orderCell"], "|", r["slaCell"])
+
+            if not matched_ids:
+                _log_process_run(
+                    channel_label=channel_label,
+                    action=f"0 orders [{dates_desc}]",
+                    count=0,
+                    status="no_action",
+                    message=f"{channel_label}: {len(rows)} New total, 0 matching [{dates_desc}].",
+                    dry_run=dry_run,
+                )
+                return 0
+
+            if dry_run:
+                _log_process_run(
+                    channel_label=channel_label,
+                    action=f"Dry Run: {len(matched_ids)} ready",
+                    count=len(matched_ids),
+                    status="dry_run",
+                    message=f"Would pack & dispatch {len(matched_ids)} {channel_label} order(s) [{dates_desc}] -> {target_drive_dir}.",
+                    dry_run=True,
+                )
+                return 0
+
+            # Snapshot existing Pack Logs + Notifications so we capture the auto-created batch + ZIP cleanly
+            page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(1200)
+            prev_batch_ids = set(
+                page.evaluate(
+                    """() => Array.from(document.querySelectorAll('table tbody tr a[href*="/invoice_pack_logs/view/"]'))
+                      .map(a => (a.getAttribute('href').match(/\\/view\\/(\\d+)/)||[])[1]).filter(Boolean)"""
+                )
+            )
+            prev_links = {x["href"] for x in _get_notification_links(page)}
+
+            # 1) Pack matched IDs on New Orders
+            new_url = f"{OMS_BASE}/orders/newOrders?filter={_channel_filter_qs(channel_id)}"
+            page.goto(new_url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(1500)
+            target_set = set(matched_ids)
+            packed_cnt = _select_specific_ids_and_submit(page, target_set, "Pack Orders")
+            print(f"Submitted Pack Orders for {packed_cnt} {channel_label} order(s); waiting for Pack/Batch sync...")
+
+            new_batch_id = ""
+            deadline = time.time() + 35
+            while time.time() < deadline:
+                page.wait_for_timeout(3500)
+                page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
+                page.wait_for_timeout(1000)
+                found_batches = page.evaluate(
+                    """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 10).map(tr => {
+                      const a = tr.querySelector('a[href*="/invoice_pack_logs/view/"]');
+                      const id = a ? ((a.getAttribute('href').match(/\\/view\\/(\\d+)/)||[])[1]||'') : '';
+                      const txt = (tr.innerText || '').replace(/\\s+/g, ' ').trim();
+                      return { id, txt };
+                    }).filter(x => x.id)"""
+                )
+                for fb in found_batches:
+                    if fb["id"] not in prev_batch_ids and any(k.lower() in fb["txt"].lower() for k in cfg["keywords"]):
+                        new_batch_id = fb["id"]
+                        nm = re.match(r"^([A-Za-z0-9_-]+)", fb["txt"])
+                        if nm:
+                            batch_name = nm.group(1)
+                        break
+                if new_batch_id:
+                    break
+
+            # 2) Dispatch ONLY matched IDs in packOrders -> moves Packed -> Ready to ship
+            pack_url = f"{OMS_BASE}/orders/packOrders?filter={_channel_filter_qs(channel_id)}"
+            page.goto(pack_url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(1500)
+            disp_cnt = _select_specific_ids_and_submit(page, target_set, "Dispatch Orders")
+            if disp_cnt > 0:
+                print(f"Submitted Dispatch Orders for {disp_cnt} {channel_label} order(s)...")
+                deadline_d = time.time() + 30
+                while time.time() < deadline_d:
+                    page.wait_for_timeout(3000)
+                    if new_batch_id:
+                        post_status = _read_batch_status(page, new_batch_id)
+                        if "ready to ship" in post_status.lower():
+                            break
+                    else:
+                        page.goto(pack_url, wait_until="domcontentloaded", timeout=35000)
+                        page.wait_for_timeout(1000)
+                        remaining = page.evaluate(
+                            """(ids) => Array.from(document.querySelectorAll('input.orders_cb_select'))
+                              .filter(el => ids.includes(el.value)).length""",
+                            matched_ids,
+                        )
+                        if remaining == 0:
+                            post_status = f"Ready to ship : {disp_cnt}"
+                            break
+
+            # 3) Queue bulk ZIP download (batch view if created, else dispatchOrders)
+            if new_batch_id:
+                doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() or disp_cnt > 0 else "Packed"
+                page.goto(
+                    f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{new_batch_id}/{doc_stage}",
+                    wait_until="domcontentloaded",
+                    timeout=35000,
+                )
+                page.wait_for_timeout(1500)
+            else:
+                disp_url = f"{OMS_BASE}/orders/dispatchOrders?filter={_channel_filter_qs(channel_id)}"
+                page.goto(disp_url, wait_until="domcontentloaded", timeout=35000)
+                page.wait_for_timeout(1500)
+                _select_specific_ids_and_submit(page, target_set, "Download Documents")
+                page.wait_for_timeout(1500)
+
+            saved_files = _download_packing_docs(
+                ctx,
+                page,
+                prev_links,
+                channel_label=channel_label,
+                batch_name=batch_name,
+                run_tag=effective_tag,
+                wait_sec=45,
+            )
+            print(f"Saved {len(saved_files)} {channel_label} doc(s):", [str(x) for x in saved_files])
+
+            # Refresh OMS KPI counts right after processing
+            try:
+                scan_all_channel_counts(page)
+            except Exception:
+                pass
+
+            ok_flag = bool(saved_files) or "ready to ship" in post_status.lower() or disp_cnt > 0
+            _log_process_run(
+                channel_label=channel_label,
+                action=f"Packed & Dispatched {len(matched_ids)} order(s)",
+                count=len(matched_ids),
+                status="success" if ok_flag else "error",
+                message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}. Saved {len(saved_files)} file(s) to {target_drive_dir}.",
+                dry_run=False,
+            )
+        finally:
+            close_portal_context(
+                browser,
+                ctx,
+                cloud_object_name=OMS_OBJECT_NAME,
+                domain_filter="omsguru",
+                profile_dir=profile_dir,
+                persist_cloud=True,
+            )
+
+    try:
+        from notify_ntfy import send_ntfy_card
+
+        send_ntfy_card(
+            title=f"OMSGuru Dispatched: {channel_label}",
+            subtitle=f"Batch {batch_name} • {len(matched_ids)} Order(s) Ready",
+            status="success" if (saved_files or "ready to ship" in post_status.lower()) else "warning",
+            metrics=[
+                ("Orders", str(len(matched_ids))),
+                ("Docs Saved", str(len(saved_files))),
+                ("Channel", channel_label.replace("Amazon ", "")),
+            ],
+            rows=[
+                ("Batch", channel_label, batch_name),
+                ("Date Filter", "SLA", ", ".join(sorted(dates_set))),
+                ("Status", "OMSGuru", post_status or "Ready to ship"),
+            ],
+            footer=f"Folder: {target_drive_dir}",
+            click_url="https://ehomekart-sales-pulse.vercel.app/",
+        )
+    except Exception as exc:
+        print(f"Note: ntfy card skipped ({exc})")
+
+    return 0
 
 
 def _find_pending_flex_batches(page: Page) -> list[dict[str, str]]:
@@ -536,62 +892,119 @@ def main() -> None:
     load_office_env(ROOT_DIR / ".env")
     parser = argparse.ArgumentParser()
     parser.add_argument("--batch-id", help="Explicit OMSGuru invoice_pack_log ID (e.g. 24625001)")
-    parser.add_argument("--channel", choices=["flex"], default="flex", help="Scan pending batches for channel")
+    parser.add_argument(
+        "--channel",
+        default="flex",
+        help="Channel key: flex, df, fc (firstcry), flipkart, or comma-separated (or 'all')",
+    )
+    parser.add_argument("--dates", default="today,tomorrow", help="Comma-separated SLA filter: today,tomorrow,future")
+    parser.add_argument("--future-date", default="", help="Optional specific YYYY-MM-DD future SLA date")
+    parser.add_argument("--scan-counts", action="store_true", help="Refresh pending New Orders KPI counts across all channels")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--wait-seconds", type=int, default=0, help="Wait up to N seconds for newly activated batch to appear in OMSGuru.")
+    parser.add_argument("--wait-seconds", type=int, default=0, help="Wait up to N seconds for newly activated Flex batch")
     args = parser.parse_args()
 
     batch_run_tag = make_run_timestamp(now_ist())
+    selected_dates = {d.strip().lower() for d in (args.dates or "today").split(",") if d.strip()}
+
+    if args.scan_counts:
+        with sync_playwright() as p:
+            browser, ctx, _, _ = open_portal_context(
+                p,
+                profile_name="omsguru",
+                cloud_object_name=OMS_OBJECT_NAME,
+                env_keys=("OMS_SESSION_JSON",),
+                local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
+                tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+                domain_filter="omsguru",
+                headless=True,
+            )
+            pg = ctx.pages[0] if ctx.pages else ctx.new_page()
+            counts = scan_all_channel_counts(pg)
+            close_portal_context(browser, ctx, persist_cloud=False)
+            print("OMS_CHANNEL_COUNTS:", json.dumps(counts, indent=2))
+        return
+
     if args.batch_id:
         sys.exit(process_batch_id(args.batch_id, channel_label="Amazon Flex", dry_run=args.dry_run, run_tag=batch_run_tag))
 
-    with sync_playwright() as p:
-        browser, ctx, _, profile_dir = open_portal_context(
-            p,
-            profile_name="omsguru",
-            cloud_object_name=OMS_OBJECT_NAME,
-            env_keys=("OMS_SESSION_JSON",),
-            local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
-            tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
-            domain_filter="omsguru",
-            headless=True,
-        )
-        pg = ctx.pages[0] if ctx.pages else ctx.new_page()
-        batches = _find_pending_flex_batches(pg)
-        if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
-            close_portal_context(browser, ctx, persist_cloud=False)
-            _log_process_run(
-                channel_label="Amazon Flex",
-                action="Session Expired",
-                count=0,
-                status="error",
-                message="OMSGuru session expired while scanning Order Pack Logs. Open Phone Re-Login -> OMSGuru.",
-                dry_run=args.dry_run,
-            )
-            sys.exit(2)
+    raw_ch = (args.channel or "flex").strip().lower()
+    if raw_ch == "all":
+        ch_list = ["flex", "df", "fc", "flipkart"]
+    else:
+        alias = {"firstcry": "fc", "fk": "flipkart"}
+        ch_list = [alias.get(c.strip(), c.strip()) for c in raw_ch.split(",") if c.strip()]
 
-        if not batches and args.wait_seconds > 0:
-            deadline = time.time() + args.wait_seconds
-            while not batches and time.time() < deadline:
-                pg.wait_for_timeout(15000)
+    overall_rc = 0
+    for ch_key in ch_list:
+        if ch_key not in OMSGURU_CHANNELS:
+            print(f"Unknown channel '{ch_key}', skipping.")
+            continue
+        if ch_key == "flex":
+            with sync_playwright() as p:
+                browser, ctx, _, _ = open_portal_context(
+                    p,
+                    profile_name="omsguru",
+                    cloud_object_name=OMS_OBJECT_NAME,
+                    env_keys=("OMS_SESSION_JSON",),
+                    local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
+                    tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+                    domain_filter="omsguru",
+                    headless=True,
+                )
+                pg = ctx.pages[0] if ctx.pages else ctx.new_page()
                 batches = _find_pending_flex_batches(pg)
-        close_portal_context(browser, ctx, persist_cloud=False)
+                if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
+                    close_portal_context(browser, ctx, persist_cloud=False)
+                    _log_process_run(
+                        channel_label="Amazon Flex",
+                        action="Session Expired",
+                        count=0,
+                        status="error",
+                        message="OMSGuru session expired while scanning Order Pack Logs. Open Portal Re-Login -> OMSGuru.",
+                        dry_run=args.dry_run,
+                    )
+                    overall_rc = 2
+                    continue
+                if not batches and args.wait_seconds > 0:
+                    deadline = time.time() + args.wait_seconds
+                    while not batches and time.time() < deadline:
+                        pg.wait_for_timeout(15000)
+                        batches = _find_pending_flex_batches(pg)
+                try:
+                    scan_all_channel_counts(pg)
+                except Exception:
+                    pass
+                close_portal_context(browser, ctx, persist_cloud=False)
 
-    print(f"Found {len(batches)} pending Amazon Flex batch(es):", batches)
-    if not batches:
-        _log_process_run(
-            channel_label="Amazon Flex",
-            action="0 pending batches",
-            count=0,
-            status="no_action",
-            message="Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found.",
-            dry_run=args.dry_run,
-        )
-        return
+            print(f"Found {len(batches)} pending Amazon Flex batch(es):", batches)
+            if not batches:
+                _log_process_run(
+                    channel_label="Amazon Flex",
+                    action="0 pending batches",
+                    count=0,
+                    status="no_action",
+                    message="Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found.",
+                    dry_run=args.dry_run,
+                )
+            else:
+                for idx, b in enumerate(batches):
+                    tag = batch_run_tag if idx == 0 else f"{batch_run_tag}_{idx + 1}"
+                    rc = process_batch_id(b["batch_id"], channel_label="Amazon Flex", dry_run=args.dry_run, run_tag=tag)
+                    if rc != 0:
+                        overall_rc = rc
+        else:
+            rc = process_channel_orders(
+                ch_key,
+                selected_dates=selected_dates,
+                future_date=args.future_date.strip(),
+                dry_run=args.dry_run,
+                run_tag=batch_run_tag,
+            )
+            if rc != 0:
+                overall_rc = rc
 
-    for idx, b in enumerate(batches):
-        tag = batch_run_tag if idx == 0 else f"{batch_run_tag}_{idx + 1}"
-        process_batch_id(b["batch_id"], channel_label="Amazon Flex", dry_run=args.dry_run, run_tag=tag)
+    sys.exit(overall_rc)
 
 
 if __name__ == "__main__":

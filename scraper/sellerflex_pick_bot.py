@@ -28,6 +28,7 @@ from amazon_session_store import (
     load_office_env,
     open_portal_context,
     save_cloud_session,
+    update_order_kpi_snapshot,
 )
 
 SCRAPER_DIR = Path(__file__).resolve().parent
@@ -172,13 +173,107 @@ def parse_pick_page_state(page: Page) -> dict[str, Any]:
     )
 
 
+def parse_all_date_cards(page: Page) -> dict[str, Any]:
+    """Read Today, Tomorrow, Future date cards, and Pre-pull Order summary on Seller Flex Create tab."""
+    return page.evaluate(
+        """() => {
+          const textAll = (document.body?.innerText || '').replace(/\\r/g, '');
+          const lines = textAll.split('\\n').map(s => s.trim()).filter(Boolean);
+
+          // Collect candidate clickable date cards in Create section
+          const seenTxt = new Set();
+          const dateCards = [];
+          const candidates = Array.from(document.querySelectorAll('.create-picklist-card, [role="button"], button, div'));
+          for (const el of candidates) {
+            const raw = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+            if (!raw || raw.length > 160 || seenTxt.has(raw)) continue;
+            const isToday = /^Today,/i.test(raw);
+            const isTomorrow = /^Tomorrow,/i.test(raw);
+            const isDay = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\\s+[A-Z][a-z]+\\s+\\d+/i.test(raw);
+            const isPrepull = /^Pre-pull Order/i.test(raw);
+            if (!(isToday || isTomorrow || isDay || isPrepull)) continue;
+            if (!/orders? to be picked|available for picking/i.test(raw)) continue;
+            seenTxt.add(raw);
+            const mPick = raw.match(/(\\d+)\\s+orders? to be picked/i);
+            const mAvail = raw.match(/(\\d+)\\s+available for picking/i);
+            const toBePicked = mPick ? parseInt(mPick[1], 10) : 0;
+            const available = mAvail ? parseInt(mAvail[1], 10) : toBePicked;
+            const disabled = (el.className || '').includes('disabled');
+            dateCards.push({
+              kind: isToday ? 'today' : isTomorrow ? 'tomorrow' : isPrepull ? 'prepull' : 'future',
+              title: raw.split(/\\d+\\s+orders?|\\d+\\s+available/i)[0].trim(),
+              raw,
+              toBePicked,
+              available,
+              disabled,
+            });
+          }
+
+          return { dateCards, lines: lines.slice(0, 45) };
+        }"""
+    )
+
+
+def _format_future_date_token(yyyy_mm_dd: str) -> str:
+    """Convert YYYY-MM-DD -> 'Dec 18' to match Seller Flex tile title."""
+    try:
+        dt = datetime.strptime(yyyy_mm_dd.strip(), "%Y-%m-%d")
+        return f"{dt.strftime('%b')} {dt.day}"
+    except Exception:
+        return ""
+
+
+def _activate_visible_table(page: Page) -> tuple[int, int, list[str]]:
+    """Inspect active tile table and click every enabled 'Activate pick list' button."""
+    state = parse_pick_page_state(page)
+    ready_rows = [r for r in state.get("rows", []) if r.get("canActivate")]
+    ready_orders = 0
+    slots: list[str] = []
+    for r in ready_rows:
+        cells = r.get("cells") or []
+        ord_num = 0
+        for c in cells[1:4]:
+            if re.fullmatch(r"\d+", c):
+                val = int(c)
+                if val > 0:
+                    ord_num = val
+        ready_orders += ord_num
+        slot_txt = next((c for c in cells if "pick up" in c.lower() or "pm" in c.lower() or "am" in c.lower()), "")
+        if slot_txt:
+            slots.append(f"{ord_num or '?'} ord ({slot_txt})")
+
+    activated = 0
+    max_clicks = min(page.locator("button:has-text('Activate pick list'):not([disabled])").count(), 15)
+    for _ in range(max_clicks):
+        cur_btn = page.locator("button:has-text('Activate pick list'):not([disabled])").first
+        if cur_btn.count() == 0:
+            break
+        cur_btn.click(timeout=10000)
+        page.wait_for_timeout(1500)
+        confirm_btn = page.locator(
+            "[role='dialog'] button:has-text('Activate'), [role='dialog'] button:has-text('Confirm')"
+        ).first
+        if confirm_btn.count() > 0 and confirm_btn.is_visible():
+            confirm_btn.click(timeout=5000)
+            page.wait_for_timeout(1500)
+        activated += 1
+    return activated, ready_orders, slots
+
+
 def run_pick_bot(
     *,
     dry_run: bool,
     target_node: str,
-    include_prepull: bool,
+    dates: set[str] | None = None,
+    future_date: str = "",
+    include_prepull: bool = False,
     notify: bool = False,
 ) -> int:
+    selected_dates = set(dates or {"today"})
+    if include_prepull:
+        selected_dates.add("future")
+    future_token = _format_future_date_token(future_date) if future_date else ""
+
     with sync_playwright() as p:
         try:
             browser, ctx, source, profile_dir = open_portal_context(
@@ -210,15 +305,15 @@ def run_pick_bot(
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(PICK_URL, wait_until="domcontentloaded", timeout=45000)
         try:
-            page.locator("input[type='password'], text=/Today,|orders? to be picked|No pick lists/i").first.wait_for(
+            page.locator("input[type='password'], text=/Today,|Tomorrow,|orders? to be picked|No pick lists/i").first.wait_for(
                 state="visible", timeout=20000
             )
-            page.wait_for_timeout(1800)
+            page.wait_for_timeout(2000)
         except Exception:
             page.wait_for_timeout(4500)
 
         if _is_signin_url(page.url) or page.locator("input[type='password']").count() > 0:
-            err_msg = "Seller Flex session expired or signed out. Tap Phone Re-Login -> Seller Flex (QNMP)."
+            err_msg = "Seller Flex session expired or signed out. Tap Portal Re-Login -> Seller Flex (QNMP)."
             print(f"AUTH_REQUIRED: {err_msg} (url={page.url})")
             log_to_supabase(
                 node=target_node,
@@ -237,8 +332,8 @@ def run_pick_bot(
                     subtitle=f"Warehouse {target_node} redirected to Amazon Sign In",
                     status="error",
                     metrics=[("Warehouse", target_node), ("Status", "Signed Out")],
-                    rows=[("Action", "Phone Re-Login -> Seller Flex", "Required")],
-                    footer="Tap to open Sales Pulse Phone Re-Login",
+                    rows=[("Action", "Portal Re-Login -> Seller Flex", "Required")],
+                    footer="Tap to open Sales Pulse",
                     click_url="https://ehomekart-sales-pulse.vercel.app/",
                     priority="high",
                 )
@@ -249,7 +344,6 @@ def run_pick_bot(
 
         node_name = ensure_node_selected(page, target_node)
 
-        # Ensure Create tab and Today tile are selected cleanly
         create_tab = page.locator("button, a, [role='tab']").filter(has_text=re.compile(r"^Create$", re.I)).first
         if create_tab.count() > 0:
             try:
@@ -258,133 +352,134 @@ def run_pick_bot(
             except Exception:
                 pass
 
-        today_card = page.locator("button, [role='button'], a, div").filter(has_text=re.compile(r"^Today,\s+\w+", re.I)).first
-        if today_card.count() > 0:
-            try:
-                today_card.click(timeout=5000)
-                page.wait_for_timeout(1500)
-            except Exception:
-                pass
+        card_summary = parse_all_date_cards(page)
+        cards = card_summary.get("dateCards") or []
+        print("SELLERFLEX_DATE_CARDS:", json.dumps(cards, indent=2))
 
-        state = parse_pick_page_state(page)
-        print("PICK_PAGE_STATE:", json.dumps(state, indent=2))
+        today_cards = [c for c in cards if c["kind"] == "today"]
+        tomorrow_cards = [c for c in cards if c["kind"] == "tomorrow"]
+        future_cards = [c for c in cards if c["kind"] == "future"]
+        prepull_cards = [c for c in cards if c["kind"] == "prepull"]
 
-        has_today_card = bool(state.get("todayLine"))
-        ready_rows = [r for r in state.get("rows", []) if r.get("canActivate")] if has_today_card else []
-        ready_orders = 0
-        slot_summaries: list[str] = []
-        for r in ready_rows:
-            cells = r.get("cells") or []
-            # Columns: Checkbox | Priority | Orders | Shipout time | Channel | Special pkg | Action
-            ord_num = 0
-            for c in cells[1:4]:
-                if re.fullmatch(r"\d+", c):
-                    val = int(c)
-                    if val > 0:
-                        ord_num = val
-            ready_orders += ord_num
-            slot_txt = next((c for c in cells if "pick up" in c.lower() or "pm" in c.lower() or "am" in c.lower()), "")
-            if slot_txt:
-                slot_summaries.append(f"{ord_num or '?'} ord ({slot_txt})")
+        today_avail = sum(c["available"] for c in today_cards)
+        tomorrow_avail = sum(c["available"] for c in tomorrow_cards)
+        future_avail = sum(c["available"] for c in future_cards)
+        prepull_avail = sum(c["available"] for c in prepull_cards)
+        total_avail = today_avail + tomorrow_avail + max(future_avail, prepull_avail)
 
-        if ready_orders == 0 and has_today_card and state.get("activateButtonsCount", 0) > 0:
-            m = re.search(r"(\d+)\s+orders?\s+to be picked", state.get("todayOrdersLine", ""), re.I)
-            if m:
-                ready_orders = int(m.group(1))
+        # Save live snapshot so top KPI cards always reflect Orders Available to be Fetched
+        update_order_kpi_snapshot(
+            "sellerflex",
+            {
+                "updated_at": now_ist().isoformat(),
+                "node": node_name,
+                "today": today_avail,
+                "tomorrow": tomorrow_avail,
+                "future": max(future_avail, prepull_avail),
+                "prepull": prepull_avail,
+                "total": total_avail,
+                "future_dates": [
+                    {"title": c["title"], "toBePicked": c["toBePicked"], "available": c["available"]}
+                    for c in future_cards
+                ],
+            },
+        )
 
-        # Check Active pick lists tab count for visibility
+        # Active pick lists summary
         active_pick_summary = ""
         active_tab = page.locator("button, a, [role='tab']").filter(has_text=re.compile(r"Active pick lists", re.I)).first
         if active_tab.count() > 0:
             try:
                 active_tab.click(timeout=5000)
-                page.wait_for_timeout(1200)
-                active_rows = page.locator("table tbody tr").count()
-                active_pick_summary = f"Active pick lists: {active_rows}"
-                if create_tab.count() > 0 and not dry_run and len(ready_rows) > 0:
+                page.wait_for_timeout(1000)
+                active_pick_summary = f"Active pick lists: {page.locator('table tbody tr').count()}"
+                if create_tab.count() > 0:
                     create_tab.click(timeout=5000)
                     page.wait_for_timeout(1200)
-                    if today_card.count() > 0:
-                        today_card.click(timeout=5000)
-                        page.wait_for_timeout(1200)
             except Exception:
                 pass
 
-        prepull_note = f" | {state['prepullInfo']}" if state.get("prepullInfo") else ""
-        today_note = f"{state.get('todayLine', 'Today')} ({state.get('todayOrdersLine', '').strip()})"
+        slot_summaries: list[str] = []
+        ready_orders = 0
 
         if dry_run:
-            action_str = (
-                f"Dry Run: {len(ready_rows)} ready ({ready_orders} ord)"
-                if ready_rows
-                else "Dry Run: 0 ready picklists"
+            future_breakdown = ", ".join(
+                f"{c['title']} ({c['available']}/{c['toBePicked']})" for c in future_cards if c["toBePicked"] > 0
             )
             detail_msg = (
-                f"{today_note}. Slots: {', '.join(slot_summaries) if slot_summaries else 'none'}."
-                f"{prepull_note}. {active_pick_summary}"
-            ).strip()
+                f"Available to fetch -> Today: {today_avail}, Tomorrow: {tomorrow_avail}, "
+                f"Future/Pre-pull: {max(future_avail, prepull_avail)}"
+                + (f" [{future_breakdown}]" if future_breakdown else "")
+                + (f". {active_pick_summary}" if active_pick_summary else "")
+            )
             log_to_supabase(
                 node=node_name,
-                rule_label="Seller Flex Inspect",
-                budget_action=action_str,
-                orders_count=ready_orders,
+                rule_label="Seller Flex Dry Run",
+                budget_action=f"Available: {total_avail} ord",
+                orders_count=total_avail,
                 status="dry_run",
                 message=detail_msg,
                 dry_run=True,
             )
         else:
             activated_count = 0
-            if has_today_card and state.get("activateButtonsCount", 0) > 0:
-                btns = page.locator("button:has-text('Activate pick list'):not([disabled])")
-                max_clicks = min(btns.count(), 15)
-                for _ in range(max_clicks):
-                    cur_btn = page.locator("button:has-text('Activate pick list'):not([disabled])").first
-                    if cur_btn.count() == 0:
-                        break
-                    cur_btn.click(timeout=10000)
-                    page.wait_for_timeout(1500)
-                    confirm_btn = page.locator(
-                        "[role='dialog'] button:has-text('Activate'), [role='dialog'] button:has-text('Confirm')"
-                    ).first
-                    if confirm_btn.count() > 0 and confirm_btn.is_visible():
-                        confirm_btn.click(timeout=5000)
-                        page.wait_for_timeout(1500)
-                    activated_count += 1
+            activated_labels: list[str] = []
 
-            # Optional Pre-pull tab handling only if explicitly passed --include-prepull
-            if include_prepull:
-                prepull_card = page.locator("button, div[role='button'], a").filter(has_text=re.compile(r"Pre-pull Order", re.I)).first
-                if prepull_card.count() > 0:
-                    prepull_card.click(timeout=5000)
-                    page.wait_for_timeout(1500)
-                    while page.locator("button:has-text('Activate pick list'):not([disabled])").count() > 0:
-                        page.locator("button:has-text('Activate pick list'):not([disabled])").first.click(timeout=10000)
-                        page.wait_for_timeout(1500)
-                        activated_count += 1
+            targets_to_click: list[tuple[str, str]] = []
+            if "today" in selected_dates and today_cards:
+                targets_to_click.append(("Today", r"^Today,\s+\w+"))
+            if "tomorrow" in selected_dates and tomorrow_cards:
+                targets_to_click.append(("Tomorrow", r"^Tomorrow,\s+\w+"))
+            if "future" in selected_dates:
+                if future_token:
+                    targets_to_click.append((f"Future {future_token}", re.escape(future_token)))
+                else:
+                    for fc in future_cards:
+                        if fc.get("available", 0) > 0:
+                            targets_to_click.append((fc["title"], re.escape(fc["title"])))
+                    if prepull_cards and prepull_avail > 0:
+                        targets_to_click.append(("Pre-pull Order", r"Pre-pull Order"))
 
-            # Re-check Active pick lists count after activation so we capture Pick list ID
+            for label, pat in targets_to_click:
+                tile = page.locator("button, div[role='button'], .create-picklist-card, a, div").filter(
+                    has_text=re.compile(pat, re.I)
+                ).first
+                if tile.count() == 0:
+                    continue
+                try:
+                    tile.click(timeout=5000)
+                    page.wait_for_timeout(1500)
+                    act_cnt, ord_cnt, slots = _activate_visible_table(page)
+                    if act_cnt > 0:
+                        activated_count += act_cnt
+                        ready_orders += ord_cnt
+                        activated_labels.append(f"{label}: {ord_cnt} ord")
+                        slot_summaries.extend(slots)
+                except Exception as exc:
+                    print(f"Warning activating {label}: {exc}")
+
+            # Refresh Active count
             if activated_count > 0 and active_tab.count() > 0:
                 try:
                     page.wait_for_timeout(1500)
                     active_tab.click(timeout=5000)
-                    page.wait_for_timeout(1500)
-                    active_text = page.locator("table tbody tr").first.inner_text() if page.locator("table tbody tr").count() > 0 else ""
-                    if active_text:
-                        print("LATEST_ACTIVE_PICKLIST:", " | ".join(active_text.split()))
-                        active_pick_summary = f"Active pick lists: {page.locator('table tbody tr').count()}"
+                    page.wait_for_timeout(1200)
+                    active_pick_summary = f"Active pick lists: {page.locator('table tbody tr').count()}"
                 except Exception:
                     pass
 
             status_val = "success" if activated_count > 0 else "no_action"
+            wanted_str = ", ".join(sorted(selected_dates)) + (f" ({future_date})" if future_date else "")
             action_str = (
                 f"Activated {activated_count} picklist(s)"
                 if activated_count > 0
-                else "0 picklists ready"
+                else f"0 picklists ready ({wanted_str})"
             )
             detail_msg = (
-                f"{today_note}. Activated {activated_count} picklist(s) ({ready_orders} orders)."
-                f"{prepull_note}. {active_pick_summary}"
-            ).strip()
+                f"Dates [{wanted_str}]: "
+                + (", ".join(activated_labels) if activated_labels else f"0 ready (Today={today_avail}, Tomorrow={tomorrow_avail}, Future={max(future_avail, prepull_avail)})")
+                + (f". {active_pick_summary}" if active_pick_summary else "")
+            )
             log_to_supabase(
                 node=node_name,
                 rule_label="Seller Flex Picklist",
@@ -408,22 +503,22 @@ def run_pick_bot(
         try:
             from notify_ntfy import send_ntfy_card
 
-            slot_rows = [("Today Status", "Create", state.get("todayOrdersLine", "—"))]
+            slot_rows = [
+                ("Available", "Breakdown", f"Today {today_avail} | Tmr {tomorrow_avail} | Fut {max(future_avail, prepull_avail)}")
+            ]
             for s in slot_summaries[:4]:
-                slot_rows.append(("Pickup Slot", "Today", s))
-            if state.get("prepullInfo"):
-                slot_rows.append(("Pre-pull", "Held", state["prepullInfo"]))
+                slot_rows.append(("Pickup Slot", "Activated", s))
             send_ntfy_card(
-                title="Seller Flex Picklists" + (" (Dry Run Preview)" if dry_run else " Activated"),
-                subtitle=f"{node_name} • {state.get('todayLine', 'Today')}",
+                title="Seller Flex Picklists" + (" (Dry Run)" if dry_run else " Activated"),
+                subtitle=f"{node_name} • Orders Available: {total_avail}",
                 status="info" if dry_run else "success",
                 metrics=[
-                    ("Ready Orders", str(ready_orders)),
-                    ("Picklists", str(len(ready_rows) if dry_run else activated_count)),
-                    ("Node", node_name),
+                    ("Picked" if not dry_run else "Available", str(ready_orders if not dry_run else total_avail)),
+                    ("Today", str(today_avail)),
+                    ("Tomorrow", str(tomorrow_avail)),
                 ],
                 rows=slot_rows,
-                footer="Tap to open Sales Pulse Dashboard",
+                footer="Meanwhile process DF / FC / Flipkart in Orders tab",
                 click_url="https://ehomekart-sales-pulse.vercel.app/",
             )
         except Exception as ntfy_exc:
@@ -438,7 +533,9 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Inspect picklists without clicking Activate.")
     parser.add_argument("--save-login", action="store_true", help="Open headed browser to sign in manually.")
     parser.add_argument("--node", default=DEFAULT_NODE, help="Warehouse node code (default: QNMP).")
-    parser.add_argument("--include-prepull", action="store_true", help="Also activate Pre-pull Order tab picklists.")
+    parser.add_argument("--dates", default="today", help="Comma-separated: today,tomorrow,future")
+    parser.add_argument("--future-date", default="", help="Optional specific YYYY-MM-DD future date")
+    parser.add_argument("--include-prepull", action="store_true", help="Include Future / Pre-pull tab picklists.")
     parser.add_argument("--notify", action="store_true", help="Send ntfy PNG summary card after inspect/run.")
     args = parser.parse_args()
 
@@ -446,9 +543,12 @@ def main() -> None:
         interactive_local_login(args.node)
         return
 
+    parsed_dates = {d.strip().lower() for d in (args.dates or "today").split(",") if d.strip()}
     code = run_pick_bot(
         dry_run=args.dry_run,
         target_node=args.node,
+        dates=parsed_dates,
+        future_date=args.future_date.strip(),
         include_prepull=args.include_prepull,
         notify=args.notify,
     )

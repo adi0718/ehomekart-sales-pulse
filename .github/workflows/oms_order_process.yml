@@ -2,35 +2,37 @@ name: eHomeKart Order Processing Bot
 
 on:
   schedule:
-    # Auto daytime order pipeline: Every 30 mins 9:30 AM – 8:00 PM IST (= 04:00 – 14:30 UTC)
-    - cron: '0,30 4-14 * * *'
+    # 15-min IST slot checker (8:30 AM - 10:00 PM IST = 03:00 - 16:45 UTC); executes only channels whose frontend schedule time matches
+    - cron: '0,15,30,45 3-16 * * *'
   workflow_dispatch:
     inputs:
       channel:
-        description: 'Channel to process (flex; df/firstcry coming soon)'
+        description: 'Channel key: flex, df, fc, flipkart, or all'
         required: false
         default: 'flex'
-        type: choice
-        options:
-          - flex
-          - df
-          - firstcry
-      batch_id:
-        description: 'Optional explicit OMSGuru invoice_pack_log ID (blank = scan pending)'
+        type: string
+      dates:
+        description: 'Comma-separated SLA date filter: today,tomorrow,future'
+        required: false
+        default: 'today,tomorrow'
+        type: string
+      future_date:
+        description: 'Optional YYYY-MM-DD future SLA date'
         required: false
         default: ''
-      activate_sellerflex:
-        description: 'Activate ready Seller Flex picklists before OMSGuru pack & dispatch'
+        type: string
+      batch_id:
+        description: 'Optional explicit OMSGuru invoice_pack_log ID'
         required: false
-        default: true
-        type: boolean
-      include_prepull:
-        description: 'Also include Seller Flex Pre-pull tab picklists'
+        default: ''
+        type: string
+      scan_only:
+        description: 'Refresh Seller Flex Dry Run + OMSGuru KPI counts only'
         required: false
         default: false
         type: boolean
       dry_run:
-        description: 'Inspect only (no Activate / Pack / Dispatch)'
+        description: 'Inspect only (no Pack / Dispatch)'
         required: false
         default: false
         type: boolean
@@ -89,9 +91,10 @@ jobs:
           OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           INPUT_CHANNEL: ${{ github.event.inputs.channel || 'flex' }}
+          INPUT_DATES: ${{ github.event.inputs.dates || 'today,tomorrow' }}
+          INPUT_FUTURE_DATE: ${{ github.event.inputs.future_date || '' }}
           INPUT_BATCH_ID: ${{ github.event.inputs.batch_id || '' }}
-          INPUT_ACTIVATE_SELLERFLEX: ${{ github.event.inputs.activate_sellerflex != 'false' && 'true' || 'false' }}
-          INPUT_INCLUDE_PREPULL: ${{ github.event.inputs.include_prepull == 'true' && 'true' || 'false' }}
+          INPUT_SCAN_ONLY: ${{ github.event.inputs.scan_only == 'true' && 'true' || 'false' }}
           INPUT_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && 'true' || 'false' }}
         run: python scraper/run_ci_job.py oms_process
 
@@ -105,8 +108,9 @@ jobs:
           OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           INPUT_CHANNEL: ${{ github.event.inputs.channel || 'flex' }}
+          INPUT_DATES: ${{ github.event.inputs.dates || 'today,tomorrow' }}
+          INPUT_FUTURE_DATE: ${{ github.event.inputs.future_date || '' }}
           INPUT_BATCH_ID: ${{ github.event.inputs.batch_id || '' }}
-          INPUT_ACTIVATE_SELLERFLEX: ${{ github.event.inputs.activate_sellerflex != 'false' && 'true' || 'false' }}
-          INPUT_INCLUDE_PREPULL: ${{ github.event.inputs.include_prepull == 'true' && 'true' || 'false' }}
+          INPUT_SCAN_ONLY: ${{ github.event.inputs.scan_only == 'true' && 'true' || 'false' }}
           INPUT_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && 'true' || 'false' }}
         run: python scraper/run_ci_job.py oms_process

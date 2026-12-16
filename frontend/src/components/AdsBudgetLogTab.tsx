@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import {
   CheckCircle2,
   Clock,
@@ -11,12 +12,16 @@ import {
   Smartphone,
   ExternalLink,
   KeyRound,
+  Play,
+  Briefcase,
 } from 'lucide-react';
 import type { AdsBudgetLog } from '../types';
 
 interface AdsBudgetLogTabProps {
   logs: AdsBudgetLog[];
   isLoading: boolean;
+  isDemoMode?: boolean;
+  session?: Session | null;
   onOpenPhoneLogin: () => void;
 }
 
@@ -53,9 +58,54 @@ function formatIstDateShort(dateStr: string): string {
 export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   logs,
   isLoading,
+  isDemoMode = false,
+  session = null,
   onOpenPhoneLogin,
 }) => {
   const [windowFilter, setWindowFilter] = useState<LogWindow>('today');
+  const [busyMode, setBusyMode] = useState<'boost' | 'portfolio' | 'reset' | null>(null);
+  const [overrideMsg, setOverrideMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  const runAdsInstant = async (mode: 'boost' | 'portfolio' | 'reset') => {
+    if (isDemoMode || !session?.access_token) {
+      setOverrideMsg({ tone: 'err', text: 'Sign in with live Supabase mode to trigger Ads Bot.' });
+      return;
+    }
+    if (mode === 'reset') {
+      const confirmed = window.confirm(
+        'Run Midnight Reset right now? This will set ALL Enabled Amazon Ads campaigns to ₹100 immediately.'
+      );
+      if (!confirmed) return;
+    }
+    setBusyMode(mode);
+    setOverrideMsg(null);
+    try {
+      const resp = await fetch('/api/order-actions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ action: 'ads_run', mode, dry_run: false }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setOverrideMsg({
+          tone: 'err',
+          text: data?.message || data?.error || `Failed (HTTP ${resp.status})`,
+        });
+        return;
+      }
+      setOverrideMsg({ tone: 'ok', text: data?.message || 'Triggered Ads Bot on Office PC.' });
+    } catch (err: unknown) {
+      setOverrideMsg({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Network error triggering Ads Bot.',
+      });
+    } finally {
+      setBusyMode(null);
+    }
+  };
 
   const now = new Date();
   const todayIst = getIstDateStr(now);
@@ -346,6 +396,64 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             <span className="font-mono-num text-[11px] font-bold">+₹300</span>
           </div>
         </div>
+
+        {/* Manual Schedule Override Controls */}
+        <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-slate-600 flex items-center gap-1.5">
+            <Play className="w-3.5 h-3.5 text-orange-500" />
+            Manual Override (Run Instantly Without Waiting for Schedule):
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busyMode !== null}
+              onClick={() => runAdsInstant('boost')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer shadow-2xs"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>{busyMode === 'boost' ? 'Starting...' : `Boost OOB Now (+${activePct}%)`}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busyMode !== null}
+              onClick={() => runAdsInstant('portfolio')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer shadow-2xs"
+            >
+              <Briefcase className="w-3.5 h-3.5" />
+              <span>{busyMode === 'portfolio' ? 'Starting...' : 'Portfolio Check Now (+₹300)'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busyMode !== null}
+              onClick={() => runAdsInstant('reset')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer shadow-2xs"
+            >
+              <Moon className="w-3.5 h-3.5" />
+              <span>{busyMode === 'reset' ? 'Resetting...' : 'Reset ₹100 Now'}</span>
+            </button>
+          </div>
+        </div>
+
+        {overrideMsg && (
+          <div
+            className={`mt-2.5 rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
+              overrideMsg.tone === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <span>{overrideMsg.text}</span>
+            <button
+              type="button"
+              onClick={() => setOverrideMsg(null)}
+              className="font-semibold underline cursor-pointer shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Activity Log of the Day */}

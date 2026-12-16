@@ -2,9 +2,9 @@ name: eHomeKart OMSGuru Sync
 
 on:
   schedule:
-    # Daytime IST (9:00 AM - 1:00 AM IST = 03:30 - 19:30 UTC): every 5 mins (--days 1)
-    - cron: '30,35,40,45,50,55 3 * * *'
-    - cron: '*/5 4-19 * * *'
+    # Daytime IST (9:00 AM - 1:00 AM IST = 03:30 - 19:30 UTC): every 30 mins (--days 1)
+    - cron: '30 3 * * *'
+    - cron: '0,30 4-19 * * *'
     # Nighttime IST (1:00 AM - 9:00 AM IST = 19:30 - 03:30 UTC): every 2 hours (--days 7)
     - cron: '0 20,22,0,2 * * *'
   workflow_dispatch:

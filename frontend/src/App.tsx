@@ -549,6 +549,8 @@ export function App() {
           <AdsBudgetLogTab
             logs={onlyAdsLogs}
             isLoading={isLoading}
+            isDemoMode={demoMode}
+            session={session}
             onOpenPhoneLogin={() => setPhoneLoginOpen(true)}
           />
         ) : (

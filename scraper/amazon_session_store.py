@@ -23,6 +23,7 @@ OBJECT_NAME = "amazon_session_slim.json"
 OMS_OBJECT_NAME = "oms_session_slim.json"
 SELLERFLEX_OBJECT_NAME = "sellerflex_session_slim.json"
 FLIPKART_OBJECT_NAME = "flipkart_session_slim.json"
+ORDER_CONFIG_OBJECT = "order_automation_config.json"
 OFFICE_ENV_FILE = Path(r"C:\ehomekart-runner\.env")
 OFFICE_PROFILES_ROOT = Path(r"C:\ehomekart-bot-profiles")
 
@@ -163,6 +164,93 @@ def save_cloud_session(
         {"content-type": "application/json", "upsert": "true"},
     )
     return len(payload)
+
+
+def default_order_config() -> dict[str, Any]:
+    return {
+        "sellerflex_dates": {"today": True, "tomorrow": False, "future": False, "future_date": ""},
+        "channels": {
+            "flex": {
+                "enabled": True,
+                "times": ["09:00", "11:00", "13:00", "13:45", "14:15", "14:45", "15:30", "15:45"],
+                "dates": {"today": True, "tomorrow": False, "future": False, "future_date": ""},
+            },
+            "fc": {
+                "enabled": True,
+                "times": ["09:00"],
+                "dates": {"today": True, "tomorrow": True, "future": False, "future_date": ""},
+            },
+            "df": {
+                "enabled": True,
+                "times": ["09:00", "13:00", "13:45"],
+                "dates": {"today": True, "tomorrow": True, "future": False, "future_date": ""},
+            },
+            "flipkart": {
+                "enabled": True,
+                "times": ["09:00", "11:30", "13:45"],
+                "dates": {"today": True, "tomorrow": True, "future": False, "future_date": ""},
+            },
+        },
+        "kpi_snapshot": {"updated_at": None, "sellerflex": {}, "oms_new": {}},
+        "last_ran_slots": {},
+        "updated_at": None,
+        "updated_by": None,
+    }
+
+
+def read_order_config() -> dict[str, Any]:
+    base = default_order_config()
+    client = _get_supabase_client()
+    if client is None:
+        return base
+    try:
+        raw = client.storage.from_(BUCKET_NAME).download(ORDER_CONFIG_OBJECT)
+        if raw:
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                for key in ("sellerflex_dates", "kpi_snapshot", "last_ran_slots"):
+                    if isinstance(parsed.get(key), dict):
+                        base[key] = {**base.get(key, {}), **parsed[key]}
+                if isinstance(parsed.get("channels"), dict):
+                    for ck, cdef in base["channels"].items():
+                        if isinstance(parsed["channels"].get(ck), dict):
+                            merged = {**cdef, **parsed["channels"][ck]}
+                            if isinstance(parsed["channels"][ck].get("dates"), dict):
+                                merged["dates"] = {**cdef["dates"], **parsed["channels"][ck]["dates"]}
+                            base["channels"][ck] = merged
+                for scalar in ("updated_at", "updated_by"):
+                    if scalar in parsed:
+                        base[scalar] = parsed[scalar]
+    except Exception:
+        pass
+    return base
+
+
+def write_order_config(cfg: dict[str, Any]) -> None:
+    client = _get_supabase_client()
+    if client is None:
+        return
+    try:
+        buckets = [b.name for b in client.storage.list_buckets()]
+        if BUCKET_NAME not in buckets:
+            client.storage.create_bucket(BUCKET_NAME, options={"public": False})
+        payload = json.dumps(cfg, separators=(",", ":")).encode("utf-8")
+        client.storage.from_(BUCKET_NAME).upload(
+            ORDER_CONFIG_OBJECT,
+            payload,
+            {"content-type": "application/json", "upsert": "true"},
+        )
+    except Exception as exc:
+        print(f"Note: could not update {ORDER_CONFIG_OBJECT} ({exc})")
+
+
+def update_order_kpi_snapshot(section: str, data: dict[str, Any]) -> None:
+    cfg = read_order_config()
+    snap = cfg.get("kpi_snapshot") or {}
+    snap[section] = data
+    snap["updated_at"] = datetime.now(timezone.utc).isoformat()
+    cfg["kpi_snapshot"] = snap
+    write_order_config(cfg)
 
 
 def load_amazon_session(local_fallbacks: list[Path], tmp_out: Path) -> tuple[str, str]:

@@ -15,7 +15,7 @@ SCRAPER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRAPER_DIR.parent
 sys.path.insert(0, str(SCRAPER_DIR))
 
-from amazon_session_store import load_office_env
+from amazon_session_store import load_office_env, read_order_config, write_order_config
 
 
 def _run_py(script_name: str, args: list[str]) -> int:
@@ -91,11 +91,18 @@ def _log_oms_expiry_throttled() -> None:
 
 def job_sellerflex() -> int:
     try:
-        dry_run = os.getenv("INPUT_DRY_RUN", "true").strip().lower() != "false"
+        ev_name = os.getenv("GITHUB_EVENT_NAME", "").strip()
+        is_sched = ev_name == "schedule"
+        dry_run = True if is_sched else (os.getenv("INPUT_DRY_RUN", "true").strip().lower() != "false")
+        dates_arg = "today,tomorrow,future" if is_sched else (os.getenv("INPUT_DATES", "today").strip() or "today")
+        future_date = "" if is_sched else os.getenv("INPUT_FUTURE_DATE", "").strip()
         include_prepull = os.getenv("INPUT_INCLUDE_PREPULL", "false").strip().lower() == "true"
-        args: list[str] = []
+
+        args: list[str] = ["--dates", dates_arg]
         if dry_run:
             args.append("--dry-run")
+        if future_date:
+            args.extend(["--future-date", future_date])
         if include_prepull:
             args.append("--include-prepull")
         return _run_py("sellerflex_pick_bot.py", args)
@@ -156,6 +163,11 @@ def job_oms() -> int:
         if fk_rc != 0:
             print(f"[WARN] Flipkart sync exited with {fk_rc}")
 
+        if oms_rc == 0:
+            sc_cnt_rc = _run_py("oms_process_orders.py", ["--scan-counts"])
+            if sc_cnt_rc != 0:
+                print(f"[WARN] OMSGuru KPI count scan exited with {sc_cnt_rc} (non-fatal)")
+
         # Keep job green if at least one marketplace succeeded
         if oms_rc != 0 and fk_rc != 0:
             return 1
@@ -164,69 +176,92 @@ def job_oms() -> int:
         _cleanup_temp_files()
 
 
-def _get_auto_order_config() -> dict:
-    """Read order_automation_config.json from Supabase Storage."""
-    cfg = {"auto_enabled": True, "include_prepull": False}
-    try:
-        from amazon_session_store import BUCKET_NAME, _get_supabase_client
+def _dates_dict_to_arg(dates_dict: dict | None) -> tuple[str, str]:
+    d = dates_dict or {}
+    parts = [k for k in ("today", "tomorrow", "future") if d.get(k)]
+    if not parts:
+        parts = ["today"]
+    return ",".join(parts), str(d.get("future_date") or "").strip()
 
-        client = _get_supabase_client()
-        if not client:
-            return cfg
-        raw = client.storage.from_(BUCKET_NAME).download("order_automation_config.json")
-        if raw:
-            import json
 
-            parsed = json.loads(raw.decode("utf-8"))
-            if isinstance(parsed, dict):
-                if "auto_enabled" in parsed:
-                    cfg["auto_enabled"] = bool(parsed["auto_enabled"])
-                if "include_prepull" in parsed:
-                    cfg["include_prepull"] = bool(parsed["include_prepull"])
-    except Exception:
-        pass
-    return cfg
+def _find_due_channels(cfg: dict, now_dt: datetime) -> list[tuple[str, str, str, str]]:
+    """Return [(channel_key, slot_hhmm, dates_arg, future_date)] due within a 20m catch-up window."""
+    due: list[tuple[str, str, str, str]] = []
+    today_str = now_dt.strftime("%Y-%m-%d")
+    last_ran = cfg.get("last_ran_slots") or {}
+    channels_cfg = cfg.get("channels") or {}
+
+    for ch_key in ("flex", "fc", "df", "flipkart"):
+        ch = channels_cfg.get(ch_key) or {}
+        if not ch.get("enabled", True):
+            continue
+        times = ch.get("times") or []
+        dates_arg, future_date = _dates_dict_to_arg(ch.get("dates"))
+        for hhmm in times:
+            try:
+                hh, mm = [int(x) for x in str(hhmm).strip().split(":")]
+                slot_dt = now_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            except Exception:
+                continue
+            diff_sec = (now_dt - slot_dt).total_seconds()
+            slot_token = f"{today_str} {hh:02d}:{mm:02d}"
+            if 0 <= diff_sec <= 20 * 60 and last_ran.get(ch_key) != slot_token:
+                due.append((ch_key, f"{hh:02d}:{mm:02d}", dates_arg, future_date))
+                break
+    return due
 
 
 def job_oms_process() -> int:
     try:
         ev_name = os.getenv("GITHUB_EVENT_NAME", "").strip()
-        auto_cfg = _get_auto_order_config()
-        if ev_name == "schedule" and not auto_cfg.get("auto_enabled", True):
-            print("Auto Order Processing is paused in Order Processing tab. Skipping scheduled run.")
-            return 0
+        scan_only = os.getenv("INPUT_SCAN_ONLY", "false").strip().lower() == "true"
 
+        if scan_only:
+            sf_rc = _run_py("sellerflex_pick_bot.py", ["--dry-run", "--dates", "today,tomorrow,future"])
+            oms_rc = _run_py("oms_process_orders.py", ["--scan-counts"])
+            return oms_rc if oms_rc != 0 else sf_rc
+
+        if ev_name == "schedule":
+            ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+            cfg = read_order_config()
+            due = _find_due_channels(cfg, ist)
+            if not due:
+                print(f"No channel scheduled near {ist.strftime('%H:%M IST')}. Skipping cleanly (<1s).")
+                return 0
+
+            overall_rc = 0
+            last_ran = dict(cfg.get("last_ran_slots") or {})
+            today_str = ist.strftime("%Y-%m-%d")
+            for ch_key, slot_hhmm, dates_arg, future_date in due:
+                print(f"Scheduled slot due: {ch_key} @ {slot_hhmm} IST (dates={dates_arg})")
+                oms_args = ["--channel", ch_key, "--dates", dates_arg]
+                if future_date:
+                    oms_args.extend(["--future-date", future_date])
+                rc = _run_py("oms_process_orders.py", oms_args)
+                if rc == 0:
+                    last_ran[ch_key] = f"{today_str} {slot_hhmm}"
+                else:
+                    overall_rc = rc
+            cfg["last_ran_slots"] = last_ran
+            write_order_config(cfg)
+            return overall_rc
+
+        # Manual override execution from Web/Phone UI or GitHub workflow_dispatch
         dry_run = os.getenv("INPUT_DRY_RUN", "false").strip().lower() == "true"
-        activate_sf = os.getenv("INPUT_ACTIVATE_SELLERFLEX", "true").strip().lower() == "true"
-        include_prepull = (
-            auto_cfg.get("include_prepull", False)
-            if ev_name == "schedule"
-            else os.getenv("INPUT_INCLUDE_PREPULL", "false").strip().lower() == "true"
-        )
         batch_id = os.getenv("INPUT_BATCH_ID", "").strip()
         channel = os.getenv("INPUT_CHANNEL", "flex").strip() or "flex"
+        dates_arg = os.getenv("INPUT_DATES", "today,tomorrow").strip() or "today,tomorrow"
+        future_date = os.getenv("INPUT_FUTURE_DATE", "").strip()
 
-        sf_rc = 0
-        if activate_sf and not batch_id:
-            sf_args: list[str] = []
-            if dry_run:
-                sf_args.append("--dry-run")
-            if include_prepull:
-                sf_args.append("--include-prepull")
-            sf_rc = _run_py("sellerflex_pick_bot.py", sf_args)
-
-        oms_args = ["--channel", channel if channel == "flex" else "flex"]
+        oms_args = ["--channel", channel, "--dates", dates_arg]
         if batch_id:
             oms_args.extend(["--batch-id", batch_id])
+        if future_date:
+            oms_args.extend(["--future-date", future_date])
         if dry_run:
             oms_args.append("--dry-run")
-        elif activate_sf and sf_rc == 0 and not batch_id:
-            oms_args.extend(["--wait-seconds", "45"])
 
-        oms_rc = _run_py("oms_process_orders.py", oms_args)
-        if sf_rc == 2 and oms_rc == 0:
-            return 0
-        return oms_rc if oms_rc != 0 else sf_rc
+        return _run_py("oms_process_orders.py", oms_args)
     finally:
         _cleanup_temp_files()
 

@@ -1,13 +1,26 @@
 name: eHomeKart Seller Flex Picklist Bot
 
 on:
+  schedule:
+    # Refresh Seller Flex Dry-Run KPI counts every 30 mins (8:30 AM - 11:00 PM IST = 03:00 - 17:30 UTC)
+    - cron: '0,30 3-17 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Dry run only (inspect Today + Pre-pull without clicking Activate)'
+        description: 'Dry run only (inspect counts without clicking Activate)'
         required: false
         default: true
         type: boolean
+      dates:
+        description: 'Comma-separated date buckets: today,tomorrow,future'
+        required: false
+        default: 'today'
+        type: string
+      future_date:
+        description: 'Optional specific YYYY-MM-DD future date'
+        required: false
+        default: ''
+        type: string
       include_prepull:
         description: 'Also activate Pre-pull Order tab when dry_run is false'
         required: false
@@ -65,7 +78,10 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SELLERFLEX_SESSION_JSON: ${{ secrets.SELLERFLEX_SESSION_JSON }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_DATES: ${{ github.event.inputs.dates }}
+          INPUT_FUTURE_DATE: ${{ github.event.inputs.future_date }}
           INPUT_INCLUDE_PREPULL: ${{ github.event.inputs.include_prepull }}
         run: python scraper/run_ci_job.py sellerflex
 
@@ -76,6 +92,9 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SELLERFLEX_SESSION_JSON: ${{ secrets.SELLERFLEX_SESSION_JSON }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_DATES: ${{ github.event.inputs.dates }}
+          INPUT_FUTURE_DATE: ${{ github.event.inputs.future_date }}
           INPUT_INCLUDE_PREPULL: ${{ github.event.inputs.include_prepull }}
         run: python scraper/run_ci_job.py sellerflex
