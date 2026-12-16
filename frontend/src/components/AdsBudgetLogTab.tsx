@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   CheckCircle2,
@@ -23,6 +23,7 @@ interface AdsBudgetLogTabProps {
   isDemoMode?: boolean;
   session?: Session | null;
   onOpenPhoneLogin: () => void;
+  onRefreshLogs?: () => void;
 }
 
 type LogWindow = 'today' | 'yesterday' | '7d';
@@ -61,10 +62,36 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   isDemoMode = false,
   session = null,
   onOpenPhoneLogin,
+  onRefreshLogs,
 }) => {
   const [windowFilter, setWindowFilter] = useState<LogWindow>('today');
   const [busyMode, setBusyMode] = useState<'boost' | 'portfolio' | 'reset' | null>(null);
+  const [pendingRunMode, setPendingRunMode] = useState<'boost' | 'portfolio' | 'reset' | null>(null);
+  const [pendingBaselineId, setPendingBaselineId] = useState<number>(0);
   const [overrideMsg, setOverrideMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    if (!pendingRunMode) return;
+    const newer = logs.find((l) => l.id > pendingBaselineId && !l.dry_run);
+    if (newer) {
+      setPendingRunMode(null);
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      setOverrideMsg({
+        tone: newer.status === 'error' ? 'err' : 'ok',
+        text: `Completed: ${newer.rule_label} — ${newer.message || newer.budget_action}`,
+      });
+    }
+  }, [logs, pendingBaselineId, pendingRunMode]);
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    };
+  }, []);
 
   const runAdsInstant = async (mode: 'boost' | 'portfolio' | 'reset') => {
     if (isDemoMode || !session?.access_token) {
@@ -77,6 +104,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       );
       if (!confirmed) return;
     }
+    const maxIdBefore = logs.reduce((m, l) => Math.max(m, l.id || 0), 0);
     setBusyMode(mode);
     setOverrideMsg(null);
     try {
@@ -96,7 +124,22 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         });
         return;
       }
-      setOverrideMsg({ tone: 'ok', text: data?.message || 'Triggered Ads Bot on Office PC.' });
+      setPendingBaselineId(maxIdBefore);
+      setPendingRunMode(mode);
+      setOverrideMsg({ tone: 'ok', text: data?.message || 'Triggered Ads Bot on Office PC (~45–90s)...' });
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      let ticks = 0;
+      pollTimerRef.current = setInterval(() => {
+        ticks += 1;
+        onRefreshLogs?.();
+        if (ticks >= 24) {
+          if (pollTimerRef.current) {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          setPendingRunMode(null);
+        }
+      }, 5000);
     } catch (err: unknown) {
       setOverrideMsg({
         tone: 'err',
@@ -406,32 +449,50 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={busyMode !== null}
+              disabled={busyMode !== null || pendingRunMode !== null}
               onClick={() => runAdsInstant('boost')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer shadow-2xs"
             >
-              <Zap className="w-3.5 h-3.5" />
-              <span>{busyMode === 'boost' ? 'Starting...' : `Boost OOB Now (+${activePct}%)`}</span>
+              <Zap className={`w-3.5 h-3.5 ${pendingRunMode === 'boost' ? 'animate-spin' : ''}`} />
+              <span>
+                {busyMode === 'boost'
+                  ? 'Starting...'
+                  : pendingRunMode === 'boost'
+                  ? 'Running Boost...'
+                  : `Boost OOB Now (+${activePct}%)`}
+              </span>
             </button>
 
             <button
               type="button"
-              disabled={busyMode !== null}
+              disabled={busyMode !== null || pendingRunMode !== null}
               onClick={() => runAdsInstant('portfolio')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer shadow-2xs"
             >
-              <Briefcase className="w-3.5 h-3.5" />
-              <span>{busyMode === 'portfolio' ? 'Starting...' : 'Portfolio Check Now (+₹300)'}</span>
+              <Briefcase className={`w-3.5 h-3.5 ${pendingRunMode === 'portfolio' ? 'animate-spin' : ''}`} />
+              <span>
+                {busyMode === 'portfolio'
+                  ? 'Starting...'
+                  : pendingRunMode === 'portfolio'
+                  ? 'Running Portfolio Check...'
+                  : 'Portfolio Check Now (+₹300)'}
+              </span>
             </button>
 
             <button
               type="button"
-              disabled={busyMode !== null}
+              disabled={busyMode !== null || pendingRunMode !== null}
               onClick={() => runAdsInstant('reset')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer shadow-2xs"
             >
-              <Moon className="w-3.5 h-3.5" />
-              <span>{busyMode === 'reset' ? 'Resetting...' : 'Reset ₹100 Now'}</span>
+              <Moon className={`w-3.5 h-3.5 ${pendingRunMode === 'reset' ? 'animate-spin' : ''}`} />
+              <span>
+                {busyMode === 'reset'
+                  ? 'Resetting...'
+                  : pendingRunMode === 'reset'
+                  ? 'Running Reset...'
+                  : 'Reset ₹100 Now'}
+              </span>
             </button>
           </div>
         </div>

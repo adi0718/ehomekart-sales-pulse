@@ -552,6 +552,7 @@ export function App() {
             isDemoMode={demoMode}
             session={session}
             onOpenPhoneLogin={() => setPhoneLoginOpen(true)}
+            onRefreshLogs={refreshAdsLogsOnly}
           />
         ) : (
           <>

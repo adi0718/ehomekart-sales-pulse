@@ -423,7 +423,8 @@ def _run_portfolio_check_on_page(
 
         rows = page.evaluate(
             """() => {
-                const inputs = Array.from(document.querySelectorAll('input[aria-label="enter amount in ₹"]'));
+                const inputs = Array.from(document.querySelectorAll('input[aria-label="enter amount in ₹"]'))
+                    .filter(inp => inp.readOnly || (inp.id || '').includes('currency_renderer_input'));
                 const nameLinks = Array.from(document.querySelectorAll('a'))
                     .map(a => ({ text: (a.innerText || '').trim(), r: a.getBoundingClientRect() }))
                     .filter(x => x.text && x.r.width > 0 && x.r.left < 500 && x.r.top > 250);
@@ -447,6 +448,7 @@ def _run_portfolio_check_on_page(
                         .map(s => s.text);
                     return {
                         index: idx,
+                        inputId: inp.id || '',
                         name: bestName,
                         statuses: rowStatuses,
                         value: (inp.value || '').trim(),
@@ -456,10 +458,19 @@ def _run_portfolio_check_on_page(
         )
 
         oob_rows = [
-            r for r in rows
-            if any("out of budget" in s.lower() for s in r.get("statuses", []))
+            r
+            for r in rows
+            if any(
+                ("out of budget" in s.lower() or "portfolio not delivering" in s.lower())
+                and "ended" not in s.lower()
+                for s in r.get("statuses", [])
+            )
         ]
-        print(f"[portfolio] Scanned {len(rows)} budgeted portfolios; out-of-budget={len(oob_rows)}")
+        total_portfolios_txt = page.evaluate(
+            """() => (document.body?.innerText || '').match(/Total:\\s*(\\d+)/i)?.[1] || ''"""
+        )
+        total_hint = f" (of {total_portfolios_txt} total)" if total_portfolios_txt else ""
+        print(f"[portfolio] Scanned {len(rows)} budgeted portfolios{total_hint}; OOB/not-delivering={len(oob_rows)}")
 
         for r in oob_rows:
             raw_val = str(r.get("value") or "").replace(",", "").strip()
@@ -470,13 +481,26 @@ def _run_portfolio_check_on_page(
                 continue
 
             new_amt = int(round(old_amt + portfolio_inc))
-            inp_loc = page.locator('input[aria-label="enter amount in ₹"]').nth(int(r["index"]))
-            inp_loc.scroll_into_view_if_needed()
-            inp_loc.click()
-            page.wait_for_timeout(400)
-            inp_loc.fill("")
-            inp_loc.fill(str(new_amt))
-            page.wait_for_timeout(400)
+            inp_id = str(r.get("inputId") or "")
+            cell_loc = (
+                page.locator(f'[id="{inp_id}"]')
+                if inp_id
+                else page.locator('input[aria-label="enter amount in ₹"][readonly]').nth(int(r["index"]))
+            )
+            cell_loc.scroll_into_view_if_needed()
+            cell_loc.click()
+            page.wait_for_timeout(500)
+
+            edit_id = inp_id.replace("currency_renderer_input", "currency-renderer-editable-input") if inp_id else ""
+            edit_loc = (
+                page.locator(f'[id="{edit_id}"]')
+                if edit_id and edit_id != inp_id
+                else page.locator('input[aria-label="enter amount in ₹"]:not([readonly])').first
+            )
+            edit_loc.wait_for(state="visible", timeout=8000)
+            edit_loc.fill("")
+            edit_loc.fill(str(new_amt))
+            page.wait_for_timeout(300)
 
             if dry_run:
                 shot = ROOT_DIR / "Data_and_CSVs" / "dry_run_portfolio.png"
@@ -485,6 +509,11 @@ def _run_portfolio_check_on_page(
                 cancel_btn = page.get_by_role("button", name=re.compile(r"^Cancel$", re.I)).first
                 if cancel_btn.count() > 0:
                     cancel_btn.click()
+                try:
+                    edit_loc.wait_for(state="hidden", timeout=5000)
+                except Exception:
+                    page.keyboard.press("Escape")
+                    page.wait_for_timeout(400)
                 print(f"DRY RUN [portfolio]: '{r['name']}' ₹{int(old_amt)} -> ₹{new_amt}")
                 updated_names.append(f"{r['name']} (₹{int(old_amt)}→₹{new_amt})")
                 continue
@@ -499,7 +528,7 @@ def _run_portfolio_check_on_page(
 
         ist_hhmm = now_ist().strftime("%I:%M %p IST").lstrip("0")
         if not oob_rows:
-            msg = f"Checked {len(rows)} budgeted portfolios at {ist_hhmm} — 0 out of budget."
+            msg = f"Checked {len(rows)} budgeted portfolios{total_hint} at {ist_hhmm} — 0 out of budget / not delivering."
             if not dry_run or record_log:
                 log_to_supabase(
                     mode="portfolio",
