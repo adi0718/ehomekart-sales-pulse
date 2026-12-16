@@ -191,6 +191,17 @@ def _bulk_submit_until_settled(
                 )
             )
             if not (cur_ids - after_ids):
+                if action_value == "Pack Orders":
+                    try:
+                        sync_cnt = _select_rows_and_bulk_action(page, "Sync Selected Orders")
+                        if sync_cnt > 0:
+                            print(f"Submitted 'Sync Selected Orders' for {sync_cnt} stuck New order(s) in {batch_name}; polling 8s...")
+                            page.wait_for_timeout(8000)
+                            latest_status = _read_batch_status(page, batch_id)
+                            if not re.search(stop_no_pending_regex, latest_status, re.I):
+                                break
+                    except Exception as sync_exc:
+                        print(f"Note: Sync Selected Orders skipped ({sync_exc})")
                 print(f"Orders unchanged after '{action_value}' in {batch_name} — proceeding without retry loop.")
                 break
 
@@ -420,8 +431,12 @@ def _select_rows_and_bulk_action(page: Page, action_value: str) -> int:
     btn.click(timeout=10000)
     page.wait_for_timeout(700)
     confirm_btn = page.locator("#ordersModel1 button#confirm").first
-    confirm_btn.wait_for(state="visible", timeout=10000)
-    confirm_btn.click(timeout=10000)
+    if confirm_btn.count() > 0:
+        try:
+            confirm_btn.wait_for(state="visible", timeout=2500)
+            confirm_btn.click(timeout=10000)
+        except Exception:
+            pass
     return count
 
 
@@ -1305,10 +1320,11 @@ def main() -> None:
                             overall_rc = 2
                             break
                         if batches or time.time() >= deadline:
-                            try:
-                                scan_all_channel_counts(pg)
-                            except Exception:
-                                pass
+                            if not batches:
+                                try:
+                                    scan_all_channel_counts(pg)
+                                except Exception:
+                                    pass
                             close_portal_context(browser, ctx, persist_cloud=False)
                             break
                         close_portal_context(browser, ctx, persist_cloud=False)
