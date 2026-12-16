@@ -175,6 +175,7 @@ def run_pick_bot(
     dry_run: bool,
     target_node: str,
     include_prepull: bool,
+    notify: bool = False,
 ) -> int:
     try:
         resolved_session, source = load_cloud_session(
@@ -209,7 +210,13 @@ def run_pick_bot(
         )
         page = ctx.new_page()
         page.goto(PICK_URL, wait_until="domcontentloaded", timeout=45000)
-        page.wait_for_timeout(4500)
+        try:
+            page.locator("input[type='password'], text=/Today,|orders? to be picked|No pick lists/i").first.wait_for(
+                state="visible", timeout=20000
+            )
+            page.wait_for_timeout(1800)
+        except Exception:
+            page.wait_for_timeout(4500)
 
         if _is_signin_url(page.url) or page.locator("input[type='password']").count() > 0:
             err_msg = "Seller Flex session expired or signed out. Tap Phone Re-Login -> Seller Flex (QNMP)."
@@ -223,6 +230,21 @@ def run_pick_bot(
                 message=err_msg,
                 dry_run=dry_run,
             )
+            try:
+                from notify_ntfy import send_ntfy_card
+
+                send_ntfy_card(
+                    title="Seller Flex Login Expired",
+                    subtitle=f"Warehouse {target_node} redirected to Amazon Sign In",
+                    status="error",
+                    metrics=[("Warehouse", target_node), ("Status", "Signed Out")],
+                    rows=[("Action", "Phone Re-Login -> Seller Flex", "Required")],
+                    footer="Tap to open Sales Pulse Phone Re-Login",
+                    click_url="https://ehomekart-sales-pulse.vercel.app/",
+                    priority="high",
+                )
+            except Exception:
+                pass
             browser.close()
             return 2
 
@@ -366,6 +388,31 @@ def run_pick_bot(
         except Exception as exc:
             print(f"Note: could not upload refreshed Seller Flex session: {exc}")
 
+        if notify or (not dry_run and activated_count > 0):
+            try:
+                from notify_ntfy import send_ntfy_card
+
+                slot_rows = [("Today Status", "Create", state.get("todayOrdersLine", "—"))]
+                for s in slot_summaries[:4]:
+                    slot_rows.append(("Pickup Slot", "Today", s))
+                if state.get("prepullInfo"):
+                    slot_rows.append(("Pre-pull", "Held", state["prepullInfo"]))
+                send_ntfy_card(
+                    title="Seller Flex Picklists" + (" (Dry Run Preview)" if dry_run else " Activated"),
+                    subtitle=f"{node_name} • {state.get('todayLine', 'Today')}",
+                    status="info" if dry_run else "success",
+                    metrics=[
+                        ("Ready Orders", str(ready_orders)),
+                        ("Picklists", str(len(ready_rows) if dry_run else activated_count)),
+                        ("Node", node_name),
+                    ],
+                    rows=slot_rows,
+                    footer="Tap to open Sales Pulse Dashboard",
+                    click_url="https://ehomekart-sales-pulse.vercel.app/",
+                )
+            except Exception as ntfy_exc:
+                print(f"Note: ntfy card send skipped ({ntfy_exc})")
+
         browser.close()
     return 0
 
@@ -377,13 +424,19 @@ def main() -> None:
     parser.add_argument("--save-login", action="store_true", help="Open headed browser to sign in manually.")
     parser.add_argument("--node", default=DEFAULT_NODE, help="Warehouse node code (default: QNMP).")
     parser.add_argument("--include-prepull", action="store_true", help="Also activate Pre-pull Order tab picklists.")
+    parser.add_argument("--notify", action="store_true", help="Send ntfy PNG summary card after inspect/run.")
     args = parser.parse_args()
 
     if args.save_login:
         interactive_local_login(args.node)
         return
 
-    code = run_pick_bot(dry_run=args.dry_run, target_node=args.node, include_prepull=args.include_prepull)
+    code = run_pick_bot(
+        dry_run=args.dry_run,
+        target_node=args.node,
+        include_prepull=args.include_prepull,
+        notify=args.notify,
+    )
     sys.exit(code)
 
 

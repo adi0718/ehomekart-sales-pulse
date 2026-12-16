@@ -105,6 +105,22 @@ def log_to_supabase(
         }
         client.table("ads_budget_logs").insert(payload).execute()
         print(f"Logged to Supabase ads_budget_logs: status={status} campaigns={campaigns_count}")
+        if status == "error" and not dry_run:
+            try:
+                from notify_ntfy import send_ntfy_card
+
+                send_ntfy_card(
+                    title=f"Ads Bot Alert: {rule_label}",
+                    subtitle=message[:180],
+                    status="error",
+                    metrics=[("Account", TARGET_ACCOUNT), ("Action", budget_action[:28])],
+                    rows=[("Schedule", mode.upper(), "Failed"), ("Fix", "Phone Re-Login", "Tap to open")],
+                    footer="Tap notification to re-login from mobile",
+                    click_url="https://ehomekart-sales-pulse.vercel.app/",
+                    priority="high",
+                )
+            except Exception as ntfy_exc:
+                print(f"Note: could not send Ads error ntfy alert: {ntfy_exc}")
     except Exception as exc:
         print(f"Warning: could not write to ads_budget_logs: {exc}")
 
