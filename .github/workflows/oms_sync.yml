@@ -58,8 +58,23 @@ jobs:
             playwright install-deps chromium
           fi
 
-      - name: Run OMSGuru & Flipkart sync
-        shell: ${{ runner.os == 'Windows' && 'cmd' || 'bash' }}
+      - name: Run OMSGuru & Flipkart sync (Office PC)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
+          AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
+          FLIPKART_SESSION_JSON: ${{ secrets.FLIPKART_SESSION_JSON }}
+          INPUT_DAYS: ${{ github.event.inputs.days }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_SCHEDULE: ${{ github.event.schedule }}
+        run: python scraper/run_ci_job.py oms
+
+      - name: Run OMSGuru & Flipkart sync (Cloud)
+        if: runner.os == 'Linux'
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

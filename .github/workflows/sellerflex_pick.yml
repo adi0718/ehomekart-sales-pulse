@@ -58,8 +58,20 @@ jobs:
             playwright install-deps chromium
           fi
 
-      - name: Run Seller Flex Picklist Bot
-        shell: ${{ runner.os == 'Windows' && 'cmd' || 'bash' }}
+      - name: Run Seller Flex Picklist Bot (Office PC)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SELLERFLEX_SESSION_JSON: ${{ secrets.SELLERFLEX_SESSION_JSON }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_INCLUDE_PREPULL: ${{ github.event.inputs.include_prepull }}
+        run: python scraper/run_ci_job.py sellerflex
+
+      - name: Run Seller Flex Picklist Bot (Cloud)
+        if: runner.os == 'Linux'
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

@@ -69,8 +69,22 @@ jobs:
             playwright install-deps chromium
           fi
 
-      - name: Run Amazon Ads Budget Bot
-        shell: ${{ runner.os == 'Windows' && 'cmd' || 'bash' }}
+      - name: Run Amazon Ads Budget Bot (Office PC)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_SCHEDULE: ${{ github.event.schedule }}
+        run: python scraper/run_ci_job.py ads
+
+      - name: Run Amazon Ads Budget Bot (Cloud)
+        if: runner.os == 'Linux'
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
