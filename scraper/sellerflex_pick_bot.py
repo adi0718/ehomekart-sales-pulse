@@ -404,30 +404,30 @@ def run_pick_bot(
             persist_cloud=True,
         )
 
-        if notify or (not dry_run and activated_count > 0):
-            try:
-                from notify_ntfy import send_ntfy_card
+    if notify or (not dry_run and activated_count > 0):
+        try:
+            from notify_ntfy import send_ntfy_card
 
-                slot_rows = [("Today Status", "Create", state.get("todayOrdersLine", "—"))]
-                for s in slot_summaries[:4]:
-                    slot_rows.append(("Pickup Slot", "Today", s))
-                if state.get("prepullInfo"):
-                    slot_rows.append(("Pre-pull", "Held", state["prepullInfo"]))
-                send_ntfy_card(
-                    title="Seller Flex Picklists" + (" (Dry Run Preview)" if dry_run else " Activated"),
-                    subtitle=f"{node_name} • {state.get('todayLine', 'Today')}",
-                    status="info" if dry_run else "success",
-                    metrics=[
-                        ("Ready Orders", str(ready_orders)),
-                        ("Picklists", str(len(ready_rows) if dry_run else activated_count)),
-                        ("Node", node_name),
-                    ],
-                    rows=slot_rows,
-                    footer="Tap to open Sales Pulse Dashboard",
-                    click_url="https://ehomekart-sales-pulse.vercel.app/",
-                )
-            except Exception as ntfy_exc:
-                print(f"Note: ntfy card send skipped ({ntfy_exc})")
+            slot_rows = [("Today Status", "Create", state.get("todayOrdersLine", "—"))]
+            for s in slot_summaries[:4]:
+                slot_rows.append(("Pickup Slot", "Today", s))
+            if state.get("prepullInfo"):
+                slot_rows.append(("Pre-pull", "Held", state["prepullInfo"]))
+            send_ntfy_card(
+                title="Seller Flex Picklists" + (" (Dry Run Preview)" if dry_run else " Activated"),
+                subtitle=f"{node_name} • {state.get('todayLine', 'Today')}",
+                status="info" if dry_run else "success",
+                metrics=[
+                    ("Ready Orders", str(ready_orders)),
+                    ("Picklists", str(len(ready_rows) if dry_run else activated_count)),
+                    ("Node", node_name),
+                ],
+                rows=slot_rows,
+                footer="Tap to open Sales Pulse Dashboard",
+                click_url="https://ehomekart-sales-pulse.vercel.app/",
+            )
+        except Exception as ntfy_exc:
+            print(f"Note: ntfy card send skipped ({ntfy_exc})")
 
     return 0
 
