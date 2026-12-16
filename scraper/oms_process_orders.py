@@ -264,6 +264,15 @@ def _audit_and_recover_docs(
             )
         sf_errors = list(sf_res.get("errors") or [])
 
+    if not needs_sf_fallback and oms_short == 0 and lbl_pg >= max(1, final_expected):
+        batches_dir = target_drive_dir if target_drive_dir.name == "_batches" else (target_drive_dir / "_batches")
+        if batches_dir.exists():
+            for old_sf in batches_dir.glob(f"*{batch_name}_SellerFlex_*"):
+                try:
+                    old_sf.unlink()
+                except Exception:
+                    pass
+
     try:
         rebuild_daily_merged_pdfs(date_ist=date_ist)
     except Exception as merge_exc:
@@ -417,6 +426,20 @@ def _read_batch_status(page: Page, batch_id: str) -> str:
     )
 
 
+def _click_bulk_action_and_confirm(page: Page, action_value: str) -> None:
+    btn = page.locator(f'input.bulkordersSelectButton[value="{action_value}"]').first
+    modal_id = (btn.get_attribute("data-modal") or "ordersModel1").strip()
+    btn.click(timeout=10000)
+    page.wait_for_timeout(700)
+    confirm_btn = page.locator(f"#{modal_id} button#confirm").first
+    if confirm_btn.count() > 0:
+        try:
+            confirm_btn.wait_for(state="visible", timeout=3500)
+            confirm_btn.click(timeout=10000)
+        except Exception:
+            pass
+
+
 def _select_rows_and_bulk_action(page: Page, action_value: str) -> int:
     _maximize_page_size(page)
     cbs = page.locator("input.orders_cb_select")
@@ -427,16 +450,7 @@ def _select_rows_and_bulk_action(page: Page, action_value: str) -> int:
         if not cbs.nth(idx).is_checked():
             cbs.nth(idx).check(force=True)
     page.wait_for_timeout(400)
-    btn = page.locator(f'input.bulkordersSelectButton[value="{action_value}"]').first
-    btn.click(timeout=10000)
-    page.wait_for_timeout(700)
-    confirm_btn = page.locator("#ordersModel1 button#confirm").first
-    if confirm_btn.count() > 0:
-        try:
-            confirm_btn.wait_for(state="visible", timeout=2500)
-            confirm_btn.click(timeout=10000)
-        except Exception:
-            pass
+    _click_bulk_action_and_confirm(page, action_value)
     return count
 
 
@@ -544,16 +558,7 @@ def _select_specific_ids_and_submit(page: Page, target_ids: set[str], action_val
     if checked == 0:
         return 0
     page.wait_for_timeout(400)
-    btn = page.locator(f'input.bulkordersSelectButton[value="{action_value}"]').first
-    btn.click(timeout=10000)
-    page.wait_for_timeout(700)
-    confirm_btn = page.locator("#ordersModel1 button#confirm").first
-    if confirm_btn.count() > 0:
-        try:
-            confirm_btn.wait_for(state="visible", timeout=5000)
-            confirm_btn.click(timeout=10000)
-        except Exception:
-            pass
+    _click_bulk_action_and_confirm(page, action_value)
     return checked
 
 
