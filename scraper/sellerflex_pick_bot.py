@@ -260,9 +260,9 @@ def _activate_visible_table(page: Page) -> tuple[int, int, list[str], str]:
             ).first
             if confirm_btn.count() > 0 and confirm_btn.is_visible():
                 confirm_btn.click(timeout=5000)
-                page.wait_for_timeout(1800)
+                page.wait_for_timeout(2800)
             else:
-                page.wait_for_timeout(1500)
+                page.wait_for_timeout(2800)
             activated += 1
             activated_orders += ord_num
             if slot_txt:
@@ -473,8 +473,8 @@ def run_pick_bot(
                     except Exception:
                         page.wait_for_timeout(1500)
 
-                    # Loop passes in case a date card has multiple carrier pickup time slots (e.g. 2:00 PM & 4:00 PM)
-                    for _slot_pass in range(4):
+                    # Activate all visible picklists, and also cycle any remaining non-completed carrier pickup slots (e.g. 2:00 PM, 4:00 PM)
+                    for _slot_pass in range(6):
                         act_cnt, ord_cnt, slots, act_err = _activate_visible_table(page)
                         if act_cnt > 0:
                             activated_count += act_cnt
@@ -484,7 +484,35 @@ def run_pick_bot(
                         if act_err:
                             print(f"Slot activation note for {label}: {act_err}")
                         if act_cnt == 0:
-                            break
+                            # Try clicking any other pending pickup-time tab/box under this date card
+                            clicked_next = page.evaluate(
+                                """() => {
+                                  const els = Array.from(document.querySelectorAll('div, button'));
+                                  for (const el of els) {
+                                    if (el.closest('table')) continue;
+                                    const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+                                    if (!/^\\d{1,2}:\\d{2}\\s*(AM|PM)\\s+\\d+\\s+orders? to be picked$/i.test(txt)) continue;
+                                    if (/completed/i.test(txt)) continue;
+                                    const r = el.getBoundingClientRect();
+                                    if (r.width > 0 && r.height > 0 && r.height < 110) {
+                                      el.click();
+                                      return txt;
+                                    }
+                                  }
+                                  return '';
+                                }"""
+                            )
+                            if not clicked_next:
+                                break
+                            page.wait_for_timeout(1500)
+                            act_cnt2, ord_cnt2, slots2, act_err2 = _activate_visible_table(page)
+                            if act_cnt2 > 0:
+                                activated_count += act_cnt2
+                                ready_orders += ord_cnt2
+                                activated_labels.append(f"{label}: {ord_cnt2} ord")
+                                slot_summaries.extend(slots2)
+                            else:
+                                break
                         page.wait_for_timeout(1500)
                 except Exception as exc:
                     print(f"Warning activating {label}: {exc}")
