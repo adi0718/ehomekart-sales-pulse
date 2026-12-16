@@ -481,6 +481,14 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       .reduce((s, l) => s + (l.campaigns_count || 0), 0);
 
   const renderStatusBadge = (status: string, dryRun: boolean) => {
+    if (status === 'error') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700">
+          <AlertTriangle className="w-3 h-3" />
+          Error
+        </span>
+      );
+    }
     if (dryRun || status === 'dry_run') {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700">

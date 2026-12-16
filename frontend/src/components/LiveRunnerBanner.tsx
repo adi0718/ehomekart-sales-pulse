@@ -99,6 +99,14 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
 
   const recentCompletedRun = useMemo(() => {
     if (activeRuns.length > 0) return null;
+    const recentFailure = relevantRuns.find(
+      (r) =>
+        r.status === 'completed' &&
+        (r.conclusion === 'failure' || r.conclusion === 'timed_out') &&
+        r.id !== dismissedRunId &&
+        (nowMs - new Date(r.updated_at || r.created_at).getTime()) / 1000 <= 600
+    );
+    if (recentFailure) return recentFailure;
     const candidate = relevantRuns.find((r) => r.status === 'completed');
     if (!candidate) return null;
     if (candidate.id === dismissedRunId) return null;
@@ -108,7 +116,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
       activeTrigger &&
       (!activeTrigger.workflow || candidate.workflow === activeTrigger.workflow) &&
       new Date(candidate.created_at).getTime() >= activeTrigger.startedAt - 15000;
-    const isFailure = candidate.conclusion !== 'success';
+    const isFailure = candidate.conclusion === 'failure' || candidate.conclusion === 'timed_out';
     if (matchesTrigger || ageSec <= (isFailure ? 600 : 75)) return candidate;
     return null;
   }, [activeRuns.length, relevantRuns, dismissedRunId, nowMs, activeTrigger]);

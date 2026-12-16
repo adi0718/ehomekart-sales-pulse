@@ -1059,7 +1059,11 @@ def process_channel_orders(
     return 0
 
 
-def _find_pending_flex_batches(page: Page, ignore_cooldown: bool = False) -> list[dict[str, str]]:
+def _find_pending_flex_batches(
+    page: Page,
+    ignore_cooldown: bool = False,
+    skipped_out: list[str] | None = None,
+) -> list[dict[str, str]]:
     page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
     page.wait_for_timeout(1500)
     if _ensure_warehouse_and_reload(page):
@@ -1096,7 +1100,11 @@ def _find_pending_flex_batches(page: Page, ignore_cooldown: bool = False) -> lis
         if not (has_new or (is_today and has_packed)):
             continue
         if not ignore_cooldown and float(stuck_map.get(f"batch_{bid}") or 0.0) > now_ts:
-            print(f"Skipping cooled-down Flex batch {bid} (stuck New orders in 60m cooldown).")
+            name_m = re.match(r"^([A-Za-z0-9_-]+)", txt)
+            b_disp = name_m.group(1) if name_m else bid
+            if skipped_out is not None and b_disp not in skipped_out:
+                skipped_out.append(b_disp)
+            print(f"Skipping cooled-down Flex batch {b_disp} (id={bid}, stuck New orders in 60m cooldown).")
             continue
         name_m = re.match(r"^([A-Za-z0-9_-]+)", txt)
         out.append({
@@ -1500,6 +1508,7 @@ def main() -> None:
                 continue
             if ch_key == "flex":
                 batches: list[dict[str, str]] = []
+                cooled_skipped: list[str] = []
                 deadline = time.time() + max(0, int(args.wait_seconds or 0))
                 attempt = 0
                 auth_failed = False
@@ -1548,7 +1557,8 @@ def main() -> None:
                                 except Exception as sf_exc:
                                     print(f"Note: Seller Flex hard-refresh skipped ({sf_exc})")
 
-                            batches = _find_pending_flex_batches(pg)
+                            cooled_skipped.clear()
+                            batches = _find_pending_flex_batches(pg, skipped_out=cooled_skipped)
                             if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
                                 _log_process_run(
                                     channel_label="Amazon Flex",
@@ -1578,12 +1588,17 @@ def main() -> None:
 
                 print(f"Found {len(batches)} pending Amazon Flex batch(es):", batches)
                 if not batches:
+                    skip_note = (
+                        f" (skipped 60m cooldown batch(es): {', '.join(cooled_skipped)})"
+                        if cooled_skipped
+                        else ""
+                    )
                     _log_process_run(
                         channel_label="Amazon Flex",
                         action="0 pending batches",
                         count=0,
                         status="no_action",
-                        message="Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found.",
+                        message=f"Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found.{skip_note}",
                         dry_run=args.dry_run,
                     )
                 else:

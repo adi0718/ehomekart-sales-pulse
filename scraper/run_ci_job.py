@@ -303,7 +303,9 @@ def job_oms_process() -> int:
                             last_ran["flex_prepick"] = slot_token
                             completed_updates["flex_prepick"] = slot_token
                             update_last_ran_slot({"flex_prepick": slot_token})
-                            wait_sec = "420"
+                            cfg_after = read_order_config()
+                            act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
+                            wait_sec = "420" if act_cnt > 0 else "0"
                         else:
                             overall_rc = sf_rc
                             print(f"[WARN] On-time Seller Flex fallback exited {sf_rc}; continuing OMSGuru wait ({wait_sec}s).")
