@@ -1,0 +1,94 @@
+name: eHomeKart Amazon Phone Re-Login
+
+on:
+  workflow_dispatch:
+
+jobs:
+  cloud-relogin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'scraper/requirements.txt'
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('scraper/requirements.txt') }}
+
+      - name: Install remote browser dependencies & cloudflared
+        run: |
+          pip install -r scraper/requirements.txt
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium --with-deps
+          else
+            playwright install-deps chromium
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb x11vnc novnc websockify curl
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared
+          chmod +x /tmp/cloudflared
+
+      - name: Start virtual display + noVNC tunnel & wait for phone login
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          VNC_PASS=$(python -c "import secrets,string; print(''.join(secrets.choice(string.ascii_uppercase+string.digits) for _ in range(8)))")
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1024x768x24 -ac &
+          XVFB_PID=$!
+          sleep 2
+
+          x11vnc -display :99 -passwd "$VNC_PASS" -forever -shared -rfbport 5900 -bg -o /tmp/x11vnc.log
+          websockify --web=/usr/share/novnc/ 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
+          WS_PID=$!
+
+          /tmp/cloudflared tunnel --url http://localhost:6080 --no-autoupdate >/tmp/cf.log 2>&1 &
+          CF_PID=$!
+
+          TUNNEL_URL=""
+          for i in $(seq 1 30); do
+            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -n 1 || true)
+            if [ -n "$TUNNEL_URL" ]; then
+              break
+            fi
+            sleep 1
+          done
+
+          if [ -z "$TUNNEL_URL" ]; then
+            echo "::error::Could not establish cloudflared tunnel."
+            cat /tmp/cf.log || true
+            kill $CF_PID $WS_PID $XVFB_PID 2>/dev/null || true
+            exit 1
+          fi
+
+          export RELOGIN_TUNNEL_URL="$TUNNEL_URL"
+          export RELOGIN_VNC_PASSWORD="$VNC_PASS"
+          export RELOGIN_TIMEOUT_SEC="240"
+
+          set +e
+          python scraper/cloud_relogin.py
+          EXIT_CODE=$?
+          set -e
+
+          kill $CF_PID $WS_PID $XVFB_PID 2>/dev/null || true
+          exit $EXIT_CODE
+
+      - name: Run Amazon Ads Bot right after successful login
+        if: success()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
+        run: python scraper/ads_budget_bot.py --mode boost

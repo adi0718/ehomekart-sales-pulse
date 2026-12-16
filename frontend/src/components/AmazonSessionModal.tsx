@@ -1,0 +1,321 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  ClipboardPaste,
+  Cloud,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  Smartphone,
+  X,
+  AlertTriangle,
+} from 'lucide-react';
+import { supabase } from '../lib/supabase';
+import type { AdsBudgetLog } from '../types';
+
+interface AmazonSessionModalProps {
+  open: boolean;
+  onClose: () => void;
+  activeWaitingLog: AdsBudgetLog | null;
+  onSessionUpdated: () => void;
+}
+
+type ModalMode = 'cloud' | 'cookie';
+
+const GITHUB_RELOGIN_WORKFLOW_URL =
+  'https://github.com/adi0718/ehomekart-sales-pulse/actions/workflows/amazon_relogin.yml';
+
+export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
+  open,
+  onClose,
+  activeWaitingLog,
+  onSessionUpdated,
+}) => {
+  const [mode, setMode] = useState<ModalMode>('cloud');
+  const [rawJson, setRawJson] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [needsVercelSetup, setNeedsVercelSetup] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setStatusMsg(null);
+      setErrorMsg(null);
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const getAuthToken = async (): Promise<string | null> => {
+    if (!supabase) return null;
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token || null;
+  };
+
+  const handleStartCloudRelogin = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setNeedsVercelSetup(false);
+    try {
+      const token = await getAuthToken();
+      if (!token) {
+        setErrorMsg('Please sign in to Sales Pulse first.');
+        return;
+      }
+      const resp = await fetch('/api/amazon-session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: 'start_cloud_relogin' }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        if (data.error === 'MISSING_VERCEL_ENV' || data.error === 'MISSING_GITHUB_PAT' || resp.status === 404) {
+          setNeedsVercelSetup(true);
+        }
+        setErrorMsg(data.message || data.error || 'Could not start cloud browser automatically.');
+        return;
+      }
+      setStatusMsg(data.message || 'Starting remote Amazon login browser (~25s)...');
+      onSessionUpdated();
+    } catch (err: unknown) {
+      setNeedsVercelSetup(true);
+      setErrorMsg(err instanceof Error ? err.message : 'Network error calling /api/amazon-session.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUploadCookies = async () => {
+    if (!rawJson.trim()) {
+      setErrorMsg('Paste the Cookie-Editor JSON export first.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setNeedsVercelSetup(false);
+    try {
+      const token = await getAuthToken();
+      if (!token) {
+        setErrorMsg('Please sign in to Sales Pulse first.');
+        return;
+      }
+      const resp = await fetch('/api/amazon-session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: 'upload_cookies', rawJson }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        if (data.error === 'MISSING_VERCEL_ENV' || resp.status === 404) {
+          setNeedsVercelSetup(true);
+        }
+        setErrorMsg(data.message || data.error || 'Failed to save session cookies.');
+        return;
+      }
+      setStatusMsg(data.message || 'Amazon session saved to cloud!');
+      setRawJson('');
+      onSessionUpdated();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Network error saving cookies.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full sm:max-w-lg bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="h-8 w-8 rounded-lg bg-orange-50 text-orange-600 flex items-center justify-center">
+              <Smartphone className="w-4 h-4" />
+            </span>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Phone Amazon Re-Login</h3>
+              <p className="text-[11px] text-slate-500">
+                Refresh Amazon Ads + Seller Central directly from mobile
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="px-4 pt-3">
+          <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('cloud');
+                setErrorMsg(null);
+                setStatusMsg(null);
+              }}
+              className={`py-2 px-2 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                mode === 'cloud' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+              }`}
+            >
+              <Cloud className="w-3.5 h-3.5 text-blue-600" />
+              Cloud Browser (Any Phone)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('cookie');
+                setErrorMsg(null);
+                setStatusMsg(null);
+              }}
+              className={`py-2 px-2 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                mode === 'cookie' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+              }`}
+            >
+              <ClipboardPaste className="w-3.5 h-3.5 text-orange-600" />
+              Mises / Orion Cookie Paste
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4 space-y-3 overflow-y-auto text-xs">
+          {activeWaitingLog && (
+            <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-emerald-900 flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-emerald-600" />
+                  Remote Amazon Login Screen Ready!
+                </span>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-200/80 text-emerald-900">
+                  4-min window
+                </span>
+              </div>
+              <p className="text-[11px] text-emerald-800">{activeWaitingLog.message}</p>
+              <a
+                href={activeWaitingLog.budget_action}
+                target="_blank"
+                rel="noreferrer"
+                className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2 shadow-xs"
+              >
+                <ExternalLink className="w-4 h-4" />
+                Open Amazon Login Screen on Phone
+              </a>
+            </div>
+          )}
+
+          {mode === 'cloud' ? (
+            <div className="space-y-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-slate-700">
+                <div className="font-semibold text-slate-900">
+                  Zero-Extension Method (iPhone Safari / Android Chrome)
+                </div>
+                <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
+                  <li>Tap <strong>Start Cloud Login</strong> below (spins up Chromium on cloud runner in ~25s).</li>
+                  <li>A clickable green <strong>Open Amazon Login Screen</strong> button appears right here.</li>
+                  <li>Sign in with your Amazon email, password &amp; OTP — cookies auto-save to Supabase!</li>
+                </ol>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleStartCloudRelogin}
+                className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Cloud className="w-4 h-4" />}
+                {busy ? 'Starting Cloud Browser...' : 'Start 4-Min Cloud Login'}
+              </button>
+
+              {needsVercelSetup && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2 text-[11px] text-amber-900">
+                  <div className="font-semibold">
+                    Quick Mobile Fallback (Zero Vercel Config Needed):
+                  </div>
+                  <p>
+                    Open the workflow below on your phone and tap <strong>Run workflow</strong>. Once started, return here — the login button will pop up automatically!
+                  </p>
+                  <a
+                    href={GITHUB_RELOGIN_WORKFLOW_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open GitHub Phone Re-Login Workflow
+                  </a>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-slate-700">
+                <div className="font-semibold text-slate-900">
+                  Native Mobile IP Method (Zero Datacenter Challenge)
+                </div>
+                <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
+                  <li>
+                    Install <strong>Mises Browser</strong> (Android) or <strong>Orion Browser</strong> (iPhone) + the free <strong>Cookie-Editor</strong> extension.
+                  </li>
+                  <li>
+                    Sign in to <strong>advertising.amazon.in</strong> inside that browser.
+                  </li>
+                  <li>
+                    Tap <strong>Cookie-Editor → Export → Export as JSON</strong>, paste below &amp; hit Save.
+                  </li>
+                </ol>
+              </div>
+
+              <textarea
+                rows={4}
+                value={rawJson}
+                onChange={(e) => setRawJson(e.target.value)}
+                placeholder='Paste Cookie-Editor JSON here: [{"name":"at-acbin",...}]'
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-[11px] font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-400"
+              />
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleUploadCookies}
+                className="w-full py-2.5 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                {busy ? 'Saving Cookies...' : 'Save Session & Trigger Bots'}
+              </button>
+            </div>
+          )}
+
+          {statusMsg && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-800 flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span>{statusMsg}</span>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

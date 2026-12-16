@@ -21,6 +21,7 @@ import { LatestOrdersFeed } from './components/LatestOrdersFeed';
 import { SkuTable } from './components/SkuTable';
 import { SkuModal } from './components/SkuModal';
 import { AdsBudgetLogTab } from './components/AdsBudgetLogTab';
+import { AmazonSessionModal } from './components/AmazonSessionModal';
 
 function getIstDateString(date: Date): string {
   const istMs = date.getTime() + 5.5 * 3600 * 1000;
@@ -54,6 +55,7 @@ export function App() {
     return saved || 'cloud';
   });
   const [editingSku, setEditingSku] = useState<SkuCatalogItem | null>(null);
+  const [phoneLoginOpen, setPhoneLoginOpen] = useState(false);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -198,6 +200,25 @@ export function App() {
     }
     return maxTs;
   }, [orders]);
+
+  const activeWaitingLoginLog = useMemo(() => {
+    const nowMs = Date.now();
+    return (
+      adsLogs.find(
+        (l) =>
+          l.mode === 'relogin' &&
+          l.status === 'waiting_login' &&
+          nowMs - new Date(l.run_at).getTime() < 5 * 60 * 1000
+      ) || null
+    );
+  }, [adsLogs]);
+
+  const amazonSessionNeedsRefresh = useMemo(() => {
+    const latest = adsLogs.find((l) => !l.dry_run);
+    if (!latest || latest.status !== 'error') return false;
+    const msg = (latest.message || '').toLowerCase();
+    return msg.includes('expired') || msg.includes('sign in') || msg.includes('session');
+  }, [adsLogs]);
 
   const dateFilteredOrders = useMemo(() => {
     if (datePreset === 'all') return orders;
@@ -397,8 +418,29 @@ export function App() {
           </div>
         )}
 
+        {activeTab === 'sales' && (amazonSessionNeedsRefresh || activeWaitingLoginLog) && (
+          <div className="bg-amber-50 border border-amber-300 text-amber-900 text-xs rounded-xl px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {activeWaitingLoginLog
+                ? 'Amazon Cloud Login browser is ready — tap to finish signing in on your phone.'
+                : 'Amazon session expired (Ads Bot & Seller Central paused until re-login).'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPhoneLoginOpen(true)}
+              className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+            >
+              {activeWaitingLoginLog ? 'Open Login Link' : 'Re-Login from Phone'}
+            </button>
+          </div>
+        )}
+
         {activeTab === 'ads' ? (
-          <AdsBudgetLogTab logs={adsLogs} isLoading={isLoading} />
+          <AdsBudgetLogTab
+            logs={adsLogs}
+            isLoading={isLoading}
+            onOpenPhoneLogin={() => setPhoneLoginOpen(true)}
+          />
         ) : (
           <>
             <ChannelHero
@@ -452,6 +494,17 @@ export function App() {
           onSave={handleSaveSku}
         />
       )}
+
+      <AmazonSessionModal
+        open={phoneLoginOpen}
+        onClose={() => setPhoneLoginOpen(false)}
+        activeWaitingLog={activeWaitingLoginLog}
+        onSessionUpdated={() => {
+          if (!demoMode && supabase && session) {
+            loadFromSupabase();
+          }
+        }}
+      />
     </div>
   );
 }

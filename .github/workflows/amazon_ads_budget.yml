@@ -64,8 +64,8 @@ jobs:
           INPUT_MODE: ${{ github.event.inputs.mode }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
         run: |
-          if [ -z "$AMAZON_SESSION_JSON" ]; then
-            echo "::error::AMAZON_SESSION_JSON secret is not set."
+          if [ -z "$AMAZON_SESSION_JSON" ] && [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "::error::Neither AMAZON_SESSION_JSON nor SUPABASE_SERVICE_ROLE_KEY is set."
             exit 1
           fi
 

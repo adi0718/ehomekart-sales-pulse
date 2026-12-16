@@ -17,30 +17,34 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
+from amazon_session_store import load_amazon_session
 
 IST = ZoneInfo("Asia/Kolkata")
-DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "amazon_session.json"
+SCRAPER_DIR = Path(__file__).resolve().parent
+DEFAULT_SESSION_PATH = SCRAPER_DIR / "amazon_session_slim.json"
+DEFAULT_FULL_SESSION_PATH = SCRAPER_DIR / "amazon_session.json"
 
 
 def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> list[dict[str, Any]]:
     """Fetch Pending + All recent orders via Seller Central's /orders-api/search endpoint."""
     from playwright.sync_api import sync_playwright
 
-    if not session_path.exists():
-        env_session = os.getenv("AMAZON_SESSION_JSON", "").strip()
-        if env_session:
-            session_path.parent.mkdir(parents=True, exist_ok=True)
-            session_path.write_text(env_session, encoding="utf-8")
-        else:
-            print(f"ERROR: Amazon session not found at {session_path}", file=sys.stderr)
-            sys.exit(2)
+    try:
+        resolved_session, source = load_amazon_session(
+            [session_path, DEFAULT_SESSION_PATH, DEFAULT_FULL_SESSION_PATH],
+            SCRAPER_DIR / "_tmp_sc_session.json",
+        )
+        print(f"Loaded Seller Central session from {source}")
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
 
     captured_orders: dict[str, dict[str, Any]] = {}
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(
-            storage_state=str(session_path),
+            storage_state=resolved_session,
             viewport={"width": 1366, "height": 860},
         )
         page = context.new_page()
@@ -50,14 +54,31 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
             wait_until="domcontentloaded",
             timeout=60000,
         )
-        page.wait_for_timeout(4000)
+        page.wait_for_timeout(3500)
+
+        if "account-switcher" in page.url.lower():
+            try:
+                ehk_btn = page.get_by_role("button", name="eHomeKart").first
+                if ehk_btn.count() > 0:
+                    ehk_btn.click()
+                    page.wait_for_timeout(400)
+                ind_btn = page.get_by_role("button", name="India").first
+                if ind_btn.count() > 0:
+                    ind_btn.click()
+                    page.wait_for_timeout(400)
+                sel_btn = page.get_by_role("button", name="Select account").first
+                if sel_btn.count() > 0:
+                    sel_btn.click()
+                    page.wait_for_timeout(4000)
+            except Exception as exc:
+                print(f"Note: account-switcher auto-select failed ({exc})")
 
         cur = page.url.lower()
         if "ap/signin" in cur or "signin" in cur or page.locator("input[type='password']").count() > 0:
             browser.close()
             print(
                 "AMAZON_SESSION_EXPIRED: Redirected to Amazon sign-in. "
-                "Re-run scraper/save_amazon_session.py and update AMAZON_SESSION_JSON.",
+                "Use Phone Re-Login or run scraper/save_amazon_session.py.",
                 file=sys.stderr,
             )
             sys.exit(2)
@@ -75,7 +96,12 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
                     """async (url) => {
                         const r = await fetch(url, { credentials: 'include' });
                         if (!r.ok) return { error: r.status };
-                        return await r.json();
+                        const txt = await r.text();
+                        try {
+                            return JSON.parse(txt);
+                        } catch {
+                            return { error: 'non_json', status: r.status, url: r.url };
+                        }
                     }""",
                     api_url,
                 )

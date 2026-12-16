@@ -23,10 +23,12 @@ from typing import Any
 
 from dotenv import load_dotenv
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
+from amazon_session_store import load_amazon_session, save_amazon_session_to_supabase
 
 SCRAPER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRAPER_DIR.parent
-DEFAULT_SESSION_FILE = SCRAPER_DIR / "amazon_session.json"
+DEFAULT_SESSION_FILE = SCRAPER_DIR / "amazon_session_slim.json"
+DEFAULT_FULL_SESSION_FILE = SCRAPER_DIR / "amazon_session.json"
 DEFAULT_ADS_SESSION_FILE = SCRAPER_DIR / "amazon_ads_session.json"
 DEFAULT_URL = "https://advertising.amazon.in/campaign-manager/all-campaigns?entityId=ENTITY24TMYB3OTLG91"
 TARGET_ACCOUNT = "ehomekart AMS"
@@ -104,19 +106,11 @@ def log_to_supabase(
 
 
 def load_storage_state(session_file: Path) -> str:
-    for env_key in ("AMAZON_ADS_SESSION_JSON", "AMAZON_SESSION_JSON"):
-        env_json = os.getenv(env_key, "").strip()
-        if env_json:
-            json.loads(env_json)
-            tmp_path = SCRAPER_DIR / "_tmp_ads_session.json"
-            tmp_path.write_text(env_json, encoding="utf-8")
-            return str(tmp_path)
-    for candidate in (session_file, DEFAULT_ADS_SESSION_FILE, DEFAULT_SESSION_FILE):
-        if candidate.exists():
-            return str(candidate)
-    raise FileNotFoundError(
-        f"Amazon Ads session not found. Set AMAZON_SESSION_JSON or place amazon_session.json in {SCRAPER_DIR}."
-    )
+    tmp_path = SCRAPER_DIR / "_tmp_ads_session.json"
+    fallbacks = [session_file, DEFAULT_SESSION_FILE, DEFAULT_ADS_SESSION_FILE, DEFAULT_FULL_SESSION_FILE]
+    resolved, source = load_amazon_session(fallbacks, tmp_path)
+    print(f"Loaded Amazon session from {source}")
+    return resolved
 
 
 def ensure_target_account(page: Page, target_account: str = TARGET_ACCOUNT) -> None:
@@ -356,6 +350,7 @@ def run(
     print(f"[{now_ist_str()}] Amazon Ads Bot | mode={mode} | rule='{rule_label}' | dry_run={dry_run}")
 
     total_updated = 0
+    logged_in_ok = False
     action_desc = f"Increase budget by {int(boost_pct)}%" if mode == "boost" else f"Set budget to ₹{int(reset_amount)}"
 
     try:
@@ -377,10 +372,11 @@ def run(
 
                 if "/ap/signin" in page.url or "signin" in page.url.lower():
                     raise RuntimeError(
-                        "Amazon Ads session expired (redirected to Sign In). Refresh AMAZON_SESSION_JSON."
+                        "Amazon Ads session expired (redirected to Sign In). Use Phone Re-Login or Refresh Session."
                     )
 
                 ensure_target_account(page, TARGET_ACCOUNT)
+                logged_in_ok = True
                 apply_active_enabled_filter(page)
                 set_out_of_budget_filter(page, enable=(mode == "boost"))
                 page.wait_for_timeout(1500)
@@ -438,6 +434,13 @@ def run(
                         dry_run=dry_run,
                     )
             finally:
+                if logged_in_ok:
+                    try:
+                        saved_bytes = save_amazon_session_to_supabase(context.storage_state())
+                        if saved_bytes:
+                            print(f"Persisted rolling Amazon cookies ({saved_bytes} bytes) to Supabase.")
+                    except Exception as exc:
+                        print(f"Note: could not persist rolling Amazon cookies: {exc}")
                 context.close()
                 browser.close()
     except Exception as exc:
