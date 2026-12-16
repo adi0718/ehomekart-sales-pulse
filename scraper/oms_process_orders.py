@@ -105,7 +105,9 @@ def _download_packing_docs(
             if (
                 href not in prev_hrefs
                 and "exported orders" not in txt
-                and ("packing document" in txt or "documents :" in txt or "pack" in txt or "label" in txt or "invoice" in txt)
+                and "manifest" not in txt
+                and "failed" not in txt
+                and ("packing document" in txt or "packing doc" in txt or "label" in txt or "invoice" in txt)
             ):
                 target_href = href
                 break
@@ -1042,9 +1044,8 @@ def main() -> None:
                     dry_run=args.dry_run,
                 )
             else:
-                for idx, b in enumerate(batches):
-                    tag = batch_run_tag if idx == 0 else f"{batch_run_tag}_{idx + 1}"
-                    rc = process_batch_id(b["batch_id"], channel_label="Amazon Flex", dry_run=args.dry_run, run_tag=tag)
+                for b in batches:
+                    rc = process_batch_id(b["batch_id"], channel_label="Amazon Flex", dry_run=args.dry_run, run_tag=batch_run_tag)
                     if rc != 0:
                         overall_rc = rc
         else:
