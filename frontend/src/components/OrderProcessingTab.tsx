@@ -69,6 +69,7 @@ interface OrderProcessingTabProps {
   session: Session | null;
   onOpenPhoneLogin: () => void;
   onRefreshLogs: () => void;
+  onWorkflowDispatched?: () => void;
 }
 
 type LogWindow = 'today' | 'yesterday' | '7d';
@@ -170,6 +171,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   session,
   onOpenPhoneLogin,
   onRefreshLogs,
+  onWorkflowDispatched,
 }) => {
   const [windowFilter, setWindowFilter] = useState<LogWindow>('today');
   const [stageFilter, setStageFilter] = useState<StageFilter>('all');
@@ -273,6 +275,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       return 'oms_order_process.yml';
     };
     const friendlyLabel = (key: string, p: Record<string, unknown>) => {
+      if (key === 'sellerflex_inspect') return 'Sync Seller Flex Panel';
       if (key === 'sellerflex_activate') return 'Activate Seller Flex Picklist';
       if (key === 'refresh_counts') return 'Refresh Available Counts';
       if (key === 'oms_sync') return 'Sync Portals & Sales';
@@ -410,6 +413,19 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       .finally(() => {
         saveInFlightRef.current = Math.max(0, saveInFlightRef.current - 1);
       });
+  };
+
+  const triggerSyncFlexPanel = () => {
+    callOrderApi('sellerflex_inspect', {
+      action: 'sellerflex_inspect',
+      sellerflex_dates: {
+        today: true,
+        tomorrow: true,
+        future: true,
+        future_date: config.sellerflex_dates.future_date || '',
+      },
+    });
+    onWorkflowDispatched?.();
   };
 
   const now = new Date();
@@ -585,14 +601,26 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {/* KPI 1: Seller Flex Ready to Fetch */}
         <div className="bg-white rounded-xl border border-slate-200 border-l-4 border-l-orange-500 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
             <span className="flex items-center gap-1.5">
               <Truck className="w-3.5 h-3.5 text-orange-500" />
               Seller Flex Ready to Fetch
             </span>
-            <span className="px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 text-[10px] font-bold">
-              QNMP
-            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={busyAction !== null || !hasGithubPat}
+                onClick={triggerSyncFlexPanel}
+                title="Run Seller Flex dry-run to refresh Today / Tomorrow / Future counts"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-50 hover:bg-orange-100 border border-orange-200 text-[10px] font-semibold text-orange-700 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-2.5 h-2.5 ${busyAction === 'sellerflex_inspect' ? 'animate-spin' : ''}`} />
+                <span>{busyAction === 'sellerflex_inspect' ? 'Syncing...' : 'Sync Flex'}</span>
+              </button>
+              <span className="px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 text-[10px] font-bold">
+                QNMP
+              </span>
+            </div>
           </div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-2xl font-bold text-slate-900 font-mono-num">
@@ -769,30 +797,41 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={
-              busyAction !== null ||
-              !hasGithubPat ||
-              (!config.sellerflex_dates.today &&
-                !config.sellerflex_dates.tomorrow &&
-                !config.sellerflex_dates.future)
-            }
-            onClick={() =>
-              callOrderApi('sellerflex_activate', {
-                action: 'sellerflex_activate',
-                sellerflex_dates: config.sellerflex_dates,
-              })
-            }
-            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
-          >
-            <Play className="w-3.5 h-3.5" />
-            <span>
-              {busyAction === 'sellerflex_activate'
-                ? 'Activating...'
-                : `Activate Seller Flex Picklist${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busyAction !== null || !hasGithubPat}
+              onClick={triggerSyncFlexPanel}
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 disabled:opacity-50 text-orange-800 text-xs font-bold cursor-pointer transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'sellerflex_inspect' ? 'animate-spin' : ''}`} />
+              <span>{busyAction === 'sellerflex_inspect' ? 'Syncing Flex...' : 'Sync Flex Counts'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={
+                busyAction !== null ||
+                !hasGithubPat ||
+                (!config.sellerflex_dates.today &&
+                  !config.sellerflex_dates.tomorrow &&
+                  !config.sellerflex_dates.future)
+              }
+              onClick={() =>
+                callOrderApi('sellerflex_activate', {
+                  action: 'sellerflex_activate',
+                  sellerflex_dates: config.sellerflex_dates,
+                })
+              }
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>
+                {busyAction === 'sellerflex_activate'
+                  ? 'Activating...'
+                  : `Activate Seller Flex Picklist${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
+              </span>
+            </button>
+          </div>
         </div>
       </section>
 

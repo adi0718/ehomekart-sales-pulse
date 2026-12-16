@@ -12,12 +12,18 @@ export function getSupabaseEnv() {
 
 export async function readBucketJson(supabaseUrl, serviceKey, objectName, fallback) {
   try {
-    const resp = await fetch(`${supabaseUrl}/storage/v1/object/${BUCKET_NAME}/${objectName}`, {
-      headers: {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
-      },
-    });
+    const sep = objectName.includes('?') ? '&' : '?';
+    const resp = await fetch(
+      `${supabaseUrl}/storage/v1/object/${BUCKET_NAME}/${objectName}${sep}t=${Date.now()}`,
+      {
+        cache: 'no-store',
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          'Cache-Control': 'no-cache',
+        },
+      }
+    );
     if (!resp.ok) return fallback;
     return await resp.json();
   } catch {

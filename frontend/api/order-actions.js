@@ -99,7 +99,7 @@ function mergeConfig(stored, split = {}) {
     base.kpi_snapshot = {
       ...base.kpi_snapshot,
       updated_at: split.kpiOms.updated_at || base.kpi_snapshot.updated_at,
-      oms_new: split.kpiOms.oms_new || split.kpiOms,
+      oms_new: split.kpiOms.data || split.kpiOms.oms_new || split.kpiOms,
     };
   }
   if (split.lastRan && typeof split.lastRan === 'object' && Object.keys(split.lastRan).length) {
@@ -306,6 +306,8 @@ export default async function handler(req, res) {
   if (req.method !== 'GET' && req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
 
   const { supabaseUrl, serviceKey, githubPat } = getSupabaseEnv();
   if (!supabaseUrl || !serviceKey) {
