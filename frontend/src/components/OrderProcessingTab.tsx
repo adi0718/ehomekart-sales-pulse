@@ -90,20 +90,20 @@ const CHANNEL_META: {
     btnCls: 'bg-orange-600 hover:bg-orange-700 text-white',
   },
   {
-    key: 'fc',
-    title: 'FirstCry (FC)',
-    short: 'FirstCry',
-    topBorder: 'border-t-pink-500',
-    pillCls: 'bg-pink-50 text-pink-700',
-    btnCls: 'bg-pink-600 hover:bg-pink-700 text-white',
-  },
-  {
     key: 'df',
     title: 'Amazon DF',
     short: 'Amazon DF',
     topBorder: 'border-t-amber-500',
     pillCls: 'bg-amber-50 text-amber-700',
     btnCls: 'bg-amber-600 hover:bg-amber-700 text-white',
+  },
+  {
+    key: 'fc',
+    title: 'FirstCry (FC)',
+    short: 'FirstCry',
+    topBorder: 'border-t-pink-500',
+    pillCls: 'bg-pink-50 text-pink-700',
+    btnCls: 'bg-pink-600 hover:bg-pink-700 text-white',
   },
   {
     key: 'flipkart',
