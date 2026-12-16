@@ -364,7 +364,7 @@ def run_pick_bot(
         today_avail = sum(c["available"] for c in today_cards)
         tomorrow_avail = sum(c["available"] for c in tomorrow_cards)
         future_avail = sum(c["available"] for c in future_cards)
-        prepull_avail = sum(c["available"] for c in prepull_cards)
+        prepull_avail = max((c["available"] for c in prepull_cards), default=0)
         total_avail = today_avail + tomorrow_avail + max(future_avail, prepull_avail)
 
         # Save live snapshot so top KPI cards always reflect Orders Available to be Fetched
