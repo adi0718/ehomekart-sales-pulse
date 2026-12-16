@@ -6,16 +6,31 @@ Replaces bash conditionals so GitHub Actions works identically on Windows and Li
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import sys
+import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 SCRAPER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRAPER_DIR.parent
 sys.path.insert(0, str(SCRAPER_DIR))
 
 from amazon_session_store import load_office_env, read_order_config, update_last_ran_slot
+from profile_lock import ProfileLock
+
+IST = timezone(timedelta(hours=5, minutes=30))
+DEFAULT_LIVE_OPS_LOG_PATH = Path(
+    r"G:\My Drive\STOCK MARKET TRADING\5% GROUP\CLAUDE APPS\ANTIGRAVITY-CLAUDE-EXCHANGE\EHOMEKART_SALES_PULSE_REVIEW\live_ops_log.txt"
+)
+_ENTRY_SEP = "\n=== ["
+_FEED_MARKER = "--- ROLLING RUN FEED (NEWEST FIRST, MAX 30) ---"
+_MAX_LOG_ENTRIES = 30
+_MAX_LOG_BYTES = 120 * 1024
+_RUN_RECORDS: list[dict[str, Any]] = []
 
 
 def _run_py(script_name: str, args: list[str]) -> int:
@@ -23,9 +38,176 @@ def _run_py(script_name: str, args: list[str]) -> int:
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
-    print("+", " ".join(cmd), flush=True)
-    proc = subprocess.run(cmd, cwd=str(ROOT_DIR), env=env)
-    return proc.returncode
+    cmd_str = " ".join(cmd)
+    print("+", cmd_str, flush=True)
+
+    t0 = time.time()
+    tail_buf: deque[str] = deque(maxlen=40)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(ROOT_DIR),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+    if proc.stdout is not None:
+        for raw_line in proc.stdout:
+            try:
+                sys.stdout.write(raw_line)
+                sys.stdout.flush()
+            except UnicodeEncodeError:
+                sys.stdout.write(raw_line.encode("ascii", errors="replace").decode("ascii"))
+                sys.stdout.flush()
+            stripped = raw_line.rstrip("\r\n")
+            if stripped.strip():
+                tail_buf.append(stripped)
+    rc = proc.wait()
+    _RUN_RECORDS.append(
+        {
+            "script": script_name,
+            "cmd": cmd_str,
+            "rc": rc,
+            "duration": round(time.time() - t0, 1),
+            "tail": list(tail_buf)[-35:],
+        }
+    )
+    return rc
+
+
+def _format_dir_files(dir_path: Path) -> str:
+    if not dir_path.exists():
+        return "  (folder missing)"
+    items = sorted([p for p in dir_path.iterdir() if p.is_file()], key=lambda p: p.name.lower())
+    if not items:
+        return "  (empty)"
+    lines = []
+    for p in items[:30]:
+        sz = p.stat().st_size
+        sz_str = f"{sz / 1024:.1f} KB" if sz >= 1024 else f"{sz} B"
+        lines.append(f"  - {p.name} ({sz_str})")
+    if len(items) > 30:
+        lines.append(f"  ... (+{len(items) - 30} more)")
+    return "\n".join(lines)
+
+
+def _write_live_ops_log(job_name: str, rc: int, duration_sec: float) -> None:
+    """Non-blocking atomic mirror of latest operational runs to Google Drive review folder."""
+    try:
+        # Skip routine green oms_sync runs (keep errors; always log oms_process, sellerflex_pick, ads_budget)
+        if job_name == "oms_sync" and rc == 0:
+            return
+
+        env_target = os.getenv("LIVE_OPS_LOG_PATH", "").strip()
+        log_path = Path(env_target) if env_target else DEFAULT_LIVE_OPS_LOG_PATH
+        if not log_path.parent.exists():
+            return
+
+        now_dt = datetime.now(IST)
+        host = os.getenv("RUNNER_NAME", "").strip() or socket.gethostname()
+        day_str = now_dt.strftime("%Y-%m-%d")
+
+        # Build live header snapshot
+        cfg_summary = ""
+        try:
+            cfg = read_order_config()
+            last_ran = cfg.get("last_ran_slots") or {}
+            kpi = cfg.get("kpi_snapshot") or {}
+            sf_kpi = kpi.get("sellerflex") or {}
+            oms_kpi = kpi.get("oms_new") or {}
+            cfg_summary = (
+                f"last_ran_slots : {last_ran}\n"
+                f"SellerFlex KPI : today={sf_kpi.get('today', 0)}, tmr={sf_kpi.get('tomorrow', 0)}, "
+                f"future={sf_kpi.get('future', 0)}, total={sf_kpi.get('total', 0)} "
+                f"(last_act={sf_kpi.get('last_activated_count', 0)})\n"
+                f"OMSGuru New KPI: "
+                + ", ".join(
+                    f"{k}={(oms_kpi.get(k) or {}).get('total', 0)}"
+                    for k in ("flex", "df", "fc", "flipkart")
+                )
+            )
+        except Exception as cfg_exc:
+            cfg_summary = f"Config/KPI read note: {cfg_exc}"
+
+        drive_listing = ""
+        try:
+            from drive_docs import ensure_day_layout
+
+            layout = ensure_day_layout(date_ist=day_str)
+            drive_listing = (
+                f"TO_PRINT ({layout['to_print']}):\n{_format_dir_files(layout['to_print'])}\n"
+                f"PRINTED  ({layout['printed']}):\n{_format_dir_files(layout['printed'])}"
+            )
+        except Exception as drv_exc:
+            drive_listing = f"Drive layout read note: {drv_exc}"
+
+        header_block = (
+            f"=== eHomeKart Sales Pulse Live Ops Log ===\n"
+            f"Last Updated (IST): {now_dt.strftime('%Y-%m-%d %H:%M:%S IST')}\n"
+            f"Runner Hostname   : {host}\n"
+            f"{cfg_summary}\n"
+            f"{drive_listing}\n\n"
+            f"{_FEED_MARKER}\n"
+        )
+
+        # Build current run entry
+        entry_lines = [
+            f"=== [{now_dt.strftime('%Y-%m-%d %H:%M:%S IST')}] job={job_name} host={host} rc={rc} duration={duration_sec:.1f}s ==="
+        ]
+        if _RUN_RECORDS:
+            for rec in _RUN_RECORDS:
+                entry_lines.append(f"$ {rec['cmd']}  [rc={rec['rc']}, {rec['duration']}s]")
+                for ln in rec["tail"]:
+                    entry_lines.append(f"  {ln}")
+        else:
+            entry_lines.append("  (skipped — no due slot / no child scripts executed)")
+        new_entry = "\n".join(entry_lines).strip()
+
+        with ProfileLock("live_ops_log", timeout_sec=15.0):
+            existing_entries: list[str] = []
+            if log_path.exists():
+                prev_raw = log_path.read_text(encoding="utf-8", errors="replace")
+                if _FEED_MARKER in prev_raw:
+                    feed_body = prev_raw.split(_FEED_MARKER, 1)[1].strip()
+                else:
+                    feed_body = prev_raw.strip()
+                if feed_body:
+                    chunks = feed_body.split(_ENTRY_SEP)
+                    for idx, ch in enumerate(chunks):
+                        part = ch.strip()
+                        if not part:
+                            continue
+                        if idx > 0 or not part.startswith("=== ["):
+                            part = "=== [" + part.lstrip("= [")
+                        existing_entries.append(part)
+
+            has_work = bool(_RUN_RECORDS) or rc != 0
+            all_entries = (
+                [new_entry] + existing_entries[: _MAX_LOG_ENTRIES - 1]
+                if has_work
+                else existing_entries[:_MAX_LOG_ENTRIES]
+            )
+            # Enforce ~120 KB cap while keeping newest entries intact
+            kept_entries: list[str] = []
+            header_bytes = len(header_block.encode("utf-8", errors="replace"))
+            used_bytes = header_bytes
+            for ent in all_entries:
+                ent_block = ent + "\n\n"
+                ent_bytes = len(ent_block.encode("utf-8", errors="replace"))
+                if kept_entries and used_bytes + ent_bytes > _MAX_LOG_BYTES:
+                    break
+                kept_entries.append(ent)
+                used_bytes += ent_bytes
+
+            final_text = header_block + "\n" + "\n\n".join(kept_entries).rstrip() + "\n"
+            tmp_path = log_path.with_name(f".{log_path.name}.{os.getpid()}.tmp")
+            tmp_path.write_text(final_text, encoding="utf-8", errors="replace")
+            os.replace(tmp_path, log_path)
+    except Exception as exc:
+        print(f"Note: live_ops_log mirror skipped ({exc})")
 
 
 def _cleanup_temp_files() -> None:
@@ -350,13 +532,42 @@ def main() -> None:
         print("Usage: python scraper/run_ci_job.py [sellerflex|ads|oms|oms_process]")
         sys.exit(2)
     job = sys.argv[1]
-    if job == "sellerflex":
-        sys.exit(job_sellerflex())
-    if job == "ads":
-        sys.exit(job_ads())
-    if job == "oms_process":
-        sys.exit(job_oms_process())
-    sys.exit(job_oms())
+    job_label_map = {
+        "sellerflex": "sellerflex_pick",
+        "ads": "ads_budget",
+        "oms": "oms_sync",
+        "oms_process": "oms_process",
+    }
+    job_label = job_label_map[job]
+    _RUN_RECORDS.clear()
+    t0 = time.time()
+    rc = 1
+    try:
+        if job == "sellerflex":
+            rc = job_sellerflex()
+        elif job == "ads":
+            rc = job_ads()
+        elif job == "oms_process":
+            rc = job_oms_process()
+        else:
+            rc = job_oms()
+    except Exception as exc:
+        import traceback
+
+        _RUN_RECORDS.append(
+            {
+                "script": "run_ci_job.py",
+                "cmd": f"run_ci_job.py {job}",
+                "rc": 1,
+                "duration": round(time.time() - t0, 1),
+                "tail": traceback.format_exc().splitlines()[-35:],
+            }
+        )
+        print(f"UNHANDLED_CI_JOB_ERROR ({job}): {exc}", file=sys.stderr)
+        rc = 1
+    finally:
+        _write_live_ops_log(job_label, rc, time.time() - t0)
+    sys.exit(rc)
 
 
 if __name__ == "__main__":
