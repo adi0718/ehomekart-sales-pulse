@@ -20,8 +20,11 @@ from amazon_session_store import load_office_env
 
 def _run_py(script_name: str, args: list[str]) -> int:
     cmd = [sys.executable, str(SCRAPER_DIR / script_name), *args]
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     print("+", " ".join(cmd), flush=True)
-    proc = subprocess.run(cmd, cwd=str(ROOT_DIR))
+    proc = subprocess.run(cmd, cwd=str(ROOT_DIR), env=env)
     return proc.returncode
 
 
@@ -140,7 +143,8 @@ def job_oms() -> int:
         oms_rc = _run_py("sync_oms.py", ["--days", days])
         if oms_rc != 0:
             print(f"[WARN] OMSGuru sync failed (exit {oms_rc}); Flipkart sync will still run.")
-            _log_oms_expiry_throttled()
+            if oms_rc == 2:
+                _log_oms_expiry_throttled()
 
         if ev_name == "workflow_dispatch":
             sc_rc = _run_py("sync_amazon_sc.py", ["--days", "3", "--max-orders", "200"])

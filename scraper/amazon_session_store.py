@@ -28,7 +28,15 @@ OFFICE_PROFILES_ROOT = Path(r"C:\ehomekart-bot-profiles")
 
 
 def load_office_env(repo_env: Path | None = None) -> None:
-    """Load repo .env if present, plus C:\\ehomekart-runner\\.env on the Office PC."""
+    """Force UTF-8 stdio on Windows runners and load repo .env + C:\\ehomekart-runner\\.env."""
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     if repo_env and repo_env.exists():
         load_dotenv(repo_env)
     else:
