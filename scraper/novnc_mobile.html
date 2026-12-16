@@ -143,7 +143,7 @@
       <button id="backBtn" class="btn" type="button">⌫ Back</button>
       <button id="enterBtn" class="btn" type="button">⏎ Enter</button>
       <button id="clearBtn" class="btn warn" type="button">Clear Field</button>
-      <span class="hint">Supports phone autofill &amp; SMS OTP</span>
+      <span class="hint">Phone: use box above • Web: click page &amp; type directly</span>
     </div>
   </div>
 
@@ -187,7 +187,9 @@
       rfb.resizeSession = false;
 
       rfb.addEventListener('connect', () => {
-        setBadge('● Connected — Tap Amazon box & type above', 'ok');
+        setBadge('● Connected — Click box & type (Desktop keyboard or Mobile bar)', 'ok');
+        screenEl.focus();
+        rfb.focus();
       });
 
       rfb.addEventListener('disconnect', (e) => {
@@ -273,6 +275,14 @@
       rfb.sendKey(97, 'KeyA', false);
       rfb.sendKey(XK_Control_L, 'ControlLeft', false);
       setTimeout(() => sendSpecialKey(XK_BackSpace, 'Backspace'), 30);
+    });
+
+    screenEl.tabIndex = 0;
+    screenEl.addEventListener('pointerdown', () => {
+      if (document.activeElement === txtEl) {
+        txtEl.blur();
+      }
+      if (rfb) rfb.focus();
     });
 
     connect();

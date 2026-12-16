@@ -31,29 +31,35 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: 'scraper/requirements.txt'
+          cache-dependency-path: 'scraper/cloud_relogin.py'
 
-      - name: Cache Playwright browsers
-        id: playwright-cache
+      - name: Cache noVNC static UI
+        id: novnc-cache
         uses: actions/cache@v4
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('scraper/requirements.txt') }}
+          path: /tmp/novnc-release
+          key: novnc-v1.5.0
 
-      - name: Install remote browser dependencies & cloudflared
+      - name: Fast install remote screen dependencies
         run: |
-          pip install -r scraper/requirements.txt
-          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+          pip install -q playwright supabase python-dotenv websockify
+          if [ ! -x /usr/bin/google-chrome ]; then
             playwright install chromium --with-deps
-          else
-            playwright install-deps chromium
           fi
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends xvfb x11vnc novnc websockify curl
-          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared
-          chmod +x /tmp/cloudflared
+          if [ ! -f /tmp/novnc-release/vnc.html ]; then
+            mkdir -p /tmp/novnc-release
+            curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o /tmp/novnc.tgz
+            tar -xzf /tmp/novnc.tgz -C /tmp/novnc-release --strip-components=1
+          fi
+          MISSING_APT=""
+          command -v Xvfb >/dev/null 2>&1 || MISSING_APT="$MISSING_APT xvfb"
+          command -v x11vnc >/dev/null 2>&1 || MISSING_APT="$MISSING_APT x11vnc"
+          if [ -n "$MISSING_APT" ]; then
+            sudo apt-get update -qq -o Acquire::Languages=none
+            sudo apt-get install -y -qq --no-install-recommends $MISSING_APT
+          fi
 
-      - name: Start virtual display + noVNC tunnel & wait for phone login
+      - name: Start virtual display + multi-tunnel & wait for login
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -63,34 +69,86 @@ jobs:
           export DISPLAY=:99
           Xvfb :99 -screen 0 1024x768x24 -ac &
           XVFB_PID=$!
-          sleep 2
+          sleep 1
 
           x11vnc -display :99 -passwd "$VNC_PASS" -forever -shared -rfbport 5900 -bg -o /tmp/x11vnc.log
           rm -rf /tmp/novnc_web
-          cp -r /usr/share/novnc /tmp/novnc_web
+          cp -r /tmp/novnc-release /tmp/novnc_web
           cp scraper/novnc_mobile.html /tmp/novnc_web/mobile.html
           websockify --web=/tmp/novnc_web 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
           WS_PID=$!
 
-          /tmp/cloudflared tunnel --url http://localhost:6080 --no-autoupdate >/tmp/cf.log 2>&1 &
-          CF_PID=$!
-
           TUNNEL_URL=""
-          for i in $(seq 1 30); do
-            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -n 1 || true)
+          TUNNEL_PID=""
+
+          # 1) Primary: pinggy.io SSH HTTPS+WSS tunnel (instant, no rate-limit 429)
+          ssh -T -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -o ServerAliveInterval=25 -R0:localhost:6080 qr@a.pinggy.io >/tmp/pinggy.log 2>&1 &
+          TUNNEL_PID=$!
+          for i in $(seq 1 12); do
+            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.pinggy\.(link|io)' /tmp/pinggy.log | head -n 1 || true)
             if [ -n "$TUNNEL_URL" ]; then
               break
             fi
             sleep 1
           done
 
+          # 2) Fallback: localhost.run SSH HTTPS+WSS tunnel
           if [ -z "$TUNNEL_URL" ]; then
-            echo "::error::Could not establish cloudflared tunnel."
-            cat /tmp/cf.log || true
-            kill $CF_PID $WS_PID $XVFB_PID 2>/dev/null || true
+            kill $TUNNEL_PID 2>/dev/null || true
+            ssh -T -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -o ServerAliveInterval=25 -R 80:localhost:6080 nokey@localhost.run >/tmp/lhr.log 2>&1 &
+            TUNNEL_PID=$!
+            for i in $(seq 1 12); do
+              TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.lhr\.life' /tmp/lhr.log | head -n 1 || true)
+              if [ -n "$TUNNEL_URL" ]; then
+                break
+              fi
+              sleep 1
+            done
+          fi
+
+          # 3) Last resort: cloudflared quick tunnel
+          if [ -z "$TUNNEL_URL" ]; then
+            kill $TUNNEL_PID 2>/dev/null || true
+            curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared
+            chmod +x /tmp/cloudflared
+            /tmp/cloudflared tunnel --url http://localhost:6080 --no-autoupdate >/tmp/cf.log 2>&1 &
+            TUNNEL_PID=$!
+            for i in $(seq 1 20); do
+              TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -n 1 || true)
+              if [ -n "$TUNNEL_URL" ]; then
+                break
+              fi
+              sleep 1
+            done
+          fi
+
+          if [ -z "$TUNNEL_URL" ]; then
+            echo "::error::All tunnel providers failed."
+            cat /tmp/pinggy.log /tmp/lhr.log /tmp/cf.log 2>/dev/null || true
+            python - << 'PY'
+          import os
+          from datetime import datetime, timedelta, timezone
+          from supabase import create_client
+          c = create_client(os.environ['SUPABASE_URL'], os.environ['SUPABASE_SERVICE_ROLE_KEY'])
+          ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+          c.table('ads_budget_logs').insert({
+              'run_at': datetime.now(timezone.utc).isoformat(),
+              'run_date_ist': ist.strftime('%Y-%m-%d'),
+              'account_name': 'ehomekart AMS',
+              'mode': 'relogin',
+              'rule_label': 'Remote Login Error',
+              'budget_action': 'Tunnel Unavailable',
+              'campaigns_count': 0,
+              'status': 'error',
+              'message': 'Remote tunnel providers rate-limited right now. Tap Retry or use Browser Cookie Paste.',
+              'dry_run': False,
+          }).execute()
+          PY
+            kill $TUNNEL_PID $WS_PID $XVFB_PID 2>/dev/null || true
             exit 1
           fi
 
+          echo "Tunnel ready: $TUNNEL_URL"
           export RELOGIN_TUNNEL_URL="$TUNNEL_URL"
           export RELOGIN_VNC_PASSWORD="$VNC_PASS"
           export RELOGIN_TIMEOUT_SEC="240"
@@ -100,10 +158,10 @@ jobs:
           EXIT_CODE=$?
           set -e
 
-          kill $CF_PID $WS_PID $XVFB_PID 2>/dev/null || true
+          kill $TUNNEL_PID $WS_PID $XVFB_PID 2>/dev/null || true
           exit $EXIT_CODE
 
-      - name: Sync immediately after successful phone login
+      - name: Sync immediately after successful remote login
         if: success()
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

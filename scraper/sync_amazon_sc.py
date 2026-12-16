@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
-from amazon_session_store import load_amazon_session
+from amazon_session_store import load_amazon_session, save_amazon_session_to_supabase
 
 IST = ZoneInfo("Asia/Kolkata")
 SCRAPER_DIR = Path(__file__).resolve().parent
@@ -46,6 +46,12 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
         context = browser.new_context(
             storage_state=resolved_session,
             viewport={"width": 1366, "height": 860},
+            locale="en-IN",
+            timezone_id="Asia/Kolkata",
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
         )
         page = context.new_page()
 
@@ -116,6 +122,13 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
                 offset += len(batch)
                 if not batch or offset >= total:
                     break
+
+        try:
+            saved_bytes = save_amazon_session_to_supabase(context.storage_state())
+            if saved_bytes:
+                print(f"Persisted rolling Amazon cookies ({saved_bytes} bytes) from SC sync.")
+        except Exception as exc:
+            print(f"Note: could not persist rolling SC cookies: {exc}")
 
         browser.close()
 

@@ -17,6 +17,7 @@ interface AmazonSessionModalProps {
   open: boolean;
   onClose: () => void;
   activeWaitingLog: AdsBudgetLog | null;
+  latestReloginError?: AdsBudgetLog | null;
   onSessionUpdated: () => void;
 }
 
@@ -30,6 +31,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
   open,
   onClose,
   activeWaitingLog,
+  latestReloginError,
   onSessionUpdated,
 }) => {
   const [mode, setMode] = useState<ModalMode>('cloud');
@@ -55,9 +57,20 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
   useEffect(() => {
     if (activeWaitingLog && bootingSince) {
       setBootingSince(null);
-      setStatusMsg('Remote Amazon login screen is ready below! Tap Open Amazon Login Screen.');
+      setStatusMsg('Remote login screen is ready below! Tap Open Remote Login Screen.');
     }
   }, [activeWaitingLog, bootingSince]);
+
+  // Stop spinner immediately if cloud workflow logged an error after we started booting
+  useEffect(() => {
+    if (latestReloginError && bootingSince) {
+      const errMs = new Date(latestReloginError.run_at).getTime();
+      if (errMs >= bootingSince - 5000) {
+        setBootingSince(null);
+        setErrorMsg(latestReloginError.message || 'Could not start remote browser. Please retry or use Cookie Paste.');
+      }
+    }
+  }, [latestReloginError, bootingSince]);
 
   // Poll ads_budget_logs every 2.5s while modal is open (fallback when Supabase Realtime is off)
   useEffect(() => {
@@ -75,9 +88,9 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
     const tick = setInterval(() => {
       const secs = Math.floor((Date.now() - bootingSince) / 1000);
       setElapsedSec(secs);
-      if (secs > 120) {
+      if (secs > 150) {
         setBootingSince(null);
-        setErrorMsg('Cloud browser took too long to post link. Tap Start again or check Ads Bot log.');
+        setErrorMsg('Cloud browser took too long to post link. Tap Start again or use Browser Cookie Paste.');
       }
     }, 1000);
     return () => clearInterval(tick);
@@ -120,7 +133,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
       }
       setBootingSince(Date.now());
       setElapsedSec(0);
-      setStatusMsg('Cloud browser triggered (~45–60s to boot). Auto-checking every 2.5s...');
+      setStatusMsg('Cloud browser triggered (~15–25s to boot). Auto-checking every 2.5s...');
       onSessionUpdated();
     } catch (err: unknown) {
       setNeedsVercelSetup(true);
@@ -186,9 +199,9 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               <Smartphone className="w-4 h-4" />
             </span>
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Phone Re-Login</h3>
+              <h3 className="text-sm font-bold text-slate-900">Remote Re-Login (Phone &amp; Web)</h3>
               <p className="text-[11px] text-slate-500">
-                Refresh Amazon, Seller Flex or OMSGuru session directly from mobile
+                Refresh Amazon, Seller Flex or OMSGuru from phone or desktop browser
               </p>
             </div>
           </div>
@@ -245,7 +258,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               }`}
             >
               <Cloud className="w-3.5 h-3.5 text-blue-600" />
-              Cloud Browser (Any Phone)
+              Cloud Browser (Phone / Web)
             </button>
             <button
               type="button"
@@ -259,7 +272,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               }`}
             >
               <ClipboardPaste className="w-3.5 h-3.5 text-orange-600" />
-              Mises / Orion Cookie Paste
+              Cookie Paste (Instant &lt;5s)
             </button>
           </div>
         </div>
@@ -284,7 +297,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2 shadow-xs"
               >
                 <ExternalLink className="w-4 h-4" />
-                Open Remote Login Screen on Phone
+                Open Remote Login Screen (Phone / Web)
               </a>
             </div>
           )}
@@ -293,12 +306,12 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
             <div className="space-y-3">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-slate-700">
                 <div className="font-semibold text-slate-900">
-                  Zero-Extension Method (iPhone Safari / Android Chrome)
+                  Zero-Extension Method (Works on Phone &amp; Desktop Web)
                 </div>
                 <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
-                  <li>Tap <strong>Start 4-Min Cloud Login</strong> below (boots Chromium in ~45–60s).</li>
-                  <li>A green <strong>Open Amazon Login Screen</strong> button will pop up here automatically.</li>
-                  <li>Sign in with your {service === 'omsguru' ? 'OMSGuru' : service === 'sellerflex' ? 'Seller Flex (QNMP)' : 'Amazon'} credentials — cookies auto-save to Supabase!</li>
+                  <li>Tap <strong>Start 4-Min Cloud Login</strong> below (boots cached Chrome in ~15–25s).</li>
+                  <li>A green <strong>Open Remote Login Screen</strong> button pops up automatically.</li>
+                  <li>Sign in with your {service === 'omsguru' ? 'OMSGuru' : service === 'sellerflex' ? 'Seller Flex (QNMP)' : 'Amazon'} credentials (click page &amp; type on Web, or use top bar on Phone) — cookies auto-save!</li>
                 </ol>
               </div>
 
@@ -316,7 +329,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 {busy
                   ? 'Starting Cloud Browser...'
                   : bootingSince
-                  ? `Booting Cloud Browser (${elapsedSec}s / ~50s)...`
+                  ? `Booting Cloud Browser (${elapsedSec}s / ~20s)...`
                   : 'Start 4-Min Cloud Login'}
               </button>
 
@@ -344,11 +357,11 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
             <div className="space-y-3">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-slate-700">
                 <div className="font-semibold text-slate-900">
-                  Native Mobile IP Method (Zero Datacenter Challenge)
+                  Instant Browser Paste (Zero Cloud Wait — Desktop Web &amp; Mobile)
                 </div>
                 <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
                   <li>
-                    Install <strong>Mises Browser</strong> (Android) or <strong>Orion Browser</strong> (iPhone) + the free <strong>Cookie-Editor</strong> extension.
+                    Use <strong>Chrome / Edge Desktop</strong> or <strong>Mises / Orion Mobile</strong> with the free <strong>Cookie-Editor</strong> extension.
                   </li>
                   <li>
                     Sign in to <strong>{service === 'omsguru' ? 'client.omsguru.com' : service === 'sellerflex' ? 'sellerflex.amazon.in' : 'advertising.amazon.in'}</strong> inside that browser.

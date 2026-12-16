@@ -65,8 +65,9 @@ jobs:
           echo "Running sync with --days $SYNC_DAYS"
           python scraper/sync_oms.py --days "$SYNC_DAYS"
 
-      - name: Run Amazon Seller Central sync (optional)
+      - name: Run Amazon Seller Central sync (manual or 30m fallback; scheduled runs run inside Ads workflow)
         id: amazon_sc
+        if: github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

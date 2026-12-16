@@ -135,11 +135,23 @@ def main() -> None:
 
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=False)
+            launch_kwargs: dict = {
+                "headless": False,
+                "args": ["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            }
+            for chrome_bin in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"):
+                if Path(chrome_bin).exists():
+                    launch_kwargs["executable_path"] = chrome_bin
+                    break
+            browser = p.chromium.launch(**launch_kwargs)
             context = browser.new_context(
                 viewport={"width": 1000, "height": 740},
                 locale="en-IN",
                 timezone_id="Asia/Kolkata",
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
             )
             page = context.new_page()
             page.goto(start_url, wait_until="domcontentloaded", timeout=60000)

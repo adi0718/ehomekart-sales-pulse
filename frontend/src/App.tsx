@@ -231,6 +231,12 @@ export function App() {
     );
   }, [adsLogs]);
 
+  const latestReloginError = useMemo(() => {
+    return (
+      adsLogs.find((l) => l.mode === 'relogin' && l.status === 'error') || null
+    );
+  }, [adsLogs]);
+
   const amazonSessionNeedsRefresh = useMemo(() => {
     const latest = adsLogs.find((l) => !l.dry_run);
     if (!latest || latest.status !== 'error') return false;
@@ -507,7 +513,7 @@ export function App() {
               onClick={() => setPhoneLoginOpen(true)}
               className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
             >
-              {activeWaitingLoginLog ? 'Open Login Link' : 'Re-Login from Phone'}
+              {activeWaitingLoginLog ? 'Open Login Link' : 'Re-Login (Phone / Web)'}
             </button>
           </div>
         )}
@@ -582,6 +588,7 @@ export function App() {
         open={phoneLoginOpen}
         onClose={() => setPhoneLoginOpen(false)}
         activeWaitingLog={activeWaitingLoginLog}
+        latestReloginError={latestReloginError}
         onSessionUpdated={refreshAdsLogsOnly}
       />
 

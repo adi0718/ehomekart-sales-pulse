@@ -87,6 +87,15 @@ jobs:
           echo "Running Amazon Ads Budget Bot mode=$MODE $EXTRA_ARGS"
           python scraper/ads_budget_bot.py --mode "$MODE" $EXTRA_ARGS
 
+      - name: Sync Seller Central orders in same session/IP
+        if: success() && github.event.inputs.dry_run != 'true'
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
+        run: python scraper/sync_amazon_sc.py --days 3 --max-orders 200
+
       - name: Clean up temporary session file
         if: always()
-        run: rm -f scraper/_tmp_ads_session.json scraper/amazon_session.json
+        run: rm -f scraper/_tmp_ads_session.json scraper/_tmp_sc_session.json scraper/amazon_session.json
