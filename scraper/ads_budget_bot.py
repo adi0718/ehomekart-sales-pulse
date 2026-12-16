@@ -68,7 +68,7 @@ def resolve_effective_mode_and_pct(
             "(only allowed 12:00–12:45 AM IST unless --force-reset); running boost instead."
         )
     if requested_mode == "auto":
-        if dt.hour == 0 and 1 <= dt.minute <= 30:
+        if (dt.hour == 0 and dt.minute >= 1) or (dt.hour == 1 and dt.minute <= 30):
             return "reset", 0.0, "Midnight Reset (₹100)"
     pct = boost_pct_override if boost_pct_override is not None else (10.0 if dt.hour < 14 else 6.0)
     pct_str = f"{int(pct)}" if float(pct).is_integer() else f"{pct}"
@@ -396,42 +396,94 @@ def _is_portfolio_check_due(min_interval_minutes: int = 115) -> bool:
         return True
 
 
-def _scan_budgeted_portfolios(page: Page) -> list[dict[str, Any]]:
-    return page.evaluate(
-        """() => {
-            const inputs = Array.from(document.querySelectorAll('input[aria-label="enter amount in ₹"]'))
-                .filter(inp => inp.readOnly || (inp.id || '').includes('currency_renderer_input'));
-            const nameLinks = Array.from(document.querySelectorAll('a'))
-                .map(a => ({ text: (a.innerText || '').trim(), r: a.getBoundingClientRect() }))
-                .filter(x => x.text && x.r.width > 0 && x.r.left < 500 && x.r.top > 250);
-            const statusEls = Array.from(document.querySelectorAll('span, div'))
-                .map(el => ({ text: (el.innerText || '').trim(), r: el.getBoundingClientRect() }))
-                .filter(x => x.r.width > 0 && x.r.left >= 300 && x.r.left <= 650 && x.r.top > 250 && x.text && x.text.length < 60 && !x.text.includes('\\n'));
+def _is_signin_url(url: str) -> bool:
+    u = (url or "").lower()
+    return any(tok in u for tok in ("/ap/signin", "/ap/mfa", "/ap/cvf", "/ap/challenge", "signin"))
 
-            return inputs.map((inp, idx) => {
-                const ir = inp.getBoundingClientRect();
-                let bestName = `Portfolio #${idx + 1}`;
-                let bestDy = 999;
-                for (const nl of nameLinks) {
-                    const dy = Math.abs(nl.r.top - ir.top);
-                    if (dy < 22 && dy < bestDy) {
-                        bestDy = dy;
-                        bestName = nl.text;
+
+def _scan_budgeted_portfolios(page: Page) -> list[dict[str, Any]]:
+    """Scroll AG-Grid viewport to capture ALL budgeted portfolios (even >15) via row-index."""
+    try:
+        ensure_300_results_per_page(page)
+    except Exception:
+        pass
+    collected: dict[str, dict[str, Any]] = {}
+
+    def _harvest_visible() -> list[dict[str, Any]]:
+        return page.evaluate(
+            """() => {
+                const rowsByIdx = new Map();
+                for (const row of document.querySelectorAll('[role="row"][row-index]')) {
+                    const rIdx = row.getAttribute('row-index');
+                    if (rIdx === null) continue;
+                    if (!rowsByIdx.has(rIdx)) rowsByIdx.set(rIdx, []);
+                    rowsByIdx.get(rIdx).push(row);
+                }
+                const out = [];
+                for (const [rIdx, els] of rowsByIdx.entries()) {
+                    let inputEl = null;
+                    let name = '';
+                    const statuses = [];
+                    for (const el of els) {
+                        const inp = el.querySelector('input[aria-label="enter amount in ₹"]');
+                        if (inp && (inp.readOnly || (inp.id || '').includes('currency_renderer_input'))) {
+                            inputEl = inp;
+                        }
+                        const link = el.querySelector('a');
+                        if (link && (link.innerText || '').trim() && !name) {
+                            name = link.innerText.trim();
+                        }
+                        for (const cell of el.querySelectorAll('[role="gridcell"]')) {
+                            const t = (cell.innerText || '').replace(/\\s+/g, ' ').trim();
+                            if (t && t.length < 80) statuses.push(t);
+                        }
+                    }
+                    if (inputEl) {
+                        out.push({
+                            rowIndex: rIdx,
+                            inputId: inputEl.id || '',
+                            name: name || `Portfolio #${Number(rIdx) + 1}`,
+                            statuses,
+                            value: (inputEl.value || '').trim(),
+                        });
                     }
                 }
-                const rowStatuses = statusEls
-                    .filter(s => Math.abs(s.r.top - ir.top) < 22)
-                    .map(s => s.text);
-                return {
-                    index: idx,
-                    inputId: inp.id || '',
-                    name: bestName,
-                    statuses: rowStatuses,
-                    value: (inp.value || '').trim(),
-                };
-            });
-        }"""
-    )
+                return out;
+            }"""
+        )
+
+    for scroll_top in (0, 400, 800, 1200, 1600, 2000):
+        page.evaluate(
+            """(y) => {
+                const vp = document.querySelector('.ag-body-viewport');
+                if (vp) vp.scrollTop = y;
+            }""",
+            scroll_top,
+        )
+        page.wait_for_timeout(350)
+        for item in _harvest_visible():
+            collected[str(item["rowIndex"])] = item
+
+    page.evaluate("() => { const vp = document.querySelector('.ag-body-viewport'); if (vp) vp.scrollTop = 0; }")
+    return sorted(collected.values(), key=lambda x: int(x.get("rowIndex") or 0))
+
+
+def _scroll_grid_until_input(page: Page, inp_id: str, row_idx: str) -> None:
+    """Ensure virtualized AG-Grid row/input is mounted in the DOM before clicking."""
+    target_sel = f'[id="{inp_id}"]' if inp_id else f'[role="row"][row-index="{row_idx}"] input[aria-label="enter amount in ₹"]'
+    if page.locator(target_sel).count() > 0:
+        return
+    for scroll_top in (0, 350, 700, 1050, 1400, 1750, 2100):
+        page.evaluate(
+            """(y) => {
+                const vp = document.querySelector('.ag-body-viewport');
+                if (vp) vp.scrollTop = y;
+            }""",
+            scroll_top,
+        )
+        page.wait_for_timeout(250)
+        if page.locator(target_sel).count() > 0:
+            return
 
 
 def _run_portfolio_check_on_page(
@@ -443,147 +495,134 @@ def _run_portfolio_check_on_page(
 ) -> int:
     """Navigate to Amazon Ads Portfolios page and boost any Out-of-budget / Not-delivering portfolio cap by +₹300."""
     rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
-    action_desc = f"Increase out-of-budget portfolios by ₹{int(portfolio_inc)}"
     updated_names: list[str] = []
 
+    page.goto(PORTFOLIOS_URL, wait_until="domcontentloaded", timeout=60000)
     try:
-        page.goto(PORTFOLIOS_URL, wait_until="domcontentloaded", timeout=60000)
-        try:
-            page.wait_for_load_state("networkidle", timeout=20000)
-        except PlaywrightTimeoutError:
-            pass
-        page.wait_for_timeout(2500)
+        page.wait_for_load_state("networkidle", timeout=20000)
+    except PlaywrightTimeoutError:
+        pass
+    page.wait_for_timeout(2500)
 
-        if "/ap/signin" in page.url or "signin" in page.url.lower():
-            raise RuntimeError("Amazon Ads session expired (redirected to Sign In) on Portfolios page.")
+    if _is_signin_url(page.url) or page.locator("input[type='password']").count() > 0:
+        raise RuntimeError("Amazon Ads session expired (redirected to Sign In) on Portfolios page.")
 
-        ensure_target_account(page, TARGET_ACCOUNT)
+    ensure_target_account(page, TARGET_ACCOUNT)
 
-        rows = _scan_budgeted_portfolios(page)
-        oob_rows = [
-            r
-            for r in rows
-            if any(
-                ("out of budget" in s.lower() or "portfolio not delivering" in s.lower())
-                and "ended" not in s.lower()
-                for s in r.get("statuses", [])
-            )
-        ]
-        total_portfolios_txt = page.evaluate(
-            """() => (document.body?.innerText || '').match(/Total:\\s*(\\d+)/i)?.[1] || ''"""
+    rows = _scan_budgeted_portfolios(page)
+    oob_rows = [
+        r
+        for r in rows
+        if any(
+            ("out of budget" in s.lower() or "portfolio not delivering" in s.lower())
+            and "ended" not in s.lower()
+            and "paused" not in s.lower()
+            for s in r.get("statuses", [])
         )
-        total_hint = f" (of {total_portfolios_txt} total)" if total_portfolios_txt else ""
-        print(f"[portfolio] Scanned {len(rows)} budgeted portfolios{total_hint}; OOB/not-delivering={len(oob_rows)}")
+    ]
+    total_portfolios_txt = page.evaluate(
+        """() => (document.body?.innerText || '').match(/Total:\\s*(\\d+)/i)?.[1] || ''"""
+    )
+    total_hint = f" (of {total_portfolios_txt} total)" if total_portfolios_txt else ""
+    print(f"[portfolio] Scanned {len(rows)} budgeted portfolios{total_hint}; OOB/not-delivering={len(oob_rows)}")
 
-        oob_names = [str(r["name"]) for r in oob_rows]
-        for loop_idx, target_name in enumerate(oob_names):
-            # Re-scan fresh before editing subsequent rows in case Amazon Ads re-sorted the table after Save
-            fresh_rows = rows if loop_idx == 0 else _scan_budgeted_portfolios(page)
-            matched_row = next((x for x in fresh_rows if x.get("name") == target_name), None)
-            if not matched_row:
-                print(f"Portfolio '{target_name}' no longer present after table refresh; skipping.")
-                continue
+    oob_names = [str(r["name"]) for r in oob_rows]
+    for loop_idx, target_name in enumerate(oob_names):
+        fresh_rows = rows if loop_idx == 0 else _scan_budgeted_portfolios(page)
+        matched_row = next((x for x in fresh_rows if x.get("name") == target_name), None)
+        if not matched_row:
+            print(f"Portfolio '{target_name}' no longer present after table refresh; skipping.")
+            continue
 
-            raw_val = str(matched_row.get("value") or "").replace(",", "").strip()
+        raw_val = re.sub(r"[^0-9.]", "", str(matched_row.get("value") or ""))
+        try:
+            old_amt = float(raw_val)
+        except ValueError:
+            print(f"Skipping '{target_name}' with unparseable budget '{matched_row.get('value')}'")
+            continue
+
+        new_amt = int(round(old_amt + portfolio_inc))
+        inp_id = str(matched_row.get("inputId") or "")
+        row_idx = str(matched_row.get("rowIndex") or loop_idx)
+        _scroll_grid_until_input(page, inp_id, row_idx)
+        cell_loc = (
+            page.locator(f'[id="{inp_id}"]')
+            if inp_id
+            else page.locator(f'[role="row"][row-index="{row_idx}"] input[aria-label="enter amount in ₹"]').first
+        )
+        cell_loc.scroll_into_view_if_needed()
+        page.wait_for_timeout(300)
+        cell_loc.click()
+        page.wait_for_timeout(600)
+
+        edit_id = inp_id.replace("currency_renderer_input", "currency-renderer-editable-input") if inp_id else ""
+        edit_loc = (
+            page.locator(f'[id="{edit_id}"]')
+            if edit_id and edit_id != inp_id
+            else page.locator('input[aria-label="enter amount in ₹"]:not([readonly])').first
+        )
+        try:
+            edit_loc.wait_for(state="visible", timeout=4000)
+        except PlaywrightTimeoutError:
+            cell_loc.click(force=True)
+            edit_loc = page.locator('input[aria-label="enter amount in ₹"]:not([readonly])').first
+            edit_loc.wait_for(state="visible", timeout=8000)
+
+        edit_loc.fill("")
+        edit_loc.fill(str(new_amt))
+        page.wait_for_timeout(300)
+
+        if dry_run:
+            shot = ROOT_DIR / "Data_and_CSVs" / "dry_run_portfolio.png"
+            shot.parent.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(shot))
+            cancel_btn = page.get_by_role("button", name=re.compile(r"^Cancel$", re.I)).first
+            if cancel_btn.count() > 0:
+                cancel_btn.click()
             try:
-                old_amt = float(raw_val)
-            except ValueError:
-                print(f"Skipping '{target_name}' with unparseable budget '{raw_val}'")
-                continue
-
-            new_amt = int(round(old_amt + portfolio_inc))
-            inp_id = str(matched_row.get("inputId") or "")
-            cell_loc = (
-                page.locator(f'[id="{inp_id}"]')
-                if inp_id
-                else page.locator('input[aria-label="enter amount in ₹"][readonly]').nth(int(matched_row["index"]))
-            )
-            cell_loc.scroll_into_view_if_needed()
-            page.wait_for_timeout(300)
-            cell_loc.click()
-            page.wait_for_timeout(600)
-
-            edit_id = inp_id.replace("currency_renderer_input", "currency-renderer-editable-input") if inp_id else ""
-            edit_loc = (
-                page.locator(f'[id="{edit_id}"]')
-                if edit_id and edit_id != inp_id
-                else page.locator('input[aria-label="enter amount in ₹"]:not([readonly])').first
-            )
-            try:
-                edit_loc.wait_for(state="visible", timeout=4000)
-            except PlaywrightTimeoutError:
-                # Retry click once if AG Grid cell activation missed during redraw
-                cell_loc.click(force=True)
-                edit_loc = page.locator('input[aria-label="enter amount in ₹"]:not([readonly])').first
-                edit_loc.wait_for(state="visible", timeout=8000)
-
-            edit_loc.fill("")
-            edit_loc.fill(str(new_amt))
-            page.wait_for_timeout(300)
-
-            if dry_run:
-                shot = ROOT_DIR / "Data_and_CSVs" / "dry_run_portfolio.png"
-                shot.parent.mkdir(parents=True, exist_ok=True)
-                page.screenshot(path=str(shot))
-                cancel_btn = page.get_by_role("button", name=re.compile(r"^Cancel$", re.I)).first
-                if cancel_btn.count() > 0:
-                    cancel_btn.click()
-                try:
-                    edit_loc.wait_for(state="hidden", timeout=5000)
-                except Exception:
-                    page.keyboard.press("Escape")
-                    page.wait_for_timeout(400)
-                print(f"DRY RUN [portfolio]: '{target_name}' ₹{int(old_amt)} -> ₹{new_amt}")
-                updated_names.append(f"{target_name} (₹{int(old_amt)}→₹{new_amt})")
-                continue
-
-            save_btn = page.get_by_role("button", name=re.compile(r"^Save$", re.I)).first
-            save_btn.wait_for(state="visible", timeout=8000)
-            save_btn.click()
-            save_btn.wait_for(state="hidden", timeout=15000)
-            page.wait_for_timeout(1500)
-            print(f"SUCCESS [portfolio]: '{target_name}' ₹{int(old_amt)} -> ₹{new_amt}")
+                edit_loc.wait_for(state="hidden", timeout=5000)
+            except Exception:
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(400)
+            print(f"DRY RUN [portfolio]: '{target_name}' ₹{int(old_amt)} -> ₹{new_amt}")
             updated_names.append(f"{target_name} (₹{int(old_amt)}→₹{new_amt})")
+            continue
 
-        ist_hhmm = now_ist().strftime("%I:%M %p IST").lstrip("0")
-        if not oob_rows:
-            msg = f"Checked {len(rows)} budgeted portfolios{total_hint} at {ist_hhmm} — 0 out of budget / not delivering."
-            if not dry_run or record_log:
-                log_to_supabase(
-                    mode="portfolio",
-                    rule_label=rule_label,
-                    budget_action="Checked Portfolios (0 OOB)",
-                    campaigns_count=0,
-                    status="dry_run" if dry_run else "no_action",
-                    message=msg,
-                    dry_run=dry_run,
-                )
-        else:
-            joined = ", ".join(updated_names[:6])
-            msg = f"Boosted {len(updated_names)} out-of-budget portfolio(s) by +₹{int(portfolio_inc)} at {ist_hhmm}: {joined}"
-            if not dry_run or record_log:
-                log_to_supabase(
-                    mode="portfolio",
-                    rule_label=rule_label,
-                    budget_action=f"+₹{int(portfolio_inc)} OOB Portfolios",
-                    campaigns_count=len(updated_names),
-                    status="dry_run" if dry_run else "success",
-                    message=msg,
-                    dry_run=dry_run,
-                )
-        return len(updated_names)
-    except Exception as exc:
+        save_btn = page.get_by_role("button", name=re.compile(r"^Save$", re.I)).first
+        save_btn.wait_for(state="visible", timeout=8000)
+        save_btn.click()
+        save_btn.wait_for(state="hidden", timeout=15000)
+        page.wait_for_timeout(1500)
+        print(f"SUCCESS [portfolio]: '{target_name}' ₹{int(old_amt)} -> ₹{new_amt}")
+        updated_names.append(f"{target_name} (₹{int(old_amt)}→₹{new_amt})")
+
+    ist_hhmm = now_ist().strftime("%I:%M %p IST").lstrip("0")
+    if not oob_rows:
+        msg = f"Checked {len(rows)} budgeted portfolios{total_hint} at {ist_hhmm} — 0 out of budget / not delivering."
         if not dry_run or record_log:
             log_to_supabase(
                 mode="portfolio",
                 rule_label=rule_label,
-                budget_action=action_desc,
-                campaigns_count=len(updated_names),
-                status="error",
-                message=str(exc)[:400],
+                budget_action="Checked Portfolios (0 OOB)",
+                campaigns_count=0,
+                status="dry_run" if dry_run else "no_action",
+                message=msg,
                 dry_run=dry_run,
             )
-        raise
+    else:
+        joined = ", ".join(updated_names[:6])
+        msg = f"Boosted {len(updated_names)} out-of-budget portfolio(s) by +₹{int(portfolio_inc)} at {ist_hhmm}: {joined}"
+        if not dry_run or record_log:
+            log_to_supabase(
+                mode="portfolio",
+                rule_label=rule_label,
+                budget_action=f"+₹{int(portfolio_inc)} OOB Portfolios",
+                campaigns_count=len(updated_names),
+                status="dry_run" if dry_run else "success",
+                message=msg,
+                dry_run=dry_run,
+            )
+    return len(updated_names)
 
 
 def _has_reset_run_today_ist() -> bool:
@@ -682,9 +721,9 @@ def run(
                 except PlaywrightTimeoutError:
                     pass
 
-                if "/ap/signin" in page.url or "signin" in page.url.lower():
+                if _is_signin_url(page.url) or page.locator("input[type='password']").count() > 0:
                     raise RuntimeError(
-                        "Amazon Ads session expired (redirected to Sign In). Use Phone Re-Login or Refresh Session."
+                        "Amazon Ads session expired (redirected to Sign In). Use Portal Re-Login -> Amazon Ads / Seller Central."
                     )
 
                 ensure_target_account(page, TARGET_ACCOUNT)
@@ -711,6 +750,9 @@ def run(
                             dry_run=dry_run,
                         )
                     if with_portfolio_if_due and _is_portfolio_check_due():
+                        mode = "portfolio"
+                        rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
+                        action_desc = f"Increase out-of-budget portfolios by ₹{int(portfolio_inc)}"
                         _run_portfolio_check_on_page(
                             page,
                             portfolio_inc=portfolio_inc,
@@ -753,6 +795,9 @@ def run(
                         dry_run=dry_run,
                     )
                 if with_portfolio_if_due and _is_portfolio_check_due():
+                    mode = "portfolio"
+                    rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
+                    action_desc = f"Increase out-of-budget portfolios by ₹{int(portfolio_inc)}"
                     _run_portfolio_check_on_page(
                         page,
                         portfolio_inc=portfolio_inc,

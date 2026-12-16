@@ -188,18 +188,26 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [actionBanner, setActionBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const configRevRef = useRef<number>(0);
+  const saveInFlightRef = useRef<number>(0);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingMetaRef = useRef<{ mode: string; accountKw?: string } | null>(null);
 
   const loadConfig = useCallback(async () => {
     if (isDemoMode || !session?.access_token) return;
+    if (saveInFlightRef.current > 0) return;
+    const revAtStart = configRevRef.current;
     try {
       const resp = await fetch('/api/order-actions', {
         headers: { Authorization: `Bearer ${session.access_token}` },
       });
       if (!resp.ok) return;
       const data = await resp.json();
-      if (data?.config) setConfig(data.config);
+      if (data?.config && revAtStart === configRevRef.current && saveInFlightRef.current === 0) {
+        setConfig(data.config);
+        setDirtySchedule(false);
+      }
       if (typeof data?.hasGithubPat === 'boolean') setHasGithubPat(data.hasGithubPat);
-      setDirtySchedule(false);
     } catch {
       // ignore blip
     }
@@ -211,14 +219,24 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
 
   const latestLogId = logs[0]?.id || 0;
   useEffect(() => {
-    // Keep KPI cards synced whenever a new Realtime log row lands
-    if (latestLogId > 0) {
+    // Keep KPI cards synced whenever a new Realtime log row lands (only if no local save is in-flight)
+    if (latestLogId > 0 && saveInFlightRef.current === 0) {
       loadConfig();
     }
     if (!pendingAction) return;
-    const newer = logs.find((l) => l.id > pendingBaselineId);
+    const expected = pendingMetaRef.current;
+    const newer = logs.find((l) => {
+      if (l.id <= pendingBaselineId) return false;
+      if (!expected) return true;
+      if (l.mode !== expected.mode) return false;
+      if (expected.accountKw) {
+        return String(l.account_name || '').toLowerCase().includes(expected.accountKw);
+      }
+      return true;
+    });
     if (newer) {
       setPendingAction(null);
+      pendingMetaRef.current = null;
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -305,6 +323,21 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         setActionBanner({ tone: 'ok', text: data.message });
       }
       if (actionKey !== 'save_config') {
+        const ch = String(payload.channel || '').toLowerCase();
+        const chKw =
+          ch === 'fc' || ch === 'firstcry'
+            ? 'firstcry'
+            : ch === 'df'
+            ? 'df'
+            : ch === 'flipkart' || ch === 'fk'
+            ? 'flipkart'
+            : ch === 'flex'
+            ? 'flex'
+            : undefined;
+        pendingMetaRef.current = {
+          mode: actionKey.startsWith('sellerflex') ? 'sellerflex_pick' : 'oms_process',
+          accountKw: chKw,
+        };
         setPendingBaselineId(maxIdBefore);
         setPendingAction(actionKey);
         if (pollTimerRef.current) clearInterval(pollTimerRef.current);
@@ -318,6 +351,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               clearInterval(pollTimerRef.current);
               pollTimerRef.current = null;
             }
+            pendingMetaRef.current = null;
             setPendingAction(null);
           }
         }, 5000);
@@ -334,16 +368,48 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   };
 
   const persistConfig = (nextCfg: OrderAutomationConfig, toastText?: string) => {
+    const rev = ++configRevRef.current;
     setConfig(nextCfg);
-    callOrderApi(
-      'save_config',
-      {
-        action: 'save_config',
-        sellerflex_dates: nextCfg.sellerflex_dates,
-        channels: nextCfg.channels,
-      },
-      { silentBanner: !toastText }
-    );
+    saveInFlightRef.current += 1;
+
+    saveChainRef.current = saveChainRef.current
+      .then(async () => {
+        if (isDemoMode || !session?.access_token) return;
+        const resp = await fetch('/api/order-actions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            action: 'save_config',
+            sellerflex_dates: nextCfg.sellerflex_dates,
+            channels: nextCfg.channels,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          setActionBanner({
+            tone: 'err',
+            text: data?.message || data?.error || `Save failed (HTTP ${resp.status})`,
+          });
+          return;
+        }
+        if (data?.config && rev === configRevRef.current) {
+          setConfig(data.config);
+          setDirtySchedule(false);
+          if (toastText) setActionBanner({ tone: 'ok', text: toastText });
+        }
+      })
+      .catch((err: unknown) => {
+        setActionBanner({
+          tone: 'err',
+          text: err instanceof Error ? err.message : 'Network error saving config.',
+        });
+      })
+      .finally(() => {
+        saveInFlightRef.current = Math.max(0, saveInFlightRef.current - 1);
+      });
   };
 
   const now = new Date();

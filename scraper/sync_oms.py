@@ -266,14 +266,18 @@ def _trigger_export_and_download(page: Any, export_url: str, notifications_url: 
         raise RuntimeError(f"Timed out waiting for OMSGuru {tag} download: {exc}") from exc
 
 
-def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> list[Path]:
+def fetch_omsguru_exports(
+    session_path: Path, days: int, download_dir: Path, scan_counts: bool = False
+) -> list[Path]:
     """Use headless Playwright + saved session to download All Orders and New Orders exports."""
     import json
     from urllib.parse import quote
     from playwright.sync_api import sync_playwright
 
     now_ist = datetime.now(IST)
-    start_ist = (now_ist - timedelta(days=max(days - 1, 0))).replace(
+    # Between 00:00 and 00:30 IST include yesterday too so 23:55-23:59 IST orders aren't skipped
+    effective_days = max(days, 2) if (now_ist.hour == 0 and now_ist.minute <= 30) else days
+    start_ist = (now_ist - timedelta(days=max(effective_days - 1, 0))).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
     from_str = start_ist.strftime("%m/%d/%Y %I:%M %p")
@@ -304,68 +308,79 @@ def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> 
             sys.exit(2)
         page = context.pages[0] if context.pages else context.new_page()
         page.on("dialog", lambda dialog: dialog.accept())
-
-        page.goto(OMSGURU_ORDERS_URL, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(2000)
-
-        current_url = page.url.lower()
-        login_visible = page.locator("input[type='password']").count() > 0
-        if "login" in current_url or "signin" in current_url or login_visible:
-            close_portal_context(browser, context, persist_cloud=False)
-            print(
-                "SESSION_EXPIRED: OMSGuru redirected to login screen. "
-                "Please re-run scraper/save_session.py and update the OMS_SESSION_JSON secret.",
-                file=sys.stderr,
-            )
-            sys.exit(2)
-
-        # Select active warehouse if OMSGuru defaults to "Show Data For All Warehouses" (-1)
-        wh_selected = page.evaluate("""() => {
-            const sel = document.getElementById('warehouseSelector');
-            if (!sel || sel.value !== '-1') return false;
-            const opt = Array.from(sel.options).find(o => o.value && o.value !== '-1');
-            if (!opt) return false;
-            if (window.jQuery) {
-                window.jQuery('#warehouseSelector').val(opt.value).trigger('change');
-            } else {
-                sel.value = opt.value;
-                sel.dispatchEvent(new Event('change', { bubbles: true }));
-            }
-            return true;
-        }""")
-        if wh_selected:
-            page.wait_for_timeout(4000)
-
-        # Trigger "Fetch New Orders" on New tab so OMSGuru pulls latest channel orders first
-        try:
-            page.goto(new_orders_url, wait_until="domcontentloaded", timeout=60000)
-            fetch_btn = page.locator("button:has-text('Fetch New Orders'), a:has-text('Fetch New Orders')").first
-            if fetch_btn.count() > 0 and fetch_btn.is_visible():
-                fetch_btn.click()
-                print("Triggered OMSGuru 'Fetch New Orders'...")
-                page.wait_for_timeout(6000)
-        except Exception as exc:
-            print(f"[WARN] Could not trigger Fetch New Orders (continuing): {exc}")
-
+        logged_in_ok = False
         downloaded: list[Path] = []
-        downloaded.append(
-            _trigger_export_and_download(page, filtered_orders_url, notifications_url, download_dir, "all_orders")
-        )
         try:
-            downloaded.append(
-                _trigger_export_and_download(page, new_orders_url, notifications_url, download_dir, "new_orders")
-            )
-        except Exception as exc:
-            print(f"[WARN] Could not export New Orders tab (continuing with All Orders): {exc}")
+            page.goto(OMSGURU_ORDERS_URL, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(2000)
 
-        close_portal_context(
-            browser,
-            context,
-            cloud_object_name=OMS_OBJECT_NAME,
-            domain_filter="omsguru",
-            profile_dir=profile_dir,
-            persist_cloud=True,
-        )
+            current_url = page.url.lower()
+            login_visible = page.locator("input[type='password']").count() > 0
+            if "login" in current_url or "signin" in current_url or login_visible:
+                print(
+                    "SESSION_EXPIRED: OMSGuru redirected to login screen. "
+                    "Please re-run scraper/save_session.py and update the OMS_SESSION_JSON secret.",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+
+            logged_in_ok = True
+
+            # Select active warehouse if OMSGuru defaults to "Show Data For All Warehouses" (-1)
+            wh_selected = page.evaluate("""() => {
+                const sel = document.getElementById('warehouseSelector');
+                if (!sel || sel.value !== '-1') return false;
+                const opt = Array.from(sel.options).find(o => o.value && o.value !== '-1');
+                if (!opt) return false;
+                if (window.jQuery) {
+                    window.jQuery('#warehouseSelector').val(opt.value).trigger('change');
+                } else {
+                    sel.value = opt.value;
+                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+                return true;
+            }""")
+            if wh_selected:
+                page.wait_for_timeout(4000)
+
+            # Trigger "Fetch New Orders" on New tab so OMSGuru pulls latest channel orders first
+            try:
+                page.goto(new_orders_url, wait_until="domcontentloaded", timeout=60000)
+                fetch_btn = page.locator("button:has-text('Fetch New Orders'), a:has-text('Fetch New Orders')").first
+                if fetch_btn.count() > 0 and fetch_btn.is_visible():
+                    fetch_btn.click()
+                    print("Triggered OMSGuru 'Fetch New Orders'...")
+                    page.wait_for_timeout(6000)
+            except Exception as exc:
+                print(f"[WARN] Could not trigger Fetch New Orders (continuing): {exc}")
+
+            downloaded.append(
+                _trigger_export_and_download(page, filtered_orders_url, notifications_url, download_dir, "all_orders")
+            )
+            try:
+                downloaded.append(
+                    _trigger_export_and_download(page, new_orders_url, notifications_url, download_dir, "new_orders")
+                )
+            except Exception as exc:
+                print(f"[WARN] Could not export New Orders tab (continuing with All Orders): {exc}")
+
+            if scan_counts:
+                try:
+                    from oms_process_orders import scan_all_channel_counts
+
+                    counts = scan_all_channel_counts(page)
+                    print(f"Scanned KPI counts inside sync_oms: {counts}")
+                except Exception as sc_exc:
+                    print(f"[WARN] Inline KPI count scan failed (non-fatal): {sc_exc}")
+        finally:
+            close_portal_context(
+                browser,
+                context,
+                cloud_object_name=OMS_OBJECT_NAME,
+                domain_filter="omsguru",
+                profile_dir=profile_dir,
+                persist_cloud=logged_in_ok,
+            )
         return downloaded
 
 
@@ -487,6 +502,7 @@ def main() -> None:
     parser.add_argument("--days", type=int, default=1, help="Number of days to fetch (default: 1 = today)")
     parser.add_argument("--session", type=str, default=str(DEFAULT_SESSION_PATH), help="Path to oms_session.json")
     parser.add_argument("--dry-run", action="store_true", help="Parse and summarize without upserting to Supabase")
+    parser.add_argument("--scan-counts", action="store_true", help="Scan OMSGuru KPI counts in the same browser session")
     args = parser.parse_args()
 
     if args.local_file:
@@ -494,7 +510,9 @@ def main() -> None:
         df = read_oms_export(export_path)
     else:
         with tempfile.TemporaryDirectory() as tmpdir:
-            export_paths = fetch_omsguru_exports(Path(args.session), args.days, Path(tmpdir))
+            export_paths = fetch_omsguru_exports(
+                Path(args.session), args.days, Path(tmpdir), scan_counts=args.scan_counts
+            )
             dfs = [read_oms_export(p) for p in export_paths]
             df = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
 

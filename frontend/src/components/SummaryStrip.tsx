@@ -85,7 +85,9 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
       else if (!isCancelledOrReturned(status)) {
         unfulfilled += 1;
         if (o.sla_date) {
-          const slaTs = new Date(o.sla_date).getTime();
+          const rawSla = String(o.sla_date).trim();
+          const slaStr = /^\d{4}-\d{2}-\d{2}$/.test(rawSla) ? `${rawSla}T23:59:59+05:30` : rawSla;
+          const slaTs = new Date(slaStr).getTime();
           if (!Number.isNaN(slaTs) && slaTs <= nowPlus2h) slaRisk += 1;
         }
       }

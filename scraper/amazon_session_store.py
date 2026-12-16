@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from dotenv import load_dotenv
+from profile_lock import ProfileLock
 
 BUCKET_NAME = "bot-sessions"
 OBJECT_NAME = "amazon_session_slim.json"
@@ -24,6 +25,11 @@ OMS_OBJECT_NAME = "oms_session_slim.json"
 SELLERFLEX_OBJECT_NAME = "sellerflex_session_slim.json"
 FLIPKART_OBJECT_NAME = "flipkart_session_slim.json"
 ORDER_CONFIG_OBJECT = "order_automation_config.json"
+ORDER_SCHEDULES_OBJECT = "order_schedules.json"
+KPI_SELLERFLEX_OBJECT = "kpi_sellerflex.json"
+KPI_OMS_OBJECT = "kpi_oms_new.json"
+LAST_RAN_SLOTS_OBJECT = "last_ran_slots.json"
+STUCK_BATCHES_OBJECT = "stuck_batches.json"
 OFFICE_ENV_FILE = Path(r"C:\ehomekart-runner\.env")
 OFFICE_PROFILES_ROOT = Path(r"C:\ehomekart-bot-profiles")
 
@@ -203,59 +209,152 @@ def default_order_config() -> dict[str, Any]:
     }
 
 
+def _download_json_obj(client: Any, object_name: str) -> dict[str, Any] | None:
+    try:
+        raw = client.storage.from_(BUCKET_NAME).download(object_name)
+        if raw:
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                return parsed
+    except Exception:
+        pass
+    return None
+
+
+def _upload_json_obj(client: Any, object_name: str, payload_dict: dict[str, Any]) -> None:
+    buckets = [b.name for b in client.storage.list_buckets()]
+    if BUCKET_NAME not in buckets:
+        client.storage.create_bucket(BUCKET_NAME, options={"public": False})
+    payload = json.dumps(payload_dict, separators=(",", ":")).encode("utf-8")
+    client.storage.from_(BUCKET_NAME).upload(
+        object_name,
+        payload,
+        {"content-type": "application/json", "upsert": "true"},
+    )
+
+
+def _merge_schedule_into_config(base: dict[str, Any], parsed: dict[str, Any] | None) -> None:
+    if not isinstance(parsed, dict):
+        return
+    if isinstance(parsed.get("sellerflex_dates"), dict):
+        base["sellerflex_dates"] = {**base.get("sellerflex_dates", {}), **parsed["sellerflex_dates"]}
+    if isinstance(parsed.get("channels"), dict):
+        for ck, cdef in base["channels"].items():
+            if isinstance(parsed["channels"].get(ck), dict):
+                merged = {**cdef, **parsed["channels"][ck]}
+                if isinstance(parsed["channels"][ck].get("dates"), dict):
+                    merged["dates"] = {**cdef["dates"], **parsed["channels"][ck]["dates"]}
+                base["channels"][ck] = merged
+    for scalar in ("updated_at", "updated_by"):
+        if scalar in parsed and parsed[scalar] is not None:
+            base[scalar] = parsed[scalar]
+
+
 def read_order_config() -> dict[str, Any]:
+    """Read unified view by composing split race-free JSON blobs over legacy order_automation_config.json."""
     base = default_order_config()
     client = _get_supabase_client()
     if client is None:
         return base
-    try:
-        raw = client.storage.from_(BUCKET_NAME).download(ORDER_CONFIG_OBJECT)
-        if raw:
-            parsed = json.loads(raw.decode("utf-8"))
-            if isinstance(parsed, dict):
-                for key in ("sellerflex_dates", "kpi_snapshot", "last_ran_slots"):
-                    if isinstance(parsed.get(key), dict):
-                        base[key] = {**base.get(key, {}), **parsed[key]}
-                if isinstance(parsed.get("channels"), dict):
-                    for ck, cdef in base["channels"].items():
-                        if isinstance(parsed["channels"].get(ck), dict):
-                            merged = {**cdef, **parsed["channels"][ck]}
-                            if isinstance(parsed["channels"][ck].get("dates"), dict):
-                                merged["dates"] = {**cdef["dates"], **parsed["channels"][ck]["dates"]}
-                            base["channels"][ck] = merged
-                for scalar in ("updated_at", "updated_by"):
-                    if scalar in parsed:
-                        base[scalar] = parsed[scalar]
-    except Exception:
-        pass
+    legacy = _download_json_obj(client, ORDER_CONFIG_OBJECT)
+    if legacy:
+        _merge_schedule_into_config(base, legacy)
+        for key in ("kpi_snapshot", "last_ran_slots"):
+            if isinstance(legacy.get(key), dict):
+                base[key] = {**base.get(key, {}), **legacy[key]}
+
+    sched = _download_json_obj(client, ORDER_SCHEDULES_OBJECT)
+    _merge_schedule_into_config(base, sched)
+
+    sf_kpi = _download_json_obj(client, KPI_SELLERFLEX_OBJECT)
+    oms_kpi = _download_json_obj(client, KPI_OMS_OBJECT)
+    if sf_kpi or oms_kpi:
+        snap = dict(base.get("kpi_snapshot") or {})
+        if sf_kpi:
+            snap["sellerflex"] = sf_kpi
+            if sf_kpi.get("updated_at"):
+                snap["updated_at"] = sf_kpi["updated_at"]
+        if oms_kpi:
+            snap["oms_new"] = oms_kpi.get("data", oms_kpi)
+            if oms_kpi.get("updated_at"):
+                snap["updated_at"] = oms_kpi["updated_at"]
+        base["kpi_snapshot"] = snap
+
+    last_ran = _download_json_obj(client, LAST_RAN_SLOTS_OBJECT)
+    if last_ran:
+        base["last_ran_slots"] = {**base.get("last_ran_slots", {}), **last_ran}
     return base
 
 
 def write_order_config(cfg: dict[str, Any]) -> None:
+    """Persist schedule/last_ran_slots cleanly (never overwrites split KPI blobs)."""
     client = _get_supabase_client()
     if client is None:
         return
     try:
-        buckets = [b.name for b in client.storage.list_buckets()]
-        if BUCKET_NAME not in buckets:
-            client.storage.create_bucket(BUCKET_NAME, options={"public": False})
-        payload = json.dumps(cfg, separators=(",", ":")).encode("utf-8")
-        client.storage.from_(BUCKET_NAME).upload(
-            ORDER_CONFIG_OBJECT,
-            payload,
-            {"content-type": "application/json", "upsert": "true"},
-        )
+        if isinstance(cfg.get("last_ran_slots"), dict):
+            _upload_json_obj(client, LAST_RAN_SLOTS_OBJECT, cfg["last_ran_slots"])
     except Exception as exc:
-        print(f"Note: could not update {ORDER_CONFIG_OBJECT} ({exc})")
+        print(f"Note: could not update {LAST_RAN_SLOTS_OBJECT} ({exc})")
+
+
+def update_last_ran_slot(slot_updates: dict[str, str]) -> dict[str, str]:
+    """Atomically patch last_ran_slots.json under a local lock without touching schedules or KPIs."""
+    client = _get_supabase_client()
+    if client is None or not slot_updates:
+        return {}
+    try:
+        with ProfileLock("state_last_ran", timeout_sec=30.0):
+            cur = _download_json_obj(client, LAST_RAN_SLOTS_OBJECT) or {}
+            if not cur:
+                legacy = _download_json_obj(client, ORDER_CONFIG_OBJECT) or {}
+                if isinstance(legacy.get("last_ran_slots"), dict):
+                    cur = dict(legacy["last_ran_slots"])
+            cur.update(slot_updates)
+            _upload_json_obj(client, LAST_RAN_SLOTS_OBJECT, cur)
+            return cur
+    except Exception as exc:
+        print(f"Note: could not patch {LAST_RAN_SLOTS_OBJECT} ({exc})")
+        return {}
 
 
 def update_order_kpi_snapshot(section: str, data: dict[str, Any]) -> None:
-    cfg = read_order_config()
-    snap = cfg.get("kpi_snapshot") or {}
-    snap[section] = data
-    snap["updated_at"] = datetime.now(timezone.utc).isoformat()
-    cfg["kpi_snapshot"] = snap
-    write_order_config(cfg)
+    """Write strictly to kpi_sellerflex.json or kpi_oms_new.json — never overwrites schedules or other sections."""
+    client = _get_supabase_client()
+    if client is None:
+        return
+    ts = datetime.now(timezone.utc).isoformat()
+    try:
+        if section == "sellerflex":
+            payload = {**data, "updated_at": data.get("updated_at") or ts}
+            _upload_json_obj(client, KPI_SELLERFLEX_OBJECT, payload)
+        else:
+            payload = {"updated_at": ts, "data": data}
+            _upload_json_obj(client, KPI_OMS_OBJECT, payload)
+    except Exception as exc:
+        print(f"Note: could not update KPI section '{section}' ({exc})")
+
+
+def read_stuck_batches() -> dict[str, float]:
+    client = _get_supabase_client()
+    if client is None:
+        return {}
+    raw = _download_json_obj(client, STUCK_BATCHES_OBJECT) or {}
+    now_ts = time.time()
+    return {str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float)) and float(v) > now_ts}
+
+
+def mark_batch_cooldown(key: str, cooldown_minutes: int = 60) -> None:
+    client = _get_supabase_client()
+    if client is None or not key:
+        return
+    try:
+        with ProfileLock("state_stuck_batches", timeout_sec=20.0):
+            cur = read_stuck_batches()
+            cur[str(key)] = time.time() + cooldown_minutes * 60
+            _upload_json_obj(client, STUCK_BATCHES_OBJECT, cur)
+    except Exception as exc:
+        print(f"Note: could not save stuck batch cooldown ({exc})")
 
 
 def load_amazon_session(local_fallbacks: list[Path], tmp_out: Path) -> tuple[str, str]:
@@ -316,12 +415,14 @@ def open_portal_context(
     accept_downloads: bool = False,
     user_agent: str | None = None,
     args: Sequence[str] = (),
+    ephemeral: bool = False,
+    lock_timeout_sec: float = 120.0,
 ) -> tuple[Any | None, Any, str, Path | None]:
     """
     Open a portal Playwright BrowserContext using:
-      1. Persistent Chrome profile under C:\\ehomekart-bot-profiles\\<profile_name> (Office PC)
-         — also pulls any newer Phone/Web Re-Login cookies from Supabase Storage!
-      2. Automatic fallback to cloud storage_state + launch_chromium (GitHub Cloud / laptop / locked profile).
+      1. Persistent Chrome profile under C:\\ehomekart-bot-profiles\\<profile_name> (Office PC),
+         protected by a cross-process ProfileLock so parallel runners never collide on SingletonLock.
+      2. Isolated ephemeral context seeded from cloud storage_state (when ephemeral=True or fallback).
     """
     vp = viewport or {"width": 1366, "height": 860}
     launch_args = list(args)
@@ -329,7 +430,7 @@ def open_portal_context(
         launch_args.append("--no-sandbox")
 
     profile_dir = OFFICE_PROFILES_ROOT / profile_name
-    if os.name == "nt" and profile_dir.exists():
+    if not ephemeral and os.name == "nt" and profile_dir.exists():
         chrome_exe = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
         launch_opts: dict[str, Any] = {
             "headless": headless,
@@ -343,8 +444,11 @@ def open_portal_context(
             launch_opts["user_agent"] = user_agent
         if chrome_exe.exists():
             launch_opts["executable_path"] = str(chrome_exe)
+        lock = ProfileLock(f"profile_{profile_name}", timeout_sec=lock_timeout_sec)
         try:
+            lock.acquire()
             context = playwright.chromium.launch_persistent_context(str(profile_dir), **launch_opts)
+            setattr(context, "_ehk_profile_lock", lock)
             marker = profile_dir / ".last_cloud_sync_ts"
             local_ts = float(marker.read_text(encoding="utf-8").strip()) if marker.exists() else 0.0
             client = _get_supabase_client()
@@ -363,6 +467,7 @@ def open_portal_context(
                         print(f"Note: could not sync newer cloud cookies into {profile_name}: {exc}")
             return None, context, f"office-profile:{profile_name}", profile_dir
         except Exception as exc:
+            lock.release()
             print(f"Note: persistent profile {profile_name} unavailable/locked ({exc}); using cloud session.")
 
     resolved_session, source = load_cloud_session(
@@ -394,8 +499,10 @@ def close_portal_context(
     domain_filter: str = "amazon.",
     profile_dir: Path | None = None,
     persist_cloud: bool = True,
+    allow_ephemeral_persist: bool = False,
 ) -> None:
-    if persist_cloud and cloud_object_name:
+    can_persist = persist_cloud and cloud_object_name and (profile_dir is not None or allow_ephemeral_persist or os.name != "nt")
+    if can_persist:
         try:
             saved_bytes = save_cloud_session(cloud_object_name, context.storage_state(), domain_filter=domain_filter)
             if saved_bytes:
@@ -404,8 +511,13 @@ def close_portal_context(
                     (profile_dir / ".last_cloud_sync_ts").write_text(str(time.time()), encoding="utf-8")
         except Exception as exc:
             print(f"Note: could not sync {cloud_object_name} to Supabase: {exc}")
+    lock = getattr(context, "_ehk_profile_lock", None)
     try:
-        context.close()
+        try:
+            context.close()
+        finally:
+            if browser is not None:
+                browser.close()
     finally:
-        if browser is not None:
-            browser.close()
+        if lock is not None:
+            lock.release()

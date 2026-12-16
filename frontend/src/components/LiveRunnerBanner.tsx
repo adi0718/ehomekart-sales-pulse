@@ -41,6 +41,7 @@ interface LiveWorkflowRun {
   current_step: string | null;
   completed_steps: number;
   total_steps: number;
+  failure_excerpt?: string | null;
   steps: WorkflowStep[];
 }
 
@@ -436,6 +437,11 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                   {logMatchesRecent && latestLog && (
                     <span className="text-[11px] opacity-90">
                       — {latestLog.budget_action}: {latestLog.message || latestLog.account_name}
+                    </span>
+                  )}
+                  {!isOk && recentCompletedRun.failure_excerpt && (
+                    <span className="text-[11px] font-mono bg-rose-100/80 text-rose-900 px-2 py-0.5 rounded border border-rose-200">
+                      {recentCompletedRun.failure_excerpt}
                     </span>
                   )}
                 </div>

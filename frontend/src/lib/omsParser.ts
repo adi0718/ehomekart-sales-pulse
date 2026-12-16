@@ -65,13 +65,43 @@ function toNumber(val: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+const MONTH_MAP: Record<string, string> = {
+  january: '01', jan: '01',
+  february: '02', feb: '02',
+  march: '03', mar: '03',
+  april: '04', apr: '04',
+  may: '05',
+  june: '06', jun: '06',
+  july: '07', jul: '07',
+  august: '08', aug: '08',
+  september: '09', sep: '09', sept: '09',
+  october: '10', oct: '10',
+  november: '11', nov: '11',
+  december: '12', dec: '12',
+};
+
 function parseOmsDate(val: unknown): string | null {
   const s = String(val ?? '').trim();
   if (!s || s === '-' || s.toLowerCase() === 'nan') return null;
-  // OMSGuru exports timestamps in IST like "December 01, 2026 12:09:54 AM"
-  const parsed = new Date(`${s} GMT+0530`);
-  if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString();
+  // Explicit Safari/iOS-safe parse of IST "December 01, 2026 12:09:54 AM"
+  const m = s.match(
+    /^([A-Za-z]+)\s+(\d{1,2}),\s+(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i
+  );
+  if (m) {
+    const mon = MONTH_MAP[m[1].toLowerCase()];
+    if (mon) {
+      const dd = m[2].padStart(2, '0');
+      const yyyy = m[3];
+      let hh = m[4] ? parseInt(m[4], 10) : 0;
+      const mm = (m[5] || '00').padStart(2, '0');
+      const ss = (m[6] || '00').padStart(2, '0');
+      const ampm = (m[7] || '').toUpperCase();
+      if (ampm === 'PM' && hh < 12) hh += 12;
+      if (ampm === 'AM' && hh === 12) hh = 0;
+      const isoIst = `${yyyy}-${mon}-${dd}T${String(hh).padStart(2, '0')}:${mm}:${ss}+05:30`;
+      const dt = new Date(isoIst);
+      if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+    }
   }
   const fallback = new Date(s);
   return Number.isNaN(fallback.getTime()) ? null : fallback.toISOString();

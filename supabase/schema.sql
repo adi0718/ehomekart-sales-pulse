@@ -107,54 +107,80 @@ CREATE INDEX IF NOT EXISTS idx_sku_mapping_fsn ON public.sku_mapping(fsn);
 CREATE INDEX IF NOT EXISTS idx_sku_mapping_channel_sku ON public.sku_mapping(channel_sku);
 CREATE INDEX IF NOT EXISTS idx_sku_mapping_final_ek_sku ON public.sku_mapping(final_ek_sku);
 
--- 3. Row Level Security (RLS) - Restricted to Authenticated Users
+-- 3. Row Level Security (RLS) - Enforced via Allowed Users Allowlist
+CREATE TABLE IF NOT EXISTS public.allowed_users (
+    email TEXT PRIMARY KEY,
+    role TEXT NOT NULL DEFAULT 'member',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE public.allowed_users ENABLE ROW LEVEL SECURITY;
+INSERT INTO public.allowed_users (email, role)
+VALUES ('adi0723@gmail.com', 'owner')
+ON CONFLICT (email) DO NOTHING;
+
+CREATE OR REPLACE FUNCTION public.is_allowed_user()
+RETURNS BOOLEAN
+LANGUAGE SQL
+SECURITY DEFINER
+STABLE
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.allowed_users
+    WHERE lower(email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+  );
+$$;
+
 ALTER TABLE public.oms_orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sku_catalog ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sku_mapping ENABLE ROW LEVEL SECURITY;
 
--- Policies for oms_orders
+-- Policies for oms_orders (read-only for allowed users; all writes exclusively via service_role bots)
 DROP POLICY IF EXISTS "Authenticated users can read oms_orders" ON public.oms_orders;
-CREATE POLICY "Authenticated users can read oms_orders"
+DROP POLICY IF EXISTS "Allowed users read oms_orders" ON public.oms_orders;
+CREATE POLICY "Allowed users read oms_orders"
     ON public.oms_orders FOR SELECT
     TO authenticated
-    USING (true);
+    USING (public.is_allowed_user());
 
 DROP POLICY IF EXISTS "Authenticated users can insert oms_orders" ON public.oms_orders;
-CREATE POLICY "Authenticated users can insert oms_orders"
-    ON public.oms_orders FOR INSERT
-    TO authenticated
-    WITH CHECK (true);
-
 DROP POLICY IF EXISTS "Authenticated users can update oms_orders" ON public.oms_orders;
-CREATE POLICY "Authenticated users can update oms_orders"
-    ON public.oms_orders FOR UPDATE
-    TO authenticated
-    USING (true)
-    WITH CHECK (true);
 
--- Policies for sku_catalog
+-- Policies for sku_mapping
+DROP POLICY IF EXISTS "Allowed users read sku_mapping" ON public.sku_mapping;
+CREATE POLICY "Allowed users read sku_mapping"
+    ON public.sku_mapping FOR SELECT
+    TO authenticated
+    USING (public.is_allowed_user());
+
+-- Policies for sku_catalog (allowed users can read + update unit COGS from UI)
 DROP POLICY IF EXISTS "Authenticated users can read sku_catalog" ON public.sku_catalog;
-CREATE POLICY "Authenticated users can read sku_catalog"
+DROP POLICY IF EXISTS "Allowed users read sku_catalog" ON public.sku_catalog;
+CREATE POLICY "Allowed users read sku_catalog"
     ON public.sku_catalog FOR SELECT
     TO authenticated
-    USING (true);
+    USING (public.is_allowed_user());
 
 DROP POLICY IF EXISTS "Authenticated users can insert sku_catalog" ON public.sku_catalog;
-CREATE POLICY "Authenticated users can insert sku_catalog"
+DROP POLICY IF EXISTS "Allowed users insert sku_catalog" ON public.sku_catalog;
+CREATE POLICY "Allowed users insert sku_catalog"
     ON public.sku_catalog FOR INSERT
     TO authenticated
-    WITH CHECK (true);
+    WITH CHECK (public.is_allowed_user());
 
 DROP POLICY IF EXISTS "Authenticated users can update sku_catalog" ON public.sku_catalog;
-CREATE POLICY "Authenticated users can update sku_catalog"
+DROP POLICY IF EXISTS "Allowed users update sku_catalog" ON public.sku_catalog;
+CREATE POLICY "Allowed users update sku_catalog"
     ON public.sku_catalog FOR UPDATE
     TO authenticated
-    USING (true)
-    WITH CHECK (true);
+    USING (public.is_allowed_user())
+    WITH CHECK (public.is_allowed_user());
 
 -- 4. Explicit Role Grants (required for PostgREST / service_role & authenticated)
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
-GRANT ALL ON TABLE public.oms_orders, public.sku_catalog, public.sku_mapping TO service_role;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.oms_orders, public.sku_catalog, public.sku_mapping TO authenticated;
+GRANT ALL ON TABLE public.oms_orders, public.sku_catalog, public.sku_mapping, public.allowed_users TO service_role;
+REVOKE INSERT, UPDATE, DELETE ON TABLE public.oms_orders, public.sku_mapping FROM authenticated;
+GRANT SELECT ON TABLE public.oms_orders, public.sku_mapping TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.sku_catalog TO authenticated;
 
 -- 5. Supabase Storage Bucket for SKU Product Images
 INSERT INTO storage.buckets (id, name, public)
@@ -211,10 +237,11 @@ CREATE INDEX IF NOT EXISTS idx_ads_budget_logs_date_ist ON public.ads_budget_log
 ALTER TABLE public.ads_budget_logs ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Authenticated users can read ads_budget_logs" ON public.ads_budget_logs;
-CREATE POLICY "Authenticated users can read ads_budget_logs"
+DROP POLICY IF EXISTS "Allowed users read ads_budget_logs" ON public.ads_budget_logs;
+CREATE POLICY "Allowed users read ads_budget_logs"
     ON public.ads_budget_logs FOR SELECT
     TO authenticated
-    USING (true);
+    USING (public.is_allowed_user());
 
 GRANT ALL ON TABLE public.ads_budget_logs TO service_role;
 GRANT SELECT ON TABLE public.ads_budget_logs TO authenticated;

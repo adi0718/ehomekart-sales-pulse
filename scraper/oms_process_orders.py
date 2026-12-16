@@ -34,10 +34,19 @@ from amazon_session_store import (
     OMS_OBJECT_NAME,
     close_portal_context,
     load_office_env,
+    mark_batch_cooldown,
     open_portal_context,
+    read_stuck_batches,
     update_order_kpi_snapshot,
 )
-from drive_docs import get_channel_dir, make_run_timestamp, rebuild_daily_merged_pdfs, save_channel_doc
+from drive_docs import (
+    get_channel_dir,
+    is_cloud_drive_mounted,
+    make_run_timestamp,
+    rebuild_daily_merged_pdfs,
+    save_channel_doc,
+)
+from profile_lock import ProfileLock
 from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -55,7 +64,7 @@ def now_ist() -> datetime:
     return datetime.now(IST)
 
 
-def _ensure_warehouse_and_reload(page: Page) -> None:
+def _ensure_warehouse_and_reload(page: Page) -> bool:
     wh_changed = page.evaluate(
         """() => {
           const sel = document.getElementById('warehouseSelector');
@@ -69,6 +78,25 @@ def _ensure_warehouse_and_reload(page: Page) -> None:
     )
     if wh_changed:
         page.wait_for_timeout(3000)
+        return True
+    return False
+
+
+def _inspect_failed_pack_reason(page: Page, batch_name: str, order_ids: list[str] | None = None) -> str:
+    """Scrape OMSGuru /invoice_failed_logs for recent failure reasons matching this batch or orders."""
+    try:
+        page.goto(f"{OMS_BASE}/invoice_failed_logs", wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(1200)
+        rows = page.evaluate(
+            """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 20).map(tr =>
+              (tr.innerText || '').replace(/\\s+/g, ' ').trim()
+            ).filter(Boolean)"""
+        )
+        needles = [batch_name.lower()] + [str(o).lower() for o in (order_ids or [])[:8] if o]
+        matched = [r for r in rows if any(n in r.lower() for n in needles)]
+        return matched[0][:220] if matched else ""
+    except Exception:
+        return ""
 
 
 def _read_batch_details(page: Page, batch_id: str) -> dict[str, Any]:
@@ -210,6 +238,23 @@ def _bulk_submit_until_settled(
     return total_submitted, latest_status
 
 
+def _extract_ids_in_pdf(pdf_path: Path, candidate_sids: set[str]) -> tuple[bool, set[str]]:
+    """Return (has_searchable_text, matched_sids) for a saved PDF."""
+    if not pdf_path.exists() or pdf_path.suffix.lower() != ".pdf" or not candidate_sids:
+        return False, set()
+    try:
+        from pypdf import PdfReader  # type: ignore
+
+        reader = PdfReader(io.BytesIO(pdf_path.read_bytes()))
+        full_txt = "\n".join((pg.extract_text() or "") for pg in reader.pages)
+        if not full_txt.strip():
+            return False, set()
+        found = {sid for sid in candidate_sids if sid in full_txt}
+        return True, found
+    except Exception:
+        return False, set()
+
+
 def _audit_and_recover_docs(
     *,
     channel_label: str,
@@ -223,7 +268,7 @@ def _audit_and_recover_docs(
     target_drive_dir: Path,
     oms_new_shipment_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Verify saved label/invoice page counts against expected/picklist orders; fallback to Seller Flex & rebuild daily merged PDFs."""
+    """Verify saved label/invoice docs per Shipment ID against expected/picklist orders; fallback to Seller Flex & rebuild daily merged PDFs."""
     counts = count_saved_docs(saved_files)
     lbl_pg = counts["label_pages"]
     inv_pg = counts["invoice_pages"]
@@ -232,14 +277,55 @@ def _audit_and_recover_docs(
     new_sids = set(oms_new_shipment_ids or set())
     final_expected = expected_orders + oms_short
 
+    # Exact per-SID inspection on searchable PDFs so multi-box (2 pages for 1 order) cannot mask missing orders,
+    # and 1 missing label does NOT trigger redundant downloads of all 25 shipments.
+    found_lbl_sids: set[str] = set()
+    found_inv_sids: set[str] = set()
+    lbl_text_ok = False
+    inv_text_ok = False
+    if oms_shipment_ids:
+        for fpath in saved_files:
+            nm = fpath.name.lower()
+            has_txt, sids_in_f = _extract_ids_in_pdf(fpath, oms_shipment_ids)
+            if not has_txt:
+                continue
+            if "shippinglabel" in nm or ("label" in nm and "invoice" not in nm):
+                lbl_text_ok = True
+                found_lbl_sids |= sids_in_f
+            elif "invoice" in nm:
+                inv_text_ok = True
+                found_inv_sids |= sids_in_f
+            elif "packing_slip" in nm:
+                lbl_text_ok = True
+                inv_text_ok = True
+                found_lbl_sids |= sids_in_f
+                found_inv_sids |= sids_in_f
+
+    missing_lbl_sids: set[str] = (
+        (oms_shipment_ids - found_lbl_sids)
+        if (lbl_text_ok and oms_shipment_ids and found_lbl_sids)
+        else (set(oms_shipment_ids) if (oms_shipment_ids and lbl_pg < max(1, final_expected)) else set())
+    )
+    missing_inv_sids: set[str] = (
+        (oms_shipment_ids - found_inv_sids)
+        if (inv_text_ok and oms_shipment_ids and found_inv_sids)
+        else (set(oms_shipment_ids) if (oms_shipment_ids and inv_pg < max(1, final_expected)) else set())
+    )
+
     is_flex = "flex" in channel_label.lower()
     needs_sf_fallback = is_flex and batch_name.upper().startswith("P") and (
-        oms_short > 0 or bool(new_sids) or lbl_pg < max(1, final_expected) or inv_pg < max(1, final_expected)
+        oms_short > 0
+        or bool(new_sids)
+        or bool(missing_lbl_sids)
+        or bool(missing_inv_sids)
+        or lbl_pg < max(1, final_expected)
+        or inv_pg < max(1, final_expected)
     )
     if needs_sf_fallback:
         print(
             f"Audit detected mismatch/Short/New on {batch_name}: oms_orders={expected_orders}, oms_short={oms_short}, "
-            f"new_sids={sorted(new_sids)}, labels={lbl_pg}, invoices={inv_pg}. Fetching missing docs from Seller Flex..."
+            f"new_sids={sorted(new_sids)}, missing_lbl={sorted(missing_lbl_sids)}, missing_inv={sorted(missing_inv_sids)}, "
+            f"labels={lbl_pg}, invoices={inv_pg}. Fetching missing docs from Seller Flex..."
         )
         sf_res = fetch_missing_sellerflex_docs(
             picklist_name=batch_name,
@@ -250,6 +336,8 @@ def _audit_and_recover_docs(
             run_tag=run_tag,
             date_ist=date_ist,
             direct_missing_sids=new_sids,
+            missing_label_sids=missing_lbl_sids if (lbl_text_ok or inv_text_ok or not oms_shipment_ids) else None,
+            missing_invoice_sids=missing_inv_sids if (lbl_text_ok or inv_text_ok or not oms_shipment_ids) else None,
         )
         if sf_res.get("sf_total", 0) > 0:
             final_expected = max(final_expected, int(sf_res["sf_total"]))
@@ -278,12 +366,16 @@ def _audit_and_recover_docs(
     except Exception as merge_exc:
         print(f"Note: daily PDF merge skipped ({merge_exc})")
 
+    drive_mounted = is_cloud_drive_mounted()
+    drive_warn = "" if drive_mounted else " WARNING: Google Drive unmounted — saved locally only!"
+
     docs_ok = (
         final_expected > 0
         and len(saved_files) > 0
         and lbl_pg >= final_expected
         and inv_pg >= final_expected
         and not sf_errors
+        and not (missing_lbl_sids and not sf_res.get("saved_paths") if needs_sf_fallback and lbl_text_ok and found_lbl_sids else False)
     )
     audit_summary = (
         f"Verified {lbl_pg}/{final_expected} label(s), {inv_pg} invoice pg(s)."
@@ -293,13 +385,14 @@ def _audit_and_recover_docs(
     if sf_errors:
         audit_summary += f" Errors: {'; '.join(sf_errors[:2])}"
     return {
-        "ok": docs_ok,
+        "ok": docs_ok and drive_mounted,
         "expected": final_expected,
         "label_pages": lbl_pg,
         "invoice_pages": inv_pg,
-        "summary": audit_summary + sf_note,
+        "summary": audit_summary + sf_note + drive_warn,
         "saved_files": saved_files,
         "target_drive_dir": target_drive_dir,
+        "drive_mounted": drive_mounted,
     }
 
 
@@ -325,10 +418,14 @@ def _download_packing_docs(
     batch_name: str,
     run_tag: str,
     wait_sec: int = 45,
+    channel_keywords: list[str] | None = None,
+    sids: list[str] | None = None,
 ) -> list[Path]:
     saved_paths: list[Path] = []
     deadline = time.time() + wait_sec
     target_href = ""
+    fallback_href = ""
+    kw_list = [k.lower() for k in (channel_keywords or []) if k]
 
     while time.time() < deadline:
         links = _get_notification_links(page)
@@ -342,12 +439,20 @@ def _download_packing_docs(
                 and "failed" not in txt
                 and ("packing document" in txt or "packing doc" in txt or "label" in txt or "invoice" in txt)
             ):
-                target_href = href
-                break
+                if batch_name.lower() in txt or (kw_list and any(kw in txt for kw in kw_list)):
+                    target_href = href
+                    break
+                if not fallback_href:
+                    fallback_href = href
         if target_href:
+            break
+        if fallback_href and time.time() > deadline - max(10, wait_sec // 3):
+            target_href = fallback_href
             break
         page.wait_for_timeout(3000)
 
+    if not target_href:
+        target_href = fallback_href
     if not target_href:
         return saved_paths
 
@@ -365,7 +470,6 @@ def _download_packing_docs(
     day_str = now_ist().strftime("%Y-%m-%d")
 
     if raw_name.lower().endswith(".zip") or body[:2] == b"PK":
-        # Save archive AND unpack all bulk PDFs (ShippingLabels, Invoices, packinglist) into timestamped folder
         with zipfile.ZipFile(io.BytesIO(body)) as zf:
             pdf_count = 0
             for member in zf.namelist():
@@ -373,17 +477,46 @@ def _download_packing_docs(
                     continue
                 inner_name = f"{batch_name}_{Path(member).name}"
                 saved_paths.append(
-                    save_channel_doc(channel_label, inner_name, zf.read(member), date_ist=day_str, run_tag=run_tag)
+                    save_channel_doc(
+                        channel_label,
+                        inner_name,
+                        zf.read(member),
+                        date_ist=day_str,
+                        run_tag=run_tag,
+                        batch_id=batch_name,
+                        source="omsguru",
+                        sids=sids,
+                    )
                 )
                 pdf_count += 1
             if pdf_count == 0:
                 saved_paths.append(
-                    save_channel_doc(channel_label, f"{batch_name}_{raw_name}", body, date_ist=day_str, run_tag=run_tag)
+                    save_channel_doc(
+                        channel_label,
+                        f"{batch_name}_{raw_name}",
+                        body,
+                        date_ist=day_str,
+                        run_tag=run_tag,
+                        batch_id=batch_name,
+                        source="omsguru",
+                        sids=sids,
+                    )
                 )
     else:
         ext = Path(raw_name).suffix or ".pdf"
         clean_name = f"{batch_name}_packing_slip{ext}"
-        saved_paths.append(save_channel_doc(channel_label, clean_name, body, date_ist=day_str, run_tag=run_tag))
+        saved_paths.append(
+            save_channel_doc(
+                channel_label,
+                clean_name,
+                body,
+                date_ist=day_str,
+                run_tag=run_tag,
+                batch_id=batch_name,
+                source="omsguru",
+                sids=sids,
+            )
+        )
 
     return saved_paths
 
@@ -455,13 +588,23 @@ def _select_rows_and_bulk_action(page: Page, action_value: str) -> int:
 
 
 def _parse_sla_date(sla_text: str) -> date | None:
-    m = re.search(r"\b([A-Za-z]+\s+\d{1,2},\s+\d{4})\b", sla_text or "")
-    if not m:
+    raw = (sla_text or "").strip()
+    if not raw:
         return None
-    try:
-        return datetime.strptime(m.group(1), "%B %d, %Y").date()
-    except Exception:
-        return None
+    for pat, fmt in (
+        (r"\b([A-Za-z]{4,}\s+\d{1,2},\s+\d{4})\b", "%B %d, %Y"),
+        (r"\b([A-Za-z]{3}\s+\d{1,2},\s+\d{4})\b", "%b %d, %Y"),
+        (r"\b(\d{4}-\d{2}-\d{2})\b", "%Y-%m-%d"),
+        (r"\b(\d{2}-\d{2}-\d{4})\b", "%d-%m-%Y"),
+        (r"\b(\d{2}/\d{2}/\d{4})\b", "%d/%m/%Y"),
+    ):
+        m = re.search(pat, raw)
+        if m:
+            try:
+                return datetime.strptime(m.group(1), fmt).date()
+            except Exception:
+                continue
+    return None
 
 
 def _matches_date_selection(sla_text: str, selected_dates: set[str], future_date: str = "") -> bool:
@@ -469,6 +612,8 @@ def _matches_date_selection(sla_text: str, selected_dates: set[str], future_date
     tmr_d = today_d + timedelta(days=1)
     sla_d = _parse_sla_date(sla_text)
     if sla_d is None:
+        if (sla_text or "").strip():
+            print(f"[WARN] Unparseable OMSGuru SLA date '{sla_text}'; treating as Today fallback.")
         return "today" in selected_dates
     if "today" in selected_dates and sla_d <= today_d:
         return True
@@ -493,24 +638,44 @@ def _scan_channel_rows(page: Page, endpoint: str, channel_id: str) -> list[dict[
     url = f"{OMS_BASE}/orders/{endpoint}?filter={_channel_filter_qs(channel_id)}"
     page.goto(url, wait_until="domcontentloaded", timeout=35000)
     page.wait_for_timeout(1500)
-    _ensure_warehouse_and_reload(page)
-    page.goto(url, wait_until="domcontentloaded", timeout=35000)
-    page.wait_for_timeout(1500)
+    if _ensure_warehouse_and_reload(page):
+        page.goto(url, wait_until="domcontentloaded", timeout=35000)
+        page.wait_for_timeout(1500)
     _maximize_page_size(page)
-    return page.evaluate(
-        """() => Array.from(document.querySelectorAll('table tbody tr')).map(tr => {
-          const cb = tr.querySelector('input.orders_cb_select');
-          if (!cb) return null;
-          const tds = Array.from(tr.querySelectorAll('td')).map(td => (td.innerText || '').replace(/\\s+/g, ' ').trim());
-          return {
-            cb: cb.value || '',
-            orderCell: tds[1] || '',
-            dateCell: tds[2] || '',
-            skuCell: tds[4] || '',
-            slaCell: tds[6] || ''
-          };
-        }).filter(Boolean)"""
-    )
+
+    all_rows: list[dict[str, str]] = []
+    seen_cbs: set[str] = set()
+    for _pg in range(10):
+        page_rows = page.evaluate(
+            """() => Array.from(document.querySelectorAll('table tbody tr')).map(tr => {
+              const cb = tr.querySelector('input.orders_cb_select');
+              if (!cb) return null;
+              const tds = Array.from(tr.querySelectorAll('td')).map(td => (td.innerText || '').replace(/\\s+/g, ' ').trim());
+              return {
+                cb: cb.value || '',
+                orderCell: tds[1] || '',
+                dateCell: tds[2] || '',
+                skuCell: tds[4] || '',
+                slaCell: tds[6] || ''
+              };
+            }).filter(Boolean)"""
+        )
+        for r in page_rows:
+            cb_val = r.get("cb") or ""
+            if cb_val and cb_val not in seen_cbs:
+                seen_cbs.add(cb_val)
+                all_rows.append(r)
+
+        nxt = page.locator("li.next:not(.disabled) a, a[rel='next']:not(.disabled), button:has-text('Next'):not([disabled])").first
+        if nxt.count() > 0:
+            try:
+                nxt.click(timeout=4000)
+                page.wait_for_timeout(1500)
+                continue
+            except Exception:
+                break
+        break
+    return all_rows
 
 
 def scan_all_channel_counts(page: Page) -> dict[str, dict[str, int]]:
@@ -596,6 +761,7 @@ def process_channel_orders(
             headless=True,
             viewport={"width": 1440, "height": 900},
             accept_downloads=True,
+            ephemeral=dry_run,
         )
         print(f"Loaded OMSGuru session from {source}")
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -628,7 +794,11 @@ def process_channel_orders(
                 if not dry_run:
                     page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
                     page.wait_for_timeout(1200)
-                    today_label = now_ist().strftime("%B %d, %Y").replace(" 0", " ")
+                    today_dt = now_ist()
+                    today_labels = {
+                        today_dt.strftime("%B %d, %Y").replace(" 0", " "),
+                        today_dt.strftime("%B %d, %Y"),
+                    }
                     packed_today = page.evaluate(
                         """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 12).map(tr => {
                           const a = tr.querySelector('a[href*="/invoice_pack_logs/view/"]');
@@ -639,7 +809,7 @@ def process_channel_orders(
                     recover_ids = [
                         x["id"]
                         for x in packed_today
-                        if today_label in x["txt"]
+                        if any(tl in x["txt"] for tl in today_labels)
                         and any(k.lower() in x["txt"].lower() for k in cfg["keywords"])
                         and re.search(r"\bPacked\s+[1-9]\d*", x["txt"])
                     ]
@@ -754,31 +924,49 @@ def process_channel_orders(
                                 post_status = f"Ready to ship : {disp_cnt}"
                                 break
 
-                # 3) Queue bulk ZIP download (batch view if created, else dispatchOrders)
-                if new_batch_id:
-                    doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() or disp_cnt > 0 else "Packed"
-                    page.goto(
-                        f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{new_batch_id}/{doc_stage}",
-                        wait_until="domcontentloaded",
-                        timeout=35000,
-                    )
-                    page.wait_for_timeout(2000)
-                else:
-                    disp_url = f"{OMS_BASE}/orders/dispatchOrders?filter={_channel_filter_qs(channel_id)}"
-                    page.goto(disp_url, wait_until="domcontentloaded", timeout=35000)
-                    page.wait_for_timeout(1500)
-                    _select_specific_ids_and_submit(page, target_set, "Download Documents")
-                    page.wait_for_timeout(2000)
+                # 3) Queue bulk ZIP download & capture notification atomically across concurrent channel runs
+                doc_lock = ProfileLock("omsguru_docs", timeout_sec=60.0)
+                doc_lock.acquire()
+                try:
+                    prev_links = {x["href"] for x in _get_notification_links(page)}
+                    if new_batch_id:
+                        doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() or disp_cnt > 0 else "Packed"
+                        page.goto(
+                            f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{new_batch_id}/{doc_stage}",
+                            wait_until="domcontentloaded",
+                            timeout=35000,
+                        )
+                        page.wait_for_timeout(2000)
+                    else:
+                        disp_url = f"{OMS_BASE}/orders/dispatchOrders?filter={_channel_filter_qs(channel_id)}"
+                        page.goto(disp_url, wait_until="domcontentloaded", timeout=35000)
+                        page.wait_for_timeout(1500)
+                        _select_specific_ids_and_submit(page, target_set, "Download Documents")
+                        page.wait_for_timeout(2000)
 
-                saved_files = _download_packing_docs(
-                    ctx,
-                    page,
-                    prev_links,
-                    channel_label=channel_label,
-                    batch_name=batch_name,
-                    run_tag=effective_tag,
-                    wait_sec=75,
-                )
+                    oms_batch_short = 0
+                    oms_sids: set[str] = set()
+                    if new_batch_id:
+                        try:
+                            bdet = _read_batch_details(page, new_batch_id)
+                            oms_batch_short = int(bdet.get("shortCount") or 0)
+                            oms_sids = set(bdet.get("shipmentIds") or [])
+                        except Exception:
+                            pass
+
+                    saved_files = _download_packing_docs(
+                        ctx,
+                        page,
+                        prev_links,
+                        channel_label=channel_label,
+                        batch_name=batch_name,
+                        run_tag=effective_tag,
+                        wait_sec=75,
+                        channel_keywords=cfg["keywords"],
+                        sids=sorted(oms_sids) if oms_sids else None,
+                    )
+                finally:
+                    doc_lock.release()
                 print(f"Saved {len(saved_files)} {channel_label} doc(s):", [str(x) for x in saved_files])
 
                 # Refresh OMS KPI counts right after processing
@@ -786,16 +974,6 @@ def process_channel_orders(
                     scan_all_channel_counts(page)
                 except Exception:
                     pass
-
-                oms_batch_short = 0
-                oms_sids: set[str] = set()
-                if new_batch_id:
-                    try:
-                        bdet = _read_batch_details(page, new_batch_id)
-                        oms_batch_short = int(bdet.get("shortCount") or 0)
-                        oms_sids = set(bdet.get("shipmentIds") or [])
-                    except Exception:
-                        pass
 
                 need_channel_audit = True
                 expected_unique = _extract_status_count(post_status, len(matched_ids))
@@ -807,7 +985,7 @@ def process_channel_orders(
                 cloud_object_name=OMS_OBJECT_NAME,
                 domain_filter="omsguru",
                 profile_dir=profile_dir,
-                persist_cloud=not bool(recover_ids),
+                persist_cloud=(not dry_run and not bool(recover_ids)),
             )
 
     if recover_ids:
@@ -869,12 +1047,12 @@ def process_channel_orders(
     return 0
 
 
-def _find_pending_flex_batches(page: Page) -> list[dict[str, str]]:
+def _find_pending_flex_batches(page: Page, ignore_cooldown: bool = False) -> list[dict[str, str]]:
     page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
     page.wait_for_timeout(1500)
-    _ensure_warehouse_and_reload(page)
-    page.reload(wait_until="domcontentloaded", timeout=35000)
-    page.wait_for_timeout(1500)
+    if _ensure_warehouse_and_reload(page):
+        page.reload(wait_until="domcontentloaded", timeout=35000)
+        page.wait_for_timeout(1500)
 
     rows = page.evaluate(
         """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 20).map(tr => {
@@ -888,19 +1066,32 @@ def _find_pending_flex_batches(page: Page) -> list[dict[str, str]]:
         })"""
     )
     out: list[dict[str, str]] = []
-    today_label = now_ist().strftime("%B %d, %Y").replace(" 0", " ")
+    today_dt = now_ist()
+    today_labels = {
+        today_dt.strftime("%B %d, %Y").replace(" 0", " "),
+        today_dt.strftime("%B %d, %Y"),
+    }
+    stuck_map = {} if ignore_cooldown else read_stuck_batches()
+    now_ts = time.time()
     for r in rows:
         txt = r.get("txt") or ""
-        is_pending = bool(re.search(r"\bNew\s+[1-9]\d*", txt)) or (
-            today_label in txt and bool(re.search(r"\bPacked\s+[1-9]\d*", txt))
-        )
-        if r.get("batchId") and "Amazon Flex" in txt and is_pending:
-            name_m = re.match(r"^([A-Za-z0-9_-]+)", txt)
-            out.append({
-                "batch_id": r["batchId"],
-                "batch_name": name_m.group(1) if name_m else r["batchId"],
-                "summary": txt[:140],
-            })
+        bid = r.get("batchId") or ""
+        if not bid or "Amazon Flex" not in txt:
+            continue
+        is_today = any(tl in txt for tl in today_labels)
+        has_new = bool(re.search(r"\bNew\s+[1-9]\d*", txt))
+        has_packed = bool(re.search(r"\bPacked\s+[1-9]\d*", txt))
+        if not (has_new or (is_today and has_packed)):
+            continue
+        if not ignore_cooldown and float(stuck_map.get(f"batch_{bid}") or 0.0) > now_ts:
+            print(f"Skipping cooled-down Flex batch {bid} (stuck New orders in 60m cooldown).")
+            continue
+        name_m = re.match(r"^([A-Za-z0-9_-]+)", txt)
+        out.append({
+            "batch_id": bid,
+            "batch_name": name_m.group(1) if name_m else bid,
+            "summary": txt[:140],
+        })
     return out
 
 
@@ -967,6 +1158,7 @@ def process_batch_id(
             headless=True,
             viewport={"width": 1440, "height": 900},
             accept_downloads=True,
+            ephemeral=dry_run,
         )
         print(f"Loaded OMSGuru session from {source}")
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -1043,30 +1235,37 @@ def process_batch_id(
                     )
                     return 0
 
-                prev_links = {x["href"] for x in _get_notification_links(page)}
-                dispatched_orders, post_status = _bulk_submit_until_settled(
-                    page,
-                    pack_orders_url,
-                    "Dispatch Orders",
-                    batch_id,
-                    batch_name,
-                    r"\bPacked\s*:\s*[1-9]",
-                    max_wait_sec=22,
-                )
-                processed_orders = _extract_status_count(post_status, packed_visible)
-                print("POST_DISPATCH_STATUS:", post_status)
-                doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
-                page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
-                page.wait_for_timeout(1500)
-                saved_files = _download_packing_docs(
-                    ctx,
-                    page,
-                    prev_links,
-                    channel_label=channel_label,
-                    batch_name=batch_name,
-                    run_tag=effective_tag,
-                    wait_sec=45,
-                )
+                doc_lock = ProfileLock("omsguru_docs", timeout_sec=60.0)
+                doc_lock.acquire()
+                try:
+                    prev_links = {x["href"] for x in _get_notification_links(page)}
+                    dispatched_orders, post_status = _bulk_submit_until_settled(
+                        page,
+                        pack_orders_url,
+                        "Dispatch Orders",
+                        batch_id,
+                        batch_name,
+                        r"\bPacked\s*:\s*[1-9]",
+                        max_wait_sec=22,
+                    )
+                    processed_orders = _extract_status_count(post_status, packed_visible)
+                    print("POST_DISPATCH_STATUS:", post_status)
+                    doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
+                    page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
+                    page.wait_for_timeout(1500)
+                    saved_files = _download_packing_docs(
+                        ctx,
+                        page,
+                        prev_links,
+                        channel_label=channel_label,
+                        batch_name=batch_name,
+                        run_tag=effective_tag,
+                        wait_sec=45,
+                        channel_keywords=[channel_label],
+                        sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
+                    )
+                finally:
+                    doc_lock.release()
                 try:
                     scan_all_channel_counts(page)
                 except Exception:
@@ -1086,55 +1285,68 @@ def process_batch_id(
                     )
                     return 0
 
-                # 3) Snapshot notifications BEFORE clicking Pack Orders
-                prev_links = {x["href"] for x in _get_notification_links(page)}
-
-                packed_orders, post_status = _bulk_submit_until_settled(
-                    page,
-                    filter_url,
-                    "Pack Orders",
-                    batch_id,
-                    batch_name,
-                    r"\bNew\s*:\s*[1-9]",
-                    max_wait_sec=22,
-                )
-                print("POST_PACK_STATUS:", post_status or "(checking notifications)")
-
-                # 3b) Also dispatch ALL Packed orders in this batch -> moves Packed to Ready to ship!
-                dispatched_orders, post_status = _bulk_submit_until_settled(
-                    page,
-                    pack_orders_url,
-                    "Dispatch Orders",
-                    batch_id,
-                    batch_name,
-                    r"\bPacked\s*:\s*[1-9]",
-                    max_wait_sec=22,
-                )
-                print("POST_DISPATCH_STATUS:", post_status)
-
-                processed_orders = _extract_status_count(post_status, max(new_visible, len(oms_shipment_ids)))
-
-                # 4) Queue bulk Packing Document download for the entire batch directly from OMSGuru batch view
-                doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
-                page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
-                page.wait_for_timeout(2000)
-
-                saved_files = _download_packing_docs(
-                    ctx,
-                    page,
-                    prev_links,
-                    channel_label=channel_label,
-                    batch_name=batch_name,
-                    run_tag=effective_tag,
-                    wait_sec=45,
-                )
+                # 3) Run Pack -> Dispatch -> Bulk ZIP Download (document handshake protected across parallel runners)
+                doc_lock = ProfileLock("omsguru_docs", timeout_sec=60.0)
+                doc_lock.acquire()
                 try:
-                    post_det = _read_batch_details(page, batch_id)
-                    oms_short = int(post_det.get("shortCount") or oms_short)
-                    oms_shipment_ids = set(post_det.get("readyShipmentIds") or post_det.get("shipmentIds") or oms_shipment_ids)
-                    oms_new_shipment_ids = set(post_det.get("newShipmentIds") or [])
-                except Exception:
-                    pass
+                    prev_links = {x["href"] for x in _get_notification_links(page)}
+
+                    packed_orders, post_status = _bulk_submit_until_settled(
+                        page,
+                        filter_url,
+                        "Pack Orders",
+                        batch_id,
+                        batch_name,
+                        r"\bNew\s*:\s*[1-9]",
+                        max_wait_sec=22,
+                    )
+                    print("POST_PACK_STATUS:", post_status or "(checking notifications)")
+
+                    dispatched_orders, post_status = _bulk_submit_until_settled(
+                        page,
+                        pack_orders_url,
+                        "Dispatch Orders",
+                        batch_id,
+                        batch_name,
+                        r"\bPacked\s*:\s*[1-9]",
+                        max_wait_sec=22,
+                    )
+                    print("POST_DISPATCH_STATUS:", post_status)
+
+                    processed_orders = _extract_status_count(post_status, max(new_visible, len(oms_shipment_ids)))
+
+                    # 4) Queue bulk Packing Document download for the entire batch directly from OMSGuru batch view
+                    doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
+                    page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
+                    page.wait_for_timeout(2000)
+
+                    try:
+                        post_det = _read_batch_details(page, batch_id)
+                        oms_short = int(post_det.get("shortCount") or oms_short)
+                        oms_shipment_ids = set(post_det.get("readyShipmentIds") or post_det.get("shipmentIds") or oms_shipment_ids)
+                        oms_new_shipment_ids = set(post_det.get("newShipmentIds") or [])
+                    except Exception:
+                        pass
+
+                    saved_files = _download_packing_docs(
+                        ctx,
+                        page,
+                        prev_links,
+                        channel_label=channel_label,
+                        batch_name=batch_name,
+                        run_tag=effective_tag,
+                        wait_sec=45,
+                        channel_keywords=[channel_label],
+                        sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
+                    )
+                finally:
+                    doc_lock.release()
+
+                if oms_new_shipment_ids:
+                    failed_reason = _inspect_failed_pack_reason(page, batch_name, sorted(oms_new_shipment_ids))
+                    mark_batch_cooldown(f"batch_{batch_id}", cooldown_minutes=60)
+                    if failed_reason:
+                        post_status = f"{post_status} | Stuck reason: {failed_reason}"
                 try:
                     scan_all_channel_counts(page)
                 except Exception:
@@ -1148,7 +1360,7 @@ def process_batch_id(
                 cloud_object_name=OMS_OBJECT_NAME,
                 domain_filter="omsguru",
                 profile_dir=profile_dir,
-                persist_cloud=True,
+                persist_cloud=not dry_run,
             )
 
     if not should_audit_batch:
@@ -1230,30 +1442,6 @@ def main() -> None:
 
     batch_run_tag = make_run_timestamp(now_ist())
     selected_dates = {d.strip().lower() for d in (args.dates or "today").split(",") if d.strip()}
-
-    if args.scan_counts:
-        with sync_playwright() as p:
-            browser, ctx, _, _ = open_portal_context(
-                p,
-                profile_name="omsguru",
-                cloud_object_name=OMS_OBJECT_NAME,
-                env_keys=("OMS_SESSION_JSON",),
-                local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
-                tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
-                domain_filter="omsguru",
-                headless=True,
-            )
-            pg = ctx.pages[0] if ctx.pages else ctx.new_page()
-            counts = scan_all_channel_counts(pg)
-            close_portal_context(browser, ctx, persist_cloud=False)
-            print("OMS_CHANNEL_COUNTS:", json.dumps(counts, indent=2))
-        return
-
-    if args.batch_id:
-        ch_in = {"firstcry": "fc", "fk": "flipkart"}.get((args.channel or "flex").strip().lower(), (args.channel or "flex").strip().lower())
-        ch_lbl = OMSGURU_CHANNELS.get(ch_in, {}).get("label", "Amazon Flex")
-        sys.exit(process_batch_id(args.batch_id, channel_label=ch_lbl, dry_run=args.dry_run, run_tag=batch_run_tag))
-
     raw_ch = (args.channel or "flex").strip().lower()
     if raw_ch == "all":
         ch_list = ["flex", "df", "fc", "flipkart"]
@@ -1263,6 +1451,33 @@ def main() -> None:
 
     overall_rc = 0
     try:
+        if args.scan_counts:
+            with sync_playwright() as p:
+                browser, ctx, _, profile_dir = open_portal_context(
+                    p,
+                    profile_name="omsguru",
+                    cloud_object_name=OMS_OBJECT_NAME,
+                    env_keys=("OMS_SESSION_JSON",),
+                    local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
+                    tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+                    domain_filter="omsguru",
+                    headless=True,
+                    ephemeral=True,
+                )
+                try:
+                    pg = ctx.pages[0] if ctx.pages else ctx.new_page()
+                    if "login" in pg.url.lower():
+                        raise RuntimeError("OMSGuru session expired during KPI scan.")
+                    counts = scan_all_channel_counts(pg)
+                    print("OMS_CHANNEL_COUNTS:", json.dumps(counts, indent=2))
+                finally:
+                    close_portal_context(browser, ctx, profile_dir=profile_dir, persist_cloud=False)
+            return
+
+        if args.batch_id:
+            ch_lbl = OMSGURU_CHANNELS.get(ch_list[0], {}).get("label", "Amazon Flex") if ch_list else "Amazon Flex"
+            sys.exit(process_batch_id(args.batch_id, channel_label=ch_lbl, dry_run=args.dry_run, run_tag=batch_run_tag))
+
         for ch_key in ch_list:
             if ch_key not in OMSGURU_CHANNELS:
                 print(f"Unknown channel '{ch_key}', skipping.")
@@ -1272,70 +1487,75 @@ def main() -> None:
                 deadline = time.time() + max(0, int(args.wait_seconds or 0))
                 attempt = 0
                 auth_failed = False
+                last_sf_refresh = 0.0
 
-                while True:
-                    attempt += 1
-                    if args.refresh_sf and (attempt > 1 or args.wait_seconds > 0):
-                        try:
-                            from amazon_session_store import SELLERFLEX_OBJECT_NAME
-
-                            with sync_playwright() as p_sf:
-                                b_sf, c_sf, _, _ = open_portal_context(
-                                    p_sf,
-                                    profile_name="sellerflex",
-                                    cloud_object_name=SELLERFLEX_OBJECT_NAME,
-                                    env_keys=("SELLERFLEX_SESSION_JSON",),
-                                    local_fallbacks=[SCRAPER_DIR / "sellerflex_session.json"],
-                                    tmp_out=SCRAPER_DIR / "_tmp_sellerflex_refresh.json",
-                                    domain_filter="amazon.",
-                                    headless=True,
-                                )
-                                pg_sf = c_sf.pages[0] if c_sf.pages else c_sf.new_page()
-                                pg_sf.goto("https://sellerflex.amazon.in/pick", wait_until="domcontentloaded", timeout=35000)
-                                pg_sf.reload(wait_until="domcontentloaded", timeout=35000)
-                                pg_sf.wait_for_timeout(1800)
-                                close_portal_context(b_sf, c_sf, persist_cloud=False)
-                        except Exception as sf_exc:
-                            print(f"Note: Seller Flex hard-refresh skipped ({sf_exc})")
-
-                    with sync_playwright() as p:
-                        browser, ctx, _, _ = open_portal_context(
-                            p,
-                            profile_name="omsguru",
-                            cloud_object_name=OMS_OBJECT_NAME,
-                            env_keys=("OMS_SESSION_JSON",),
-                            local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
-                            tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
-                            domain_filter="omsguru",
-                            headless=True,
-                        )
+                with sync_playwright() as p:
+                    browser, ctx, _, profile_dir = open_portal_context(
+                        p,
+                        profile_name="omsguru",
+                        cloud_object_name=OMS_OBJECT_NAME,
+                        env_keys=("OMS_SESSION_JSON",),
+                        local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
+                        tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+                        domain_filter="omsguru",
+                        headless=True,
+                        ephemeral=True,
+                    )
+                    try:
                         pg = ctx.pages[0] if ctx.pages else ctx.new_page()
-                        batches = _find_pending_flex_batches(pg)
-                        if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
-                            close_portal_context(browser, ctx, persist_cloud=False)
-                            _log_process_run(
-                                channel_label="Amazon Flex",
-                                action="Session Expired",
-                                count=0,
-                                status="error",
-                                message="OMSGuru session expired while scanning Order Pack Logs. Open Portal Re-Login -> OMSGuru.",
-                                dry_run=args.dry_run,
-                            )
-                            auth_failed = True
-                            overall_rc = 2
-                            break
-                        if batches or time.time() >= deadline:
-                            if not batches:
+                        while True:
+                            attempt += 1
+                            if args.refresh_sf and args.wait_seconds > 0 and (time.time() - last_sf_refresh) >= 60.0:
+                                last_sf_refresh = time.time()
                                 try:
-                                    scan_all_channel_counts(pg)
-                                except Exception:
-                                    pass
-                            close_portal_context(browser, ctx, persist_cloud=False)
-                            break
-                        close_portal_context(browser, ctx, persist_cloud=False)
+                                    from amazon_session_store import SELLERFLEX_OBJECT_NAME
 
-                    print(f"[Wait loop attempt {attempt}] Flex picklist not yet on OMSGuru — hard-refreshing in 15s...")
-                    time.sleep(15)
+                                    with sync_playwright() as p_sf:
+                                        b_sf, c_sf, _, sf_dir = open_portal_context(
+                                            p_sf,
+                                            profile_name="sellerflex",
+                                            cloud_object_name=SELLERFLEX_OBJECT_NAME,
+                                            env_keys=("SELLERFLEX_SESSION_JSON",),
+                                            local_fallbacks=[SCRAPER_DIR / "sellerflex_session.json"],
+                                            tmp_out=SCRAPER_DIR / "_tmp_sellerflex_refresh.json",
+                                            domain_filter="amazon.",
+                                            headless=True,
+                                            ephemeral=True,
+                                        )
+                                        try:
+                                            pg_sf = c_sf.pages[0] if c_sf.pages else c_sf.new_page()
+                                            pg_sf.goto("https://sellerflex.amazon.in/pick", wait_until="domcontentloaded", timeout=35000)
+                                            pg_sf.reload(wait_until="domcontentloaded", timeout=35000)
+                                            pg_sf.wait_for_timeout(1500)
+                                        finally:
+                                            close_portal_context(b_sf, c_sf, profile_dir=sf_dir, persist_cloud=False)
+                                except Exception as sf_exc:
+                                    print(f"Note: Seller Flex hard-refresh skipped ({sf_exc})")
+
+                            batches = _find_pending_flex_batches(pg)
+                            if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
+                                _log_process_run(
+                                    channel_label="Amazon Flex",
+                                    action="Session Expired",
+                                    count=0,
+                                    status="error",
+                                    message="OMSGuru session expired while scanning Order Pack Logs. Open Portal Re-Login -> OMSGuru.",
+                                    dry_run=args.dry_run,
+                                )
+                                auth_failed = True
+                                overall_rc = 2
+                                break
+                            if batches or time.time() >= deadline:
+                                if not batches:
+                                    try:
+                                        scan_all_channel_counts(pg)
+                                    except Exception:
+                                        pass
+                                break
+                            print(f"[Wait loop attempt {attempt}] Flex picklist not yet on OMSGuru — polling again in 20s...")
+                            pg.wait_for_timeout(20000)
+                    finally:
+                        close_portal_context(browser, ctx, profile_dir=profile_dir, persist_cloud=False)
 
                 if auth_failed:
                     continue
@@ -1377,6 +1597,21 @@ def main() -> None:
             message=err_msg,
             dry_run=args.dry_run,
         )
+        try:
+            from notify_ntfy import send_ntfy_card
+
+            send_ntfy_card(
+                title=f"Order Processing Error: {err_lbl}",
+                subtitle="Unhandled bot exception",
+                status="error",
+                metrics=[("Channel", err_lbl), ("Status", "ERROR")],
+                rows=[("Error", err_msg[:180], "Check UI")],
+                footer="Inspect Order Processing tab for full log",
+                click_url="https://ehomekart-sales-pulse.vercel.app/",
+                priority="high",
+            )
+        except Exception:
+            pass
         overall_rc = 1
 
     sys.exit(overall_rc)

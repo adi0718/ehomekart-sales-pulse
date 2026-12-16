@@ -8,6 +8,7 @@ import {
   isCancelledOrReturned,
   shortChannelLabel,
 } from '../lib/formatters';
+import { getIstDateStr } from '../lib/logFilters';
 
 interface LatestOrdersFeedProps {
   orders: OmsOrder[];
@@ -40,18 +41,24 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
   const { groups, channelStrip, totalWindowOrders, totalWindowValue, visibleOrdersCount, visibleOrdersValue } =
     useMemo(() => {
       const now = Date.now();
+      const todayIst = getIstDateStr(new Date(now));
       const cutoff =
         windowMode === '2h'
           ? now - 2 * 3600 * 1000
           : windowMode === '6h'
           ? now - 6 * 3600 * 1000
-          : now - 24 * 3600 * 1000;
+          : 0;
 
       const sorted = orders
         .filter((o) => {
           if (!o.order_date) return false;
-          const ts = new Date(o.order_date).getTime();
-          return !Number.isNaN(ts) && ts >= cutoff;
+          const dt = new Date(o.order_date);
+          const ts = dt.getTime();
+          if (Number.isNaN(ts)) return false;
+          if (windowMode === 'today') {
+            return getIstDateStr(dt) === todayIst;
+          }
+          return ts >= cutoff;
         })
         .sort((a, b) => {
           const ta = a.order_date ? new Date(a.order_date).getTime() : 0;

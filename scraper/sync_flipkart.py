@@ -63,6 +63,7 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(2)
         page = context.pages[0] if context.pages else context.new_page()
+        logged_in_ok = True
 
         current_label = "Upcoming"
         last_page_info: dict[str, Any] = {}
@@ -86,70 +87,73 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
 
         page.on("response", on_response)
 
-        for idx, (tile_key, status_label) in enumerate(FLIPKART_TILES):
-            current_label = status_label
-            last_page_info.clear()
-            query = quote(f'{{"activeShipmentTile":"{tile_key}"}}')
-            url = f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={query}"
+        try:
+            for idx, (tile_key, status_label) in enumerate(FLIPKART_TILES):
+                current_label = status_label
+                last_page_info.clear()
+                query = quote(f'{{"activeShipmentTile":"{tile_key}"}}')
+                url = f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={query}"
 
-            try:
-                with page.expect_response(
-                    lambda r: "orchestrator/graphql" in r.url
-                    and "GetShipmentListByOrderId" in (r.request.post_data or ""),
-                    timeout=18000,
-                ):
-                    if idx == 0:
+                try:
+                    with page.expect_response(
+                        lambda r: "orchestrator/graphql" in r.url
+                        and "GetShipmentListByOrderId" in (r.request.post_data or ""),
+                        timeout=12000,
+                    ):
                         page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                    else:
-                        page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                        page.reload(wait_until="domcontentloaded", timeout=60000)
-            except Exception:
-                pass
-            page.wait_for_timeout(2000)
-
-            # Flipkart defaults "To Accept" / "To Pack" to Smart Groups view; switch to "Order ID" view
-            if tile_key in {"pendingToAccept", "pendingToPack"}:
-                order_id_btn = page.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')").last
-                if order_id_btn.count() > 0 and order_id_btn.is_visible():
+                except Exception:
                     try:
                         with page.expect_response(
                             lambda r: "orchestrator/graphql" in r.url
                             and "GetShipmentListByOrderId" in (r.request.post_data or ""),
-                            timeout=12000,
+                            timeout=14000,
                         ):
-                            order_id_btn.click(force=True)
+                            page.reload(wait_until="domcontentloaded", timeout=60000)
                     except Exception:
                         pass
-                    page.wait_for_timeout(2000)
+                page.wait_for_timeout(1200)
 
-            if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
-                close_portal_context(browser, context, persist_cloud=False)
-                print(
-                    "FLIPKART_SESSION_EXPIRED: Redirected to Flipkart login. "
-                    "Re-run scraper/save_flipkart_session.py and update FLIPKART_SESSION_JSON.",
-                    file=sys.stderr,
-                )
-                sys.exit(2)
+                if tile_key in {"pendingToAccept", "pendingToPack"}:
+                    order_id_btn = page.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')").last
+                    if order_id_btn.count() > 0 and order_id_btn.is_visible():
+                        try:
+                            with page.expect_response(
+                                lambda r: "orchestrator/graphql" in r.url
+                                and "GetShipmentListByOrderId" in (r.request.post_data or ""),
+                                timeout=10000,
+                            ):
+                                order_id_btn.click(force=True)
+                        except Exception:
+                            pass
+                        page.wait_for_timeout(1200)
 
-            # Paginate page 2 if hasMore (for Upcoming / Pending to capture >20 items)
-            if tile_key in {"upcoming", "pendingToAccept"} and last_page_info.get("hasMore"):
-                try:
-                    next_btn = page.locator("[data-testid='next-page-button'], button[aria-label='Next Page']").first
-                    if next_btn.count() > 0:
-                        next_btn.scroll_into_view_if_needed(timeout=5000)
-                        next_btn.click(force=True, timeout=10000)
-                        page.wait_for_timeout(5000)
-                except Exception as exc:
-                    print(f"[WARN] Could not paginate {tile_key} page 2: {exc}")
+                if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
+                    logged_in_ok = False
+                    print(
+                        "FLIPKART_SESSION_EXPIRED: Redirected to Flipkart login. "
+                        "Re-run scraper/save_flipkart_session.py and update FLIPKART_SESSION_JSON.",
+                        file=sys.stderr,
+                    )
+                    sys.exit(2)
 
-        close_portal_context(
-            browser,
-            context,
-            cloud_object_name=FLIPKART_OBJECT_NAME,
-            domain_filter="flipkart.",
-            profile_dir=profile_dir,
-            persist_cloud=True,
-        )
+                if tile_key in {"upcoming", "pendingToAccept"} and last_page_info.get("hasMore"):
+                    try:
+                        next_btn = page.locator("[data-testid='next-page-button'], button[aria-label='Next Page']").first
+                        if next_btn.count() > 0:
+                            next_btn.scroll_into_view_if_needed(timeout=5000)
+                            next_btn.click(force=True, timeout=10000)
+                            page.wait_for_timeout(4000)
+                    except Exception as exc:
+                        print(f"[WARN] Could not paginate {tile_key} page 2: {exc}")
+        finally:
+            close_portal_context(
+                browser,
+                context,
+                cloud_object_name=FLIPKART_OBJECT_NAME,
+                domain_filter="flipkart.",
+                profile_dir=profile_dir,
+                persist_cloud=logged_in_ok,
+            )
 
     return list(results.values())
 
@@ -186,29 +190,41 @@ def transform_flipkart_shipments(
         seller_price = float(sh.get("sellerPrice") or 0.0)
 
         specs = (sh.get("shipmentContents") or {}).get("shipmentGroupSpecs") or []
-        spec_product = ((specs[0].get("listing") or {}).get("product") or {}) if specs else {}
-        raw_sku = str(spec_product.get("sku") or spec_product.get("fsn") or "UNKNOWN_SKU").strip()
-        fsn = str(spec_product.get("fsn") or "").strip()
-        listing_id = str((specs[0].get("listing") or {}).get("listingId") or fsn).strip() if specs else fsn
-        title = str(spec_product.get("displayTitle") or spec_product.get("title") or raw_sku).strip()
-        img_url = str(spec_product.get("primaryImageUrl") or "").strip()
-
         tracking = sh.get("tracking") or {}
         courier = str(tracking.get("courierName") or tracking.get("logisticsPartner") or "").strip() or None
         tracker = str(tracking.get("trackingId") or "").strip() or None
 
-        resolved = mapper.resolve("ARK TRADERS - Flipkart", raw_sku, listing_id or fsn)
-        final_sku = resolved["product_sku_code"]
-
         order_items = sh.get("shipmentOrderItems") or []
         item_count = max(len(order_items), 1)
-        per_item_total = round(seller_price / item_count, 2)
+        per_item_default = round(seller_price / item_count, 2)
 
         for idx, oi in enumerate(order_items or [{}]):
             item_id = str(oi.get("orderItemId") or f"{oid}_{idx}").strip()
+            oi_listing = str(oi.get("listingId") or "").strip()
+            # Match order_item to its specific shipmentGroupSpec instead of always specs[0]
+            matched_spec = next(
+                (
+                    sp
+                    for sp in specs
+                    if (oi_listing and str((sp.get("listing") or {}).get("listingId") or "").strip() == oi_listing)
+                    or str(sp.get("orderItemId") or "").strip() == item_id
+                ),
+                specs[idx] if idx < len(specs) else (specs[0] if specs else {}),
+            )
+            spec_product = ((matched_spec.get("listing") or {}).get("product") or {}) if matched_spec else {}
+            raw_sku = str(spec_product.get("sku") or spec_product.get("fsn") or oi.get("sku") or "UNKNOWN_SKU").strip()
+            fsn = str(spec_product.get("fsn") or "").strip()
+            listing_id = str((matched_spec.get("listing") or {}).get("listingId") or oi_listing or fsn).strip()
+            title = str(spec_product.get("displayTitle") or spec_product.get("title") or raw_sku).strip()
+            img_url = str(spec_product.get("primaryImageUrl") or "").strip()
+
+            resolved = mapper.resolve("ARK TRADERS - Flipkart", raw_sku, listing_id or fsn)
+            final_sku = resolved["product_sku_code"]
+
             sub_id = f"FKSC_{item_id}"
-            qty = int(oi.get("quantity") or (specs[0].get("quantity") if specs else 1) or 1)
-            unit_price = round(per_item_total / max(qty, 1), 2)
+            qty = int(oi.get("quantity") or (matched_spec.get("quantity") if matched_spec else 1) or 1)
+            item_total = float(oi.get("sellerPrice") or oi.get("price") or per_item_default)
+            unit_price = round(item_total / max(qty, 1), 2)
 
             records_by_sub_id[sub_id] = {
                 "channel_sub_order_id": sub_id,
@@ -226,8 +242,8 @@ def transform_flipkart_shipments(
                 "listing_sku_code": fsn or None,
                 "qty": qty,
                 "selling_price_per_item": unit_price,
-                "total": per_item_total,
-                "cod_collectible": per_item_total if order_type == "COD" else 0.0,
+                "total": item_total,
+                "cod_collectible": item_total if order_type == "COD" else 0.0,
                 "shipping_company": courier,
                 "shipment_tracker": tracker,
                 "synced_at": now_iso,
@@ -264,12 +280,25 @@ def sync_flipkart_to_supabase(items: list[tuple[str, dict[str, Any]]]) -> None:
         f"Flipkart fetched: {len(records)} items (Upcoming={upcoming_cnt}, Pending={pending_cnt}, ₹{total_val:,.2f})"
     )
 
-    order_ids = sorted({r["channel_order_id"] for r in records if r.get("channel_order_id")})
+    current_fk_sub_ids = {r["channel_sub_order_id"] for r in records}
+    cutoff_14d = (datetime.now(timezone.utc) - __import__("datetime").timedelta(days=14)).isoformat()
+    existing_fksc_res = (
+        client.table("oms_orders")
+        .select("channel_sub_order_id, channel_order_id, order_status")
+        .like("channel_sub_order_id", "FKSC_%")
+        .gte("order_date", cutoff_14d)
+        .execute()
+    )
+    existing_fksc_rows = existing_fksc_res.data or []
+    all_oids = sorted(
+        {r["channel_order_id"] for r in records if r.get("channel_order_id")}
+        | {r["channel_order_id"] for r in existing_fksc_rows if r.get("channel_order_id")}
+    )
     existing_omsguru_oids: set[str] = set()
     stale_fksc_ids: list[str] = []
 
-    for i in range(0, len(order_ids), 100):
-        chunk_oids = order_ids[i : i + 100]
+    for i in range(0, len(all_oids), 100):
+        chunk_oids = all_oids[i : i + 100]
         res = (
             client.table("oms_orders")
             .select("channel_sub_order_id, channel_order_id")
@@ -280,13 +309,18 @@ def sync_flipkart_to_supabase(items: list[tuple[str, dict[str, Any]]]) -> None:
             if not row["channel_sub_order_id"].startswith("FKSC_"):
                 existing_omsguru_oids.add(row["channel_order_id"])
 
-        for row in res.data or []:
-            if row["channel_sub_order_id"].startswith("FKSC_") and row["channel_order_id"] in existing_omsguru_oids:
-                stale_fksc_ids.append(row["channel_sub_order_id"])
+    for row in existing_fksc_rows:
+        sub_id = row["channel_sub_order_id"]
+        oid = row["channel_order_id"]
+        if oid in existing_omsguru_oids:
+            stale_fksc_ids.append(sub_id)
+        elif row.get("order_status") in ("Upcoming", "Pending", "Packed", "Ready to ship") and sub_id not in current_fk_sub_ids:
+            stale_fksc_ids.append(sub_id)
 
     if stale_fksc_ids:
-        client.table("oms_orders").delete().in_("channel_sub_order_id", stale_fksc_ids).execute()
-        print(f"Cleaned up {len(stale_fksc_ids)} FKSC_ placeholder(s) now covered by OMSGuru.")
+        for i in range(0, len(stale_fksc_ids), 100):
+            client.table("oms_orders").delete().in_("channel_sub_order_id", stale_fksc_ids[i : i + 100]).execute()
+        print(f"Cleaned up {len(stale_fksc_ids)} covered/cancelled FKSC_ placeholder(s).")
 
     to_upsert = [r for r in records if r["channel_order_id"] not in existing_omsguru_oids]
     if not to_upsert:

@@ -35,7 +35,7 @@ export function getNextSyncLabel(now = new Date()): string {
   for (let i = 0; i < 180; i++) {
     const h = candidate.getUTCHours();
     const m = candidate.getUTCMinutes();
-    const isDay = (h >= 4 && h <= 19 && m % 5 === 0) || (h === 3 && m >= 30 && m % 5 === 0);
+    const isDay = (h >= 4 && h <= 18 && m % 10 === 0) || (h === 3 && m >= 30 && m % 10 === 0) || (h === 19 && m <= 30 && m % 10 === 0);
     const isNight = (h === 20 || h === 22 || h === 0 || h === 2) && m === 0;
     if (isDay || isNight) {
       const diffMins = Math.max(1, Math.round((candidate.getTime() - now.getTime()) / 60000));
@@ -49,7 +49,7 @@ export function getNextSyncLabel(now = new Date()): string {
     }
     candidate.setUTCMinutes(candidate.getUTCMinutes() + 1);
   }
-  return 'Next in ~5m';
+  return 'Next in ~10m';
 }
 
 export function isCancelledOrReturned(status: string | null | undefined): boolean {
@@ -57,7 +57,8 @@ export function isCancelledOrReturned(status: string | null | undefined): boolea
   return (
     s.includes('cancel') ||
     s.includes('return') ||
-    s === 'rto' ||
+    s.includes('rto') ||
+    s.includes('undelivered') ||
     s === 'rejected'
   );
 }

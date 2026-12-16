@@ -12,14 +12,23 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
 
 export async function fetchOrdersFromSupabase(): Promise<OmsOrder[]> {
   if (!supabase) return [];
-  const { data, error } = await supabase
-    .from('oms_orders')
-    .select('*')
-    .order('order_date', { ascending: false })
-    .limit(5000);
+  const all: OmsOrder[] = [];
+  const pageSize = 1000;
+  for (let pageIdx = 0; pageIdx < 20; pageIdx++) {
+    const from = pageIdx * pageSize;
+    const to = from + pageSize - 1;
+    const { data, error } = await supabase
+      .from('oms_orders')
+      .select('*')
+      .order('order_date', { ascending: false })
+      .range(from, to);
 
-  if (error) throw error;
-  return (data as OmsOrder[]) || [];
+    if (error) throw error;
+    const chunk = (data as OmsOrder[]) || [];
+    all.push(...chunk);
+    if (chunk.length < pageSize) break;
+  }
+  return all;
 }
 
 export async function fetchSkuCatalogFromSupabase(): Promise<SkuCatalogItem[]> {

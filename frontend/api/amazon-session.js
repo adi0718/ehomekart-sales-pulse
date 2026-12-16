@@ -217,13 +217,11 @@ export default async function handler(req, res) {
     let triggered = false;
     if (githubPat) {
       if (service === 'amazon') {
-        triggered = await triggerGithubWorkflow(githubPat, 'amazon_ads_budget.yml', { mode: 'boost' });
-      }
-      if (service === 'sellerflex') {
+        triggered = await triggerGithubWorkflow(githubPat, 'amazon_ads_budget.yml', { mode: 'auto' });
+      } else if (service === 'sellerflex') {
         triggered = await triggerGithubWorkflow(githubPat, 'sellerflex_pick.yml', { dry_run: 'true' });
       } else {
-        await triggerGithubWorkflow(githubPat, 'oms_sync.yml', { days: '1' }).catch(() => {});
-        if (service === 'omsguru') triggered = true;
+        triggered = await triggerGithubWorkflow(githubPat, 'oms_sync.yml', { days: '1' }).catch(() => false);
       }
     }
 

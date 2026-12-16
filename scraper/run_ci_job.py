@@ -15,7 +15,7 @@ SCRAPER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRAPER_DIR.parent
 sys.path.insert(0, str(SCRAPER_DIR))
 
-from amazon_session_store import load_office_env, read_order_config, write_order_config
+from amazon_session_store import load_office_env, read_order_config, update_last_ran_slot
 
 
 def _run_py(script_name: str, args: list[str]) -> int:
@@ -148,7 +148,7 @@ def job_oms() -> int:
         else:
             days = "1"
 
-        oms_rc = _run_py("sync_oms.py", ["--days", days])
+        oms_rc = _run_py("sync_oms.py", ["--days", days, "--scan-counts"])
         if oms_rc != 0:
             print(f"[WARN] OMSGuru sync failed (exit {oms_rc}); Flipkart sync will still run.")
             if oms_rc == 2:
@@ -162,11 +162,6 @@ def job_oms() -> int:
         fk_rc = _run_py("sync_flipkart.py", [])
         if fk_rc != 0:
             print(f"[WARN] Flipkart sync exited with {fk_rc}")
-
-        if oms_rc == 0:
-            sc_cnt_rc = _run_py("oms_process_orders.py", ["--scan-counts"])
-            if sc_cnt_rc != 0:
-                print(f"[WARN] OMSGuru KPI count scan exited with {sc_cnt_rc} (non-fatal)")
 
         # Keep job green if at least one marketplace succeeded
         if oms_rc != 0 and fk_rc != 0:
@@ -254,6 +249,7 @@ def job_oms_process() -> int:
                 return 0
 
             overall_rc = 0
+            completed_updates: dict[str, str] = {}
             last_ran = dict(cfg.get("last_ran_slots") or {})
             today_str = ist.strftime("%Y-%m-%d")
 
@@ -264,7 +260,10 @@ def job_oms_process() -> int:
                     sf_args.extend(["--future-date", future_date])
                 sf_rc = _run_py("sellerflex_pick_bot.py", sf_args)
                 if sf_rc == 0:
-                    last_ran["flex_prepick"] = f"{today_str} {slot_hhmm}"
+                    prepick_token = f"{today_str} {slot_hhmm}"
+                    last_ran["flex_prepick"] = prepick_token
+                    completed_updates["flex_prepick"] = prepick_token
+                    update_last_ran_slot({"flex_prepick": prepick_token})
                     cfg_after = read_order_config()
                     act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
                     if act_cnt > 0:
@@ -274,7 +273,9 @@ def job_oms_process() -> int:
                             ["--channel", "flex", "--dates", dates_arg, "--wait-seconds", "420", "--refresh-sf"],
                         )
                         if oms_rc == 0:
-                            last_ran["flex"] = f"{today_str} {slot_hhmm}"
+                            last_ran["flex"] = prepick_token
+                            completed_updates["flex"] = prepick_token
+                            update_last_ran_slot({"flex": prepick_token})
                         else:
                             overall_rc = oms_rc
                 else:
@@ -293,12 +294,13 @@ def job_oms_process() -> int:
                 rc = _run_py("oms_process_orders.py", oms_args)
                 if rc == 0:
                     last_ran[ch_key] = slot_token
+                    completed_updates[ch_key] = slot_token
+                    update_last_ran_slot({ch_key: slot_token})
                 else:
                     overall_rc = rc
 
-            latest_cfg = read_order_config()
-            latest_cfg["last_ran_slots"] = last_ran
-            write_order_config(latest_cfg)
+            if completed_updates:
+                update_last_ran_slot(completed_updates)
             return overall_rc
 
         # Manual override execution from Web/Phone UI or GitHub workflow_dispatch

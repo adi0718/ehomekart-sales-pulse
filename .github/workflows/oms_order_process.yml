@@ -43,7 +43,12 @@ on:
         type: boolean
 
 concurrency:
-  group: oms-order-process
+  group: >-
+    oms-process-${{
+      github.event_name == 'schedule'
+      && 'schedule'
+      || format('manual-{0}-{1}', inputs.channel || 'flex', inputs.scan_only == true && 'scan' || 'run')
+    }}
   cancel-in-progress: false
 
 jobs:

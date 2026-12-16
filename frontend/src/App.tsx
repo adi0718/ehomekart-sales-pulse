@@ -154,15 +154,16 @@ export function App() {
 
   useEffect(() => {
     if (demoMode || !supabase || !session) return;
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let ordersDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let logsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     const channel = supabase
       .channel('live-oms-orders')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'oms_orders' },
         () => {
-          if (debounceTimer) clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(() => {
+          if (ordersDebounceTimer) clearTimeout(ordersDebounceTimer);
+          ordersDebounceTimer = setTimeout(() => {
             loadFromSupabase();
           }, 1500);
         }
@@ -171,19 +172,20 @@ export function App() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'ads_budget_logs' },
         () => {
-          if (debounceTimer) clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(() => {
-            loadFromSupabase();
-          }, 1000);
+          if (logsDebounceTimer) clearTimeout(logsDebounceTimer);
+          logsDebounceTimer = setTimeout(() => {
+            refreshAdsLogsOnly();
+          }, 800);
         }
       )
       .subscribe();
 
     return () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
+      if (ordersDebounceTimer) clearTimeout(ordersDebounceTimer);
+      if (logsDebounceTimer) clearTimeout(logsDebounceTimer);
       supabase?.removeChannel(channel);
     };
-  }, [demoMode, session, loadFromSupabase]);
+  }, [demoMode, session, loadFromSupabase, refreshAdsLogsOnly]);
 
   const handleUploadFile = async (file: File) => {
     setIsLoading(true);

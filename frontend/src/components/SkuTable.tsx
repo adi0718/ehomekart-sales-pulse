@@ -222,7 +222,7 @@ function SkuPlatformBreakdownDrawer({
 const FIXED_CHANNEL_LANES = [
   { key: 'flex', label: 'Flex', fullName: 'Amazon Flex', color: '#F97316', match: (n: string) => n.toLowerCase().includes('amazon flex') },
   { key: 'fk', label: 'FK', fullName: 'Flipkart', color: '#2563EB', match: (n: string) => n.toLowerCase().includes('flipkart') },
-  { key: 'df', label: 'DF', fullName: 'Amazon DF', color: '#F59E0B', match: (n: string) => n.toLowerCase().includes('direct fulfillment') || (n.toLowerCase().includes('amazon') && !n.toLowerCase().includes('flex')) },
+  { key: 'df', label: 'DF', fullName: 'Amazon DF', color: '#F59E0B', match: (n: string) => { const l = n.toLowerCase(); return l.includes('direct fulfillment') || l.includes('amazon df') || l.includes('rk world'); } },
   { key: 'fc', label: 'FC', fullName: 'FirstCry', color: '#EC4899', match: (n: string) => n.toLowerCase().includes('firstcry') },
 ] as const;
 

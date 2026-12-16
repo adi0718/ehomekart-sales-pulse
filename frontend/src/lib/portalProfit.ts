@@ -19,7 +19,7 @@ export interface PortalProfitsData {
 export function detectPortalKey(channelName: string): PortalKey | null {
   const ch = (channelName || '').toLowerCase();
   if (ch.includes('amazon flex')) return 'AMAZON_FLEX';
-  if (ch.includes('direct fulfillment') || (ch.includes('amazon') && !ch.includes('flex'))) {
+  if (ch.includes('direct fulfillment') || ch.includes('amazon df') || ch.includes('rk world')) {
     return 'AMAZON_DF';
   }
   if (ch.includes('flipkart')) return 'FLIPKART';
@@ -68,11 +68,13 @@ export function resolveOrderUnitProfit(
   const skuKey = order.product_sku_code || '';
   const baseKey = skuKey.split(' | ')[0];
   const cat = skuCatalog[skuKey] || skuCatalog[baseKey];
-  const unitCogs = cat?.unit_cogs || order.cost_of_goods || 0;
   const qty = Math.max(order.qty || 1, 1);
-  if (unitCogs > 0) {
+  const perPieceCogs = cat?.unit_cogs || 0;
+  const lineCogs =
+    perPieceCogs > 0 ? perPieceCogs * qty * (order.pack_qty || 1) : order.cost_of_goods || 0;
+  if (lineCogs > 0) {
     const lineTax = (order.igst_amount || 0) + (order.cgst_amount || 0) + (order.sgst_amount || 0);
-    const totalLine = (order.total || 0) - unitCogs * qty * (order.pack_qty || 1) - lineTax - (order.total_channel_fees || 0);
+    const totalLine = (order.total || 0) - lineCogs - lineTax - (order.total_channel_fees || 0);
     return { unitProfit: totalLine / qty, matchedSheet: false };
   }
   return { unitProfit: ((order.total || 0) / qty) * 0.22, matchedSheet: false };

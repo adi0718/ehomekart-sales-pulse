@@ -75,7 +75,9 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
 
   useEffect(() => {
     if (!pendingRunMode) return;
-    const newer = logs.find((l) => l.id > pendingBaselineId && !l.dry_run);
+    const newer = logs.find(
+      (l) => l.id > pendingBaselineId && !l.dry_run && l.mode === pendingRunMode
+    );
     if (newer) {
       setPendingRunMode(null);
       if (pollTimerRef.current) {

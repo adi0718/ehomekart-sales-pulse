@@ -391,17 +391,16 @@ def send_ntfy_card(
 
     with tempfile.TemporaryDirectory() as tmpdir:
         png_path = Path(tmpdir) / "ehomekart_ops_card.png"
-        ok_png = _render_png_with_playwright(html_doc, png_path)
-        if not ok_png:
-            ok_png = _render_png_with_pillow(
-                title=title,
-                subtitle=subtitle,
-                status=status,
-                metrics=metrics_list,
-                rows=rows_list,
-                footer=footer,
-                out_path=png_path,
-            )
+        # Render via Pillow (~30ms) so notifications never launch nested sync_playwright() inside active scrapers
+        ok_png = _render_png_with_pillow(
+            title=title,
+            subtitle=subtitle,
+            status=status,
+            metrics=metrics_list,
+            rows=rows_list,
+            footer=footer,
+            out_path=png_path,
+        )
 
         headers = {
             "Title": title.encode("ascii", "ignore").decode("ascii") or "eHomeKart Alert",

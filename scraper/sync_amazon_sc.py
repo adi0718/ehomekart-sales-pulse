@@ -54,83 +54,84 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(2)
         page = context.pages[0] if context.pages else context.new_page()
-
-        page.goto(
-            "https://sellercentral.amazon.in/orders-v3/fba/pending?sort=order_date_desc&page=1",
-            wait_until="domcontentloaded",
-            timeout=60000,
-        )
-        page.wait_for_timeout(3500)
-
-        if "account-switcher" in page.url.lower():
-            try:
-                ehk_btn = page.get_by_role("button", name="eHomeKart").first
-                if ehk_btn.count() > 0:
-                    ehk_btn.click()
-                    page.wait_for_timeout(400)
-                ind_btn = page.get_by_role("button", name="India").first
-                if ind_btn.count() > 0:
-                    ind_btn.click()
-                    page.wait_for_timeout(400)
-                sel_btn = page.get_by_role("button", name="Select account").first
-                if sel_btn.count() > 0:
-                    sel_btn.click()
-                    page.wait_for_timeout(4000)
-            except Exception as exc:
-                print(f"Note: account-switcher auto-select failed ({exc})")
-
-        cur = page.url.lower()
-        if "ap/signin" in cur or "signin" in cur or page.locator("input[type='password']").count() > 0:
-            close_portal_context(browser, context, persist_cloud=False)
-            print(
-                "AMAZON_SESSION_EXPIRED: Redirected to Amazon sign-in. "
-                "Use Phone Re-Login or run scraper/save_amazon_session.py.",
-                file=sys.stderr,
+        logged_in_ok = True
+        try:
+            page.goto(
+                "https://sellercentral.amazon.in/orders-v3/fba/pending?sort=order_date_desc&page=1",
+                wait_until="domcontentloaded",
+                timeout=60000,
             )
-            sys.exit(2)
+            page.wait_for_timeout(3500)
 
-        for order_status_filter in ("pending", "all"):
-            offset = 0
-            while offset < max_orders:
-                api_url = (
-                    f"https://sellercentral.amazon.in/orders-api/search"
-                    f"?limit=100&offset={offset}&sort=order_date_desc"
-                    f"&fulfillmentType=fba&orderStatus={order_status_filter}"
-                    f"&forceOrdersTableRefreshTrigger=false"
-                )
-                data = page.evaluate(
-                    """async (url) => {
-                        const r = await fetch(url, { credentials: 'include' });
-                        if (!r.ok) return { error: r.status };
-                        const txt = await r.text();
-                        try {
-                            return JSON.parse(txt);
-                        } catch {
-                            return { error: 'non_json', status: r.status, url: r.url };
-                        }
-                    }""",
-                    api_url,
-                )
-                if not isinstance(data, dict) or data.get("error"):
-                    break
-                batch = data.get("orders") or []
-                for o in batch:
-                    oid = o.get("amazonOrderId")
-                    if oid and oid not in captured_orders:
-                        captured_orders[oid] = o
-                total = int(data.get("total") or 0)
-                offset += len(batch)
-                if not batch or offset >= total:
-                    break
+            if "account-switcher" in page.url.lower():
+                try:
+                    ehk_btn = page.get_by_role("button", name="eHomeKart").first
+                    if ehk_btn.count() > 0:
+                        ehk_btn.click()
+                        page.wait_for_timeout(400)
+                    ind_btn = page.get_by_role("button", name="India").first
+                    if ind_btn.count() > 0:
+                        ind_btn.click()
+                        page.wait_for_timeout(400)
+                    sel_btn = page.get_by_role("button", name="Select account").first
+                    if sel_btn.count() > 0:
+                        sel_btn.click()
+                        page.wait_for_timeout(4000)
+                except Exception as exc:
+                    print(f"Note: account-switcher auto-select failed ({exc})")
 
-        close_portal_context(
-            browser,
-            context,
-            cloud_object_name=OBJECT_NAME,
-            domain_filter="amazon.",
-            profile_dir=profile_dir,
-            persist_cloud=True,
-        )
+            cur = page.url.lower()
+            if "ap/signin" in cur or "signin" in cur or page.locator("input[type='password']").count() > 0:
+                logged_in_ok = False
+                print(
+                    "AMAZON_SESSION_EXPIRED: Redirected to Amazon sign-in. "
+                    "Use Phone Re-Login or run scraper/save_amazon_session.py.",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+
+            for order_status_filter in ("pending", "all"):
+                offset = 0
+                while offset < max_orders:
+                    api_url = (
+                        f"https://sellercentral.amazon.in/orders-api/search"
+                        f"?limit=100&offset={offset}&sort=order_date_desc"
+                        f"&fulfillmentType=fba&orderStatus={order_status_filter}"
+                        f"&forceOrdersTableRefreshTrigger=false"
+                    )
+                    data = page.evaluate(
+                        """async (url) => {
+                            const r = await fetch(url, { credentials: 'include' });
+                            if (!r.ok) return { error: r.status };
+                            const txt = await r.text();
+                            try {
+                                return JSON.parse(txt);
+                            } catch {
+                                return { error: 'non_json', status: r.status, url: r.url };
+                            }
+                        }""",
+                        api_url,
+                    )
+                    if not isinstance(data, dict) or data.get("error"):
+                        break
+                    batch = data.get("orders") or []
+                    for o in batch:
+                        oid = o.get("amazonOrderId")
+                        if oid and oid not in captured_orders:
+                            captured_orders[oid] = o
+                    total = int(data.get("total") or 0)
+                    offset += len(batch)
+                    if not batch or offset >= total:
+                        break
+        finally:
+            close_portal_context(
+                browser,
+                context,
+                cloud_object_name=OBJECT_NAME,
+                domain_filter="amazon.",
+                profile_dir=profile_dir,
+                persist_cloud=logged_in_ok,
+            )
 
     return list(captured_orders.values())
 
@@ -174,7 +175,7 @@ def transform_sc_orders(
             qty = int(item.get("quantityOrdered") or 0)
             unit_price_obj = item.get("unitPrice") or {}
             unit_price = float(unit_price_obj.get("Amount") or 0.0)
-            total = round(unit_price * max(qty, 1), 2)
+            total = round(unit_price * qty, 2) if qty > 0 else 0.0
 
             resolved = mapper.resolve(channel_name, raw_sku, asin)
             final_sku = resolved["product_sku_code"]

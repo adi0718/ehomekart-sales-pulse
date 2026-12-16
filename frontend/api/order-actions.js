@@ -2,6 +2,10 @@ import { BUCKET_NAME, getSupabaseEnv, readBucketJson, verifyAuthorizedUser, writ
 
 const GITHUB_REPO = 'adi0718/ehomekart-sales-pulse';
 const CONFIG_OBJECT_NAME = 'order_automation_config.json';
+const SCHEDULES_OBJECT_NAME = 'order_schedules.json';
+const KPI_SELLERFLEX_OBJECT_NAME = 'kpi_sellerflex.json';
+const KPI_OMS_OBJECT_NAME = 'kpi_oms_new.json';
+const LAST_RAN_OBJECT_NAME = 'last_ran_slots.json';
 
 function makeDefaultConfig() {
   return {
@@ -35,33 +39,84 @@ function makeDefaultConfig() {
   };
 }
 
-function mergeConfig(stored) {
+function mergeConfig(stored, split = {}) {
   const base = makeDefaultConfig();
-  if (!stored || typeof stored !== 'object') return base;
-  if (stored.sellerflex_dates && typeof stored.sellerflex_dates === 'object') {
-    base.sellerflex_dates = { ...base.sellerflex_dates, ...stored.sellerflex_dates };
-  }
-  if (stored.channels && typeof stored.channels === 'object') {
-    for (const k of ['flex', 'fc', 'df', 'flipkart']) {
-      const c = stored.channels[k];
-      if (c && typeof c === 'object') {
-        base.channels[k] = {
-          enabled: c.enabled !== undefined ? Boolean(c.enabled) : base.channels[k].enabled,
-          times: Array.isArray(c.times) ? c.times.filter(Boolean).sort() : base.channels[k].times,
-          dates: c.dates && typeof c.dates === 'object' ? { ...base.channels[k].dates, ...c.dates } : base.channels[k].dates,
-        };
+  if (stored && typeof stored === 'object') {
+    if (stored.sellerflex_dates && typeof stored.sellerflex_dates === 'object') {
+      base.sellerflex_dates = { ...base.sellerflex_dates, ...stored.sellerflex_dates };
+    }
+    if (stored.channels && typeof stored.channels === 'object') {
+      for (const k of ['flex', 'fc', 'df', 'flipkart']) {
+        const c = stored.channels[k];
+        if (c && typeof c === 'object') {
+          base.channels[k] = {
+            enabled: c.enabled !== undefined ? Boolean(c.enabled) : base.channels[k].enabled,
+            times: Array.isArray(c.times) ? c.times.filter(Boolean).sort() : base.channels[k].times,
+            dates: c.dates && typeof c.dates === 'object' ? { ...base.channels[k].dates, ...c.dates } : base.channels[k].dates,
+          };
+        }
       }
     }
+    if (stored.kpi_snapshot && typeof stored.kpi_snapshot === 'object') {
+      base.kpi_snapshot = { ...base.kpi_snapshot, ...stored.kpi_snapshot };
+    }
+    if (stored.last_ran_slots && typeof stored.last_ran_slots === 'object') {
+      base.last_ran_slots = stored.last_ran_slots;
+    }
+    base.updated_at = stored.updated_at || null;
+    base.updated_by = stored.updated_by || null;
   }
-  if (stored.kpi_snapshot && typeof stored.kpi_snapshot === 'object') {
-    base.kpi_snapshot = { ...base.kpi_snapshot, ...stored.kpi_snapshot };
+
+  const sched = split.schedules;
+  if (sched && typeof sched === 'object') {
+    if (sched.sellerflex_dates && typeof sched.sellerflex_dates === 'object') {
+      base.sellerflex_dates = { ...base.sellerflex_dates, ...sched.sellerflex_dates };
+    }
+    if (sched.channels && typeof sched.channels === 'object') {
+      for (const k of ['flex', 'fc', 'df', 'flipkart']) {
+        const c = sched.channels[k];
+        if (c && typeof c === 'object') {
+          base.channels[k] = {
+            enabled: c.enabled !== undefined ? Boolean(c.enabled) : base.channels[k].enabled,
+            times: Array.isArray(c.times) ? c.times.filter(Boolean).sort() : base.channels[k].times,
+            dates: c.dates && typeof c.dates === 'object' ? { ...base.channels[k].dates, ...c.dates } : base.channels[k].dates,
+          };
+        }
+      }
+    }
+    if (sched.updated_at) base.updated_at = sched.updated_at;
+    if (sched.updated_by) base.updated_by = sched.updated_by;
   }
-  if (stored.last_ran_slots && typeof stored.last_ran_slots === 'object') {
-    base.last_ran_slots = stored.last_ran_slots;
+
+  if (split.kpiSf && typeof split.kpiSf === 'object' && Object.keys(split.kpiSf).length) {
+    base.kpi_snapshot = {
+      ...base.kpi_snapshot,
+      updated_at: split.kpiSf.updated_at || base.kpi_snapshot.updated_at,
+      sellerflex: split.kpiSf,
+    };
   }
-  base.updated_at = stored.updated_at || null;
-  base.updated_by = stored.updated_by || null;
+  if (split.kpiOms && typeof split.kpiOms === 'object' && Object.keys(split.kpiOms).length) {
+    base.kpi_snapshot = {
+      ...base.kpi_snapshot,
+      updated_at: split.kpiOms.updated_at || base.kpi_snapshot.updated_at,
+      oms_new: split.kpiOms.oms_new || split.kpiOms,
+    };
+  }
+  if (split.lastRan && typeof split.lastRan === 'object' && Object.keys(split.lastRan).length) {
+    base.last_ran_slots = { ...base.last_ran_slots, ...split.lastRan };
+  }
   return base;
+}
+
+async function loadSplitConfig(supabaseUrl, serviceKey) {
+  const [legacy, schedules, kpiSf, kpiOms, lastRan] = await Promise.all([
+    readBucketJson(supabaseUrl, serviceKey, CONFIG_OBJECT_NAME, null),
+    readBucketJson(supabaseUrl, serviceKey, SCHEDULES_OBJECT_NAME, null),
+    readBucketJson(supabaseUrl, serviceKey, KPI_SELLERFLEX_OBJECT_NAME, null),
+    readBucketJson(supabaseUrl, serviceKey, KPI_OMS_OBJECT_NAME, null),
+    readBucketJson(supabaseUrl, serviceKey, LAST_RAN_OBJECT_NAME, null),
+  ]);
+  return mergeConfig(legacy, { schedules, kpiSf, kpiOms, lastRan });
 }
 
 function datesToArg(d) {
@@ -111,21 +166,27 @@ async function fetchLiveWorkflowRuns(githubPat) {
 
     const nowMs = Date.now();
     const rawRuns = Array.isArray(runsData?.workflow_runs) ? runsData.workflow_runs : [];
+    const seenWf = new Set();
     const relevant = [];
     for (const r of rawRuns) {
       const wfFile = String(r.path || '').split('/').pop() || '';
       const meta = WORKFLOW_META[wfFile];
       if (!meta) continue;
-      relevant.push({ r, wfFile, meta });
-      if (relevant.length >= 8) break;
+      // Keep active/in-progress runs AND latest run per workflow so oms_sync never evicts oms_order_process/sellerflex
+      if (r.status !== 'completed' || !seenWf.has(wfFile) || relevant.length < 8) {
+        relevant.push({ r, wfFile, meta });
+        seenWf.add(wfFile);
+      }
+      if (relevant.length >= 10) break;
     }
 
     const detailCandidates = relevant
       .filter(
         ({ r }) =>
-          r.status !== 'completed' || nowMs - new Date(r.updated_at || r.created_at).getTime() < 3 * 60 * 1000
+          r.status !== 'completed' ||
+          nowMs - new Date(r.updated_at || r.created_at).getTime() < 10 * 60 * 1000
       )
-      .slice(0, 4);
+      .slice(0, 6);
     const detailMap = new Map();
     await Promise.all(
       detailCandidates.map(async ({ r }) => {
@@ -145,11 +206,38 @@ async function fetchLiveWorkflowRuns(githubPat) {
           }));
         const runningStep = userSteps.find((st) => st.status === 'in_progress');
         const completedCount = userSteps.filter((st) => st.status === 'completed').length;
+
+        let failure_excerpt = null;
+        if (job.conclusion === 'failure') {
+          const logResp = await fetch(
+            `https://api.github.com/repos/${GITHUB_REPO}/actions/jobs/${job.id}/logs`,
+            {
+              headers: {
+                Authorization: `Bearer ${githubPat}`,
+                Accept: 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28',
+              },
+            }
+          ).catch(() => null);
+          if (logResp && logResp.ok) {
+            const txt = await logResp.text().catch(() => '');
+            const lines = txt
+              .split('\n')
+              .map((l) => l.replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*/, '').trim())
+              .filter(Boolean);
+            const errLines = lines.filter((l) =>
+              /ERROR|EXCEPTION|SESSION_EXPIRED|AUTH_REQUIRED|MISMATCH|Timeout|Traceback|FAILED/i.test(l)
+            );
+            failure_excerpt = (errLines.slice(-3).join(' | ') || lines.slice(-3).join(' | ')).slice(0, 320);
+          }
+        }
+
         detailMap.set(r.id, {
           runner_name: job.runner_name || null,
           steps: userSteps,
           completed_steps: completedCount,
           total_steps: userSteps.length,
+          failure_excerpt,
           current_step:
             runningStep?.name ||
             (userSteps.length && completedCount === userSteps.length
@@ -178,6 +266,7 @@ async function fetchLiveWorkflowRuns(githubPat) {
         current_step: detail?.current_step || null,
         completed_steps: detail?.completed_steps ?? 0,
         total_steps: detail?.total_steps ?? 0,
+        failure_excerpt: detail?.failure_excerpt || null,
         steps: detail?.steps || [],
       };
     });
@@ -236,9 +325,9 @@ export default async function handler(req, res) {
     const wantLiveRuns = req.query?.live_runs === '1' || reqUrl.includes('live_runs=1');
     const runsOnly = req.query?.runs_only === '1' || reqUrl.includes('runs_only=1');
     if (wantLiveRuns) {
-      const [live, stored] = await Promise.all([
+      const [live, config] = await Promise.all([
         fetchLiveWorkflowRuns(githubPat),
-        runsOnly ? Promise.resolve(null) : readBucketJson(supabaseUrl, serviceKey, CONFIG_OBJECT_NAME, null),
+        runsOnly ? Promise.resolve(null) : loadSplitConfig(supabaseUrl, serviceKey),
       ]);
       return res.status(200).json({
         ok: true,
@@ -248,16 +337,16 @@ export default async function handler(req, res) {
         runs: live.runs,
         runners: live.runners,
         serverTime: new Date().toISOString(),
-        ...(runsOnly ? {} : { config: mergeConfig(stored) }),
+        ...(runsOnly ? {} : { config }),
       });
     }
-    const stored = await readBucketJson(supabaseUrl, serviceKey, CONFIG_OBJECT_NAME, null);
+    const config = await loadSplitConfig(supabaseUrl, serviceKey);
     return res.status(200).json({
       ok: true,
       hasGithubPat: Boolean(githubPat),
       hasServiceKey: Boolean(serviceKey),
       bucket: BUCKET_NAME,
-      config: mergeConfig(stored),
+      config,
     });
   }
 
@@ -265,8 +354,7 @@ export default async function handler(req, res) {
   const action = String(body.action || '').trim();
 
   if (action === 'save_config' || action === 'set_auto_config') {
-    const prev = await readBucketJson(supabaseUrl, serviceKey, CONFIG_OBJECT_NAME, null);
-    const merged = mergeConfig(prev);
+    const merged = await loadSplitConfig(supabaseUrl, serviceKey);
     if (body.sellerflex_dates && typeof body.sellerflex_dates === 'object') {
       merged.sellerflex_dates = { ...merged.sellerflex_dates, ...body.sellerflex_dates };
     }
@@ -289,7 +377,13 @@ export default async function handler(req, res) {
     }
     merged.updated_at = new Date().toISOString();
     merged.updated_by = auth.email;
-    await writeBucketJson(supabaseUrl, serviceKey, CONFIG_OBJECT_NAME, merged);
+    // Write ONLY schedule config to order_schedules.json so Python background KPI / slot writers never race!
+    await writeBucketJson(supabaseUrl, serviceKey, SCHEDULES_OBJECT_NAME, {
+      sellerflex_dates: merged.sellerflex_dates,
+      channels: merged.channels,
+      updated_at: merged.updated_at,
+      updated_by: merged.updated_by,
+    });
     return res.status(200).json({
       ok: true,
       config: merged,
