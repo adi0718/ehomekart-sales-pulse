@@ -50,7 +50,6 @@ jobs:
 
       - name: Install Python dependencies & Chromium (Cloud Linux only)
         if: runner.os == 'Linux'
-        shell: bash
         run: |
           pip install -r scraper/requirements.txt
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
@@ -60,18 +59,10 @@ jobs:
           fi
 
       - name: Run Seller Flex Picklist Bot
-        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SELLERFLEX_SESSION_JSON: ${{ secrets.SELLERFLEX_SESSION_JSON }}
-        run: |
-          DRY_FLAG=""
-          if [ "${{ github.event.inputs.dry_run }}" != "false" ]; then
-            DRY_FLAG="--dry-run"
-          fi
-          PREPULL_FLAG=""
-          if [ "${{ github.event.inputs.include_prepull }}" = "true" ]; then
-            PREPULL_FLAG="--include-prepull"
-          fi
-          python scraper/sellerflex_pick_bot.py $DRY_FLAG $PREPULL_FLAG
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_INCLUDE_PREPULL: ${{ github.event.inputs.include_prepull }}
+        run: python scraper/run_ci_job.py sellerflex

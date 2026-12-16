@@ -50,7 +50,6 @@ jobs:
 
       - name: Install Python dependencies & Playwright (Cloud Linux only)
         if: runner.os == 'Linux'
-        shell: bash
         run: |
           pip install -r scraper/requirements.txt
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
@@ -59,86 +58,14 @@ jobs:
             playwright install-deps chromium
           fi
 
-      - name: Run OMSGuru sync worker
-        id: omsguru
-        continue-on-error: true
-        shell: bash
+      - name: Run OMSGuru & Flipkart sync
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
-          INPUT_DAYS: ${{ github.event.inputs.days }}
-        run: |
-          if [ -n "$INPUT_DAYS" ]; then
-            SYNC_DAYS="$INPUT_DAYS"
-          elif [ "${{ github.event.schedule }}" = "0 20,22,0,2 * * *" ]; then
-            SYNC_DAYS="7"
-          else
-            SYNC_DAYS="1"
-          fi
-          echo "Running sync with --days $SYNC_DAYS"
-          python scraper/sync_oms.py --days "$SYNC_DAYS"
-
-      - name: Run Amazon Seller Central sync (manual dispatch fallback; scheduled runs in Ads workflow)
-        id: amazon_sc
-        if: github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
-        run: python scraper/sync_amazon_sc.py --days 3 --max-orders 200
-
-      - name: Run Flipkart Upcoming & Pending sync
-        id: flipkart
-        continue-on-error: true
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           FLIPKART_SESSION_JSON: ${{ secrets.FLIPKART_SESSION_JSON }}
-        run: python scraper/sync_flipkart.py
-
-      - name: Log OMSGuru expiry warning to Supabase without blocking other channels
-        if: steps.omsguru.outcome == 'failure'
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: |
-          echo "::warning::OMSGuru sync failed (session likely expired)."
-          python - << 'PY'
-          import os, sys
-          sys.path.insert(0, 'scraper')
-          from datetime import datetime, timedelta, timezone
-          from supabase import create_client
-          from amazon_session_store import load_office_env
-          load_office_env()
-          c = create_client(os.environ['SUPABASE_URL'], os.environ['SUPABASE_SERVICE_ROLE_KEY'])
-          latest = c.table('ads_budget_logs').select('id,mode,status,run_at').eq('mode', 'oms_alert').order('id', desc=True).limit(1).execute().data
-          skip = False
-          if latest and latest[0].get('status') == 'error':
-              dt_prev = datetime.fromisoformat(latest[0]['run_at'].replace('Z', '+00:00'))
-              if datetime.now(timezone.utc) - dt_prev < timedelta(hours=2):
-                  skip = True
-          if not skip:
-              ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
-              c.table('ads_budget_logs').insert({
-                  'run_at': datetime.now(timezone.utc).isoformat(),
-                  'run_date_ist': ist.strftime('%Y-%m-%d'),
-                  'account_name': 'OMSGuru',
-                  'mode': 'oms_alert',
-                  'rule_label': 'OMSGuru Sync Alert',
-                  'budget_action': 'Session Expired',
-                  'campaigns_count': 0,
-                  'status': 'error',
-                  'message': 'OMSGuru session expired — open Phone Re-Login -> OMSGuru to sign in.',
-                  'dry_run': False,
-              }).execute()
-          PY
-
-      - name: Clean up session files
-        if: always()
-        shell: bash
-        run: rm -f scraper/oms_session.json scraper/amazon_session.json scraper/flipkart_session.json scraper/_tmp_*.json
+          INPUT_DAYS: ${{ github.event.inputs.days }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_SCHEDULE: ${{ github.event.schedule }}
+        run: python scraper/run_ci_job.py oms

@@ -61,7 +61,6 @@ jobs:
 
       - name: Install Python dependencies & Playwright (Cloud Linux only)
         if: runner.os == 'Linux'
-        shell: bash
         run: |
           pip install -r scraper/requirements.txt
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
@@ -71,42 +70,12 @@ jobs:
           fi
 
       - name: Run Amazon Ads Budget Bot
-        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
           INPUT_MODE: ${{ github.event.inputs.mode }}
-          DRY_RUN: ${{ github.event.inputs.dry_run }}
-        run: |
-          MODE="${INPUT_MODE:-auto}"
-          if [ "$MODE" = "reset" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
-            MODE="auto"
-          fi
-
-          EXTRA_ARGS=""
-          if [ "$DRY_RUN" = "true" ]; then
-            EXTRA_ARGS="--dry-run"
-          fi
-
-          if [ "$MODE" = "auto" ] || [ "$MODE" = "boost" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS --with-portfolio-if-due"
-          fi
-
-          echo "Running Amazon Ads Budget Bot mode=$MODE $EXTRA_ARGS"
-          python scraper/ads_budget_bot.py --mode "$MODE" $EXTRA_ARGS
-
-      - name: Sync Seller Central orders in same session/IP
-        if: success() && github.event.inputs.dry_run != 'true'
-        continue-on-error: true
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
-        run: python scraper/sync_amazon_sc.py --days 3 --max-orders 200
-
-      - name: Clean up temporary session file
-        if: always()
-        shell: bash
-        run: rm -f scraper/_tmp_ads_session.json scraper/_tmp_sc_session.json scraper/amazon_session.json
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_SCHEDULE: ${{ github.event.schedule }}
+        run: python scraper/run_ci_job.py ads
