@@ -19,13 +19,20 @@ from pathlib import Path
 from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
 
-from amazon_session_store import OBJECT_NAME, OMS_OBJECT_NAME, save_cloud_session
+from amazon_session_store import OBJECT_NAME, OMS_OBJECT_NAME, SELLERFLEX_OBJECT_NAME, save_cloud_session
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ADS_URL = "https://advertising.amazon.in/campaign-manager/all-campaigns?entityId=ENTITY24TMYB3OTLG91"
 SC_URL = "https://sellercentral.amazon.in/orders-v3/fba/pending?sort=order_date_desc&page=1"
 OMSGURU_URL = "https://client.omsguru.com/orders"
+SELLERFLEX_URL = "https://sellerflex.amazon.in/pick"
 ROOT_DIR = Path(__file__).resolve().parent.parent
+
+SERVICE_META = {
+    "amazon": ("ehomekart AMS", "Phone Amazon Login", "Amazon"),
+    "omsguru": ("OMSGuru", "Phone OMSGuru Login", "OMSGuru"),
+    "sellerflex": ("Seller Flex QNMP", "Phone Seller Flex Login", "Seller Flex"),
+}
 
 
 def _supabase_client():
@@ -40,15 +47,14 @@ def _supabase_client():
 
 def _insert_waiting_log(client, service: str, vnc_url: str, vnc_pass: str) -> int | None:
     dt = datetime.now(IST)
-    label = "Phone OMSGuru Login" if service == "omsguru" else "Phone Amazon Login"
-    target_name = "OMSGuru" if service == "omsguru" else "Amazon"
+    account_name, label, target_name = SERVICE_META.get(service, SERVICE_META["amazon"])
     res = (
         client.table("ads_budget_logs")
         .insert(
             {
                 "run_at": dt.astimezone(timezone.utc).isoformat(),
                 "run_date_ist": dt.strftime("%Y-%m-%d"),
-                "account_name": "OMSGuru" if service == "omsguru" else "ehomekart AMS",
+                "account_name": account_name,
                 "mode": "relogin",
                 "rule_label": label,
                 "budget_action": vnc_url,
@@ -82,13 +88,14 @@ def _finalize_log(
         client.table("ads_budget_logs").update(payload).eq("id", row_id).execute()
     else:
         dt = datetime.now(IST)
+        account_name, label, _ = SERVICE_META.get(service, SERVICE_META["amazon"])
         client.table("ads_budget_logs").insert(
             {
                 **payload,
                 "run_date_ist": dt.strftime("%Y-%m-%d"),
-                "account_name": "OMSGuru" if service == "omsguru" else "ehomekart AMS",
+                "account_name": account_name,
                 "mode": "relogin",
-                "rule_label": "Phone OMSGuru Login" if service == "omsguru" else "Phone Amazon Login",
+                "rule_label": label,
                 "campaigns_count": 0,
                 "dry_run": False,
             }
@@ -102,7 +109,7 @@ def _is_signin_url(url: str) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--service", choices=["amazon", "omsguru"], default="amazon")
+    parser.add_argument("--service", choices=["amazon", "omsguru", "sellerflex"], default="amazon")
     args = parser.parse_args()
     service = args.service
 
@@ -119,9 +126,12 @@ def main() -> None:
     row_id = _insert_waiting_log(client, service, vnc_url, vnc_pass or "none")
     print(f"Posted {service} Phone Cloud Login link to ads_budget_logs id={row_id} ({tunnel_url})")
 
-    start_url = OMSGURU_URL if service == "omsguru" else ADS_URL
-    obj_name = OMS_OBJECT_NAME if service == "omsguru" else OBJECT_NAME
-    dom_filter = "omsguru" if service == "omsguru" else "amazon."
+    if service == "omsguru":
+        start_url, obj_name, dom_filter = OMSGURU_URL, OMS_OBJECT_NAME, "omsguru"
+    elif service == "sellerflex":
+        start_url, obj_name, dom_filter = SELLERFLEX_URL, SELLERFLEX_OBJECT_NAME, "amazon."
+    else:
+        start_url, obj_name, dom_filter = ADS_URL, OBJECT_NAME, "amazon."
 
     try:
         with sync_playwright() as p:
@@ -145,6 +155,20 @@ def main() -> None:
                     ):
                         page.wait_for_timeout(1500)
                         break
+                elif service == "sellerflex":
+                    if (
+                        "sellerflex.amazon.in" in cur
+                        and not _is_signin_url(cur)
+                        and page.locator("input[type='password']").count() == 0
+                    ):
+                        has_pick_ui = (
+                            page.locator("text=Pick").count() > 0
+                            or page.locator("text=Activate pick list").count() > 0
+                            or page.locator("text=Active pick lists").count() > 0
+                        )
+                        if has_pick_ui:
+                            page.wait_for_timeout(2000)
+                            break
                 else:
                     if "advertising.amazon.in/campaign-manager" in cur and not _is_signin_url(cur):
                         if page.locator('button:has-text("Filter by")').count() > 0:
@@ -175,12 +199,15 @@ def main() -> None:
             if not saved_bytes:
                 raise RuntimeError(f"Captured {service} cookies could not be uploaded to Supabase.")
 
-            done_label = "OMSGuru Cloud Re-Login" if service == "omsguru" else "Amazon Cloud Re-Login"
-            done_msg = (
-                f"OMSGuru session saved ({saved_bytes} bytes). Triggering order sync now!"
-                if service == "omsguru"
-                else f"Amazon Ads & Seller Central session saved ({saved_bytes} bytes). Auto-sync & Ads Bot restored!"
-            )
+            if service == "omsguru":
+                done_label = "OMSGuru Cloud Re-Login"
+                done_msg = f"OMSGuru session saved ({saved_bytes} bytes). Triggering order sync now!"
+            elif service == "sellerflex":
+                done_label = "Seller Flex Cloud Re-Login"
+                done_msg = f"Seller Flex (QNMP) session saved ({saved_bytes} bytes). Running picklist inspect now!"
+            else:
+                done_label = "Amazon Cloud Re-Login"
+                done_msg = f"Amazon Ads & Seller Central session saved ({saved_bytes} bytes). Auto-sync & Ads Bot restored!"
             _finalize_log(client, row_id, service, "success", done_label, done_msg)
             print(f"SUCCESS: Uploaded refreshed {service} session ({saved_bytes} bytes) to Supabase.")
     except Exception as exc:

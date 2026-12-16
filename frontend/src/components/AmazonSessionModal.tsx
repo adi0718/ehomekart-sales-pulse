@@ -21,7 +21,7 @@ interface AmazonSessionModalProps {
 }
 
 type ModalMode = 'cloud' | 'cookie';
-type ServiceTarget = 'amazon' | 'omsguru';
+type ServiceTarget = 'amazon' | 'sellerflex' | 'omsguru';
 
 const GITHUB_RELOGIN_WORKFLOW_URL =
   'https://github.com/adi0718/ehomekart-sales-pulse/actions/workflows/amazon_relogin.yml';
@@ -188,7 +188,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
             <div>
               <h3 className="text-sm font-bold text-slate-900">Phone Re-Login</h3>
               <p className="text-[11px] text-slate-500">
-                Refresh Amazon or OMSGuru session directly from mobile
+                Refresh Amazon, Seller Flex or OMSGuru session directly from mobile
               </p>
             </div>
           </div>
@@ -202,7 +202,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
         </div>
 
         <div className="px-4 pt-3 space-y-2">
-          <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+          <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl text-[11px] font-semibold">
             <button
               type="button"
               onClick={() => setService('amazon')}
@@ -210,7 +210,16 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 service === 'amazon' ? 'bg-orange-600 text-white shadow-2xs' : 'text-slate-700'
               }`}
             >
-              Amazon (Ads + SC)
+              Amazon Ads/SC
+            </button>
+            <button
+              type="button"
+              onClick={() => setService('sellerflex')}
+              className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
+                service === 'sellerflex' ? 'bg-teal-600 text-white shadow-2xs' : 'text-slate-700'
+              }`}
+            >
+              Seller Flex
             </button>
             <button
               type="button"
@@ -219,7 +228,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 service === 'omsguru' ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-700'
               }`}
             >
-              OMSGuru (DF / All)
+              OMSGuru
             </button>
           </div>
 
@@ -275,7 +284,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2 shadow-xs"
               >
                 <ExternalLink className="w-4 h-4" />
-                Open Amazon Login Screen on Phone
+                Open Remote Login Screen on Phone
               </a>
             </div>
           )}
@@ -289,7 +298,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
                   <li>Tap <strong>Start 4-Min Cloud Login</strong> below (boots Chromium in ~45–60s).</li>
                   <li>A green <strong>Open Amazon Login Screen</strong> button will pop up here automatically.</li>
-                  <li>Sign in with your {service === 'omsguru' ? 'OMSGuru' : 'Amazon'} credentials — cookies auto-save to Supabase!</li>
+                  <li>Sign in with your {service === 'omsguru' ? 'OMSGuru' : service === 'sellerflex' ? 'Seller Flex (QNMP)' : 'Amazon'} credentials — cookies auto-save to Supabase!</li>
                 </ol>
               </div>
 
@@ -342,7 +351,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                     Install <strong>Mises Browser</strong> (Android) or <strong>Orion Browser</strong> (iPhone) + the free <strong>Cookie-Editor</strong> extension.
                   </li>
                   <li>
-                    Sign in to <strong>{service === 'omsguru' ? 'client.omsguru.com' : 'advertising.amazon.in'}</strong> inside that browser.
+                    Sign in to <strong>{service === 'omsguru' ? 'client.omsguru.com' : service === 'sellerflex' ? 'sellerflex.amazon.in' : 'advertising.amazon.in'}</strong> inside that browser.
                   </li>
                   <li>
                     Tap <strong>Cookie-Editor → Export → Export as JSON</strong>, paste below &amp; hit Save.

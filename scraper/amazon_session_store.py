@@ -17,6 +17,7 @@ from typing import Any, Sequence
 BUCKET_NAME = "bot-sessions"
 OBJECT_NAME = "amazon_session_slim.json"
 OMS_OBJECT_NAME = "oms_session_slim.json"
+SELLERFLEX_OBJECT_NAME = "sellerflex_session_slim.json"
 
 
 def _normalize_same_site(val: Any) -> str:

@@ -20,6 +20,15 @@ const SERVICE_CONFIG = {
     requiredCookies: [],
     errorMsg: 'Missing OMSGuru cookies. Make sure you exported while logged into client.omsguru.com.',
   },
+  sellerflex: {
+    objectName: 'sellerflex_session_slim.json',
+    domainMatch: 'amazon.',
+    accountName: 'Seller Flex QNMP',
+    label: 'Phone Seller Flex Cookie Sync',
+    requiredCookies: ['at-acbin', 'sess-at-acbin', 'session-token'],
+    errorMsg:
+      'Missing Seller Flex auth cookies (at-acbin / sess-at-acbin / session-token). Export while logged into sellerflex.amazon.in.',
+  },
 };
 
 function normalizeSameSite(val) {
@@ -101,7 +110,12 @@ export default async function handler(req, res) {
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
   const action = body.action;
-  const service = body.service === 'omsguru' ? 'omsguru' : 'amazon';
+  const service =
+    body.service === 'omsguru'
+      ? 'omsguru'
+      : body.service === 'sellerflex'
+      ? 'sellerflex'
+      : 'amazon';
   const cfg = SERVICE_CONFIG[service];
 
   if (action === 'capabilities') {
@@ -125,7 +139,9 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       service,
-      message: `Cloud ${service === 'omsguru' ? 'OMSGuru' : 'Amazon'} browser starting (~45–60s). Auto-checking every 2.5s...`,
+      message: `Cloud ${
+        service === 'omsguru' ? 'OMSGuru' : service === 'sellerflex' ? 'Seller Flex' : 'Amazon'
+      } browser starting (~45–60s). Auto-checking every 2.5s...`,
     });
   }
 
@@ -203,8 +219,12 @@ export default async function handler(req, res) {
       if (service === 'amazon') {
         triggered = await triggerGithubWorkflow(githubPat, 'amazon_ads_budget.yml', { mode: 'boost' });
       }
-      await triggerGithubWorkflow(githubPat, 'oms_sync.yml', { days: '1' }).catch(() => {});
-      if (service === 'omsguru') triggered = true;
+      if (service === 'sellerflex') {
+        triggered = await triggerGithubWorkflow(githubPat, 'sellerflex_pick.yml', { dry_run: 'true' });
+      } else {
+        await triggerGithubWorkflow(githubPat, 'oms_sync.yml', { days: '1' }).catch(() => {});
+        if (service === 'omsguru') triggered = true;
+      }
     }
 
     return res.status(200).json({

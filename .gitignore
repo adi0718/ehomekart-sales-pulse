@@ -7,6 +7,7 @@ scraper/amazon_session.json
 scraper/amazon_ads_session.json
 scraper/_tmp_*.json
 scraper/flipkart_session.json
+scraper/sellerflex_session.json
 scraper/*_slim.json
 Data_and_CSVs/
 *.csv.zip

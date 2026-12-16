@@ -1,0 +1,67 @@
+name: eHomeKart Seller Flex Picklist Bot
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run only (inspect Today + Pre-pull without clicking Activate)'
+        required: false
+        default: true
+        type: boolean
+      include_prepull:
+        description: 'Also activate Pre-pull Order tab when dry_run is false'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: sellerflex-pick-bot
+  cancel-in-progress: false
+
+jobs:
+  sellerflex-pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'scraper/requirements.txt'
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('scraper/requirements.txt') }}
+
+      - name: Install Python dependencies & Chromium
+        run: |
+          pip install -r scraper/requirements.txt
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium --with-deps
+          else
+            playwright install-deps chromium
+          fi
+
+      - name: Run Seller Flex Picklist Bot
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SELLERFLEX_SESSION_JSON: ${{ secrets.SELLERFLEX_SESSION_JSON }}
+        run: |
+          DRY_FLAG=""
+          if [ "${{ github.event.inputs.dry_run }}" != "false" ]; then
+            DRY_FLAG="--dry-run"
+          fi
+          PREPULL_FLAG=""
+          if [ "${{ github.event.inputs.include_prepull }}" = "true" ]; then
+            PREPULL_FLAG="--include-prepull"
+          fi
+          python scraper/sellerflex_pick_bot.py $DRY_FLAG $PREPULL_FLAG

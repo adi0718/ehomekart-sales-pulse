@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       service:
-        description: 'Service to sign into (amazon or omsguru)'
+        description: 'Service to sign into (amazon, omsguru, or sellerflex)'
         required: false
         default: 'amazon'
         type: choice
         options:
           - amazon
           - omsguru
+          - sellerflex
 
 concurrency:
   group: amazon-relogin
@@ -113,6 +114,8 @@ jobs:
         run: |
           if [ "$TARGET_SERVICE" = "omsguru" ]; then
             python scraper/sync_oms.py --days 1
+          elif [ "$TARGET_SERVICE" = "sellerflex" ]; then
+            python scraper/sellerflex_pick_bot.py --dry-run || true
           else
             python scraper/ads_budget_bot.py --mode boost || true
             python scraper/sync_amazon_sc.py --days 3 --max-orders 200 || true
