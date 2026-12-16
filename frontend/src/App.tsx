@@ -97,6 +97,16 @@ export function App() {
     }
   }, []);
 
+  const refreshAdsLogsOnly = useCallback(async () => {
+    if (!supabase || demoMode || !session) return;
+    try {
+      const fetchedAdsLogs = await fetchAdsBudgetLogsFromSupabase();
+      setAdsLogs(fetchedAdsLogs);
+    } catch {
+      // Keep polling silently without flashing error banner
+    }
+  }, [demoMode, session]);
+
   const loadFromSupabase = useCallback(async () => {
     if (!supabase) return;
     setIsLoading(true);
@@ -499,11 +509,7 @@ export function App() {
         open={phoneLoginOpen}
         onClose={() => setPhoneLoginOpen(false)}
         activeWaitingLog={activeWaitingLoginLog}
-        onSessionUpdated={() => {
-          if (!demoMode && supabase && session) {
-            loadFromSupabase();
-          }
-        }}
+        onSessionUpdated={refreshAdsLogsOnly}
       />
     </div>
   );

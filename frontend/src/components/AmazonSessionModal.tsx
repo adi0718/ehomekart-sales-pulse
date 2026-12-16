@@ -34,6 +34,8 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
   const [mode, setMode] = useState<ModalMode>('cloud');
   const [rawJson, setRawJson] = useState('');
   const [busy, setBusy] = useState(false);
+  const [bootingSince, setBootingSince] = useState<number | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [needsVercelSetup, setNeedsVercelSetup] = useState(false);
@@ -42,8 +44,42 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
     if (!open) {
       setStatusMsg(null);
       setErrorMsg(null);
+      setBootingSince(null);
+      setElapsedSec(0);
     }
   }, [open]);
+
+  // Auto-stop spinner once activeWaitingLog arrives from Supabase
+  useEffect(() => {
+    if (activeWaitingLog && bootingSince) {
+      setBootingSince(null);
+      setStatusMsg('Remote Amazon login screen is ready below! Tap Open Amazon Login Screen.');
+    }
+  }, [activeWaitingLog, bootingSince]);
+
+  // Poll ads_budget_logs every 2.5s while modal is open (fallback when Supabase Realtime is off)
+  useEffect(() => {
+    if (!open) return;
+    onSessionUpdated();
+    const pollId = setInterval(() => {
+      onSessionUpdated();
+    }, 2500);
+    return () => clearInterval(pollId);
+  }, [open, onSessionUpdated]);
+
+  // 1s live timer while waiting for GitHub Actions + cloudflared tunnel to boot (~45-60s)
+  useEffect(() => {
+    if (!open || !bootingSince) return;
+    const tick = setInterval(() => {
+      const secs = Math.floor((Date.now() - bootingSince) / 1000);
+      setElapsedSec(secs);
+      if (secs > 120) {
+        setBootingSince(null);
+        setErrorMsg('Cloud browser took too long to post link. Tap Start again or check Ads Bot log.');
+      }
+    }, 1000);
+    return () => clearInterval(tick);
+  }, [open, bootingSince]);
 
   if (!open) return null;
 
@@ -80,7 +116,9 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
         setErrorMsg(data.message || data.error || 'Could not start cloud browser automatically.');
         return;
       }
-      setStatusMsg(data.message || 'Starting remote Amazon login browser (~25s)...');
+      setBootingSince(Date.now());
+      setElapsedSec(0);
+      setStatusMsg('Cloud browser triggered (~45–60s to boot). Auto-checking every 2.5s...');
       onSessionUpdated();
     } catch (err: unknown) {
       setNeedsVercelSetup(true);
@@ -226,20 +264,28 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                   Zero-Extension Method (iPhone Safari / Android Chrome)
                 </div>
                 <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
-                  <li>Tap <strong>Start Cloud Login</strong> below (spins up Chromium on cloud runner in ~25s).</li>
-                  <li>A clickable green <strong>Open Amazon Login Screen</strong> button appears right here.</li>
+                  <li>Tap <strong>Start 4-Min Cloud Login</strong> below (boots Chromium in ~45–60s).</li>
+                  <li>A green <strong>Open Amazon Login Screen</strong> button will pop up here automatically.</li>
                   <li>Sign in with your Amazon email, password &amp; OTP — cookies auto-save to Supabase!</li>
                 </ol>
               </div>
 
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || Boolean(bootingSince)}
                 onClick={handleStartCloudRelogin}
                 className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
-                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Cloud className="w-4 h-4" />}
-                {busy ? 'Starting Cloud Browser...' : 'Start 4-Min Cloud Login'}
+                {busy || bootingSince ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Cloud className="w-4 h-4" />
+                )}
+                {busy
+                  ? 'Starting Cloud Browser...'
+                  : bootingSince
+                  ? `Booting Cloud Browser (${elapsedSec}s / ~50s)...`
+                  : 'Start 4-Min Cloud Login'}
               </button>
 
               {needsVercelSetup && (

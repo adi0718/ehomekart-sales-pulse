@@ -3,6 +3,10 @@ name: eHomeKart Amazon Phone Re-Login
 on:
   workflow_dispatch:
 
+concurrency:
+  group: amazon-relogin
+  cancel-in-progress: true
+
 jobs:
   cloud-relogin:
     runs-on: ubuntu-latest
