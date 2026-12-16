@@ -31,6 +31,7 @@ DEFAULT_SESSION_FILE = SCRAPER_DIR / "amazon_session_slim.json"
 DEFAULT_FULL_SESSION_FILE = SCRAPER_DIR / "amazon_session.json"
 DEFAULT_ADS_SESSION_FILE = SCRAPER_DIR / "amazon_ads_session.json"
 DEFAULT_URL = "https://advertising.amazon.in/campaign-manager/all-campaigns?entityId=ENTITY24TMYB3OTLG91"
+PORTFOLIOS_URL = "https://advertising.amazon.in/cm/portfolios?entityId=ENTITY24TMYB3OTLG91"
 TARGET_ACCOUNT = "ehomekart AMS"
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -47,9 +48,12 @@ def now_ist_str() -> str:
 def resolve_effective_mode_and_pct(
     requested_mode: str,
     boost_pct_override: float | None,
+    portfolio_inc: float = 300.0,
 ) -> tuple[str, float, str]:
-    """Resolve mode ('reset'|'boost'), boost %, and human-readable rule label for IST time."""
+    """Resolve mode ('reset'|'boost'|'portfolio'), amount/%, and human-readable rule label for IST time."""
     dt = now_ist()
+    if requested_mode == "portfolio":
+        return "portfolio", float(portfolio_inc), f"2H Portfolio Check (+₹{int(portfolio_inc)})"
     if requested_mode == "reset":
         return "reset", 0.0, "Midnight Reset (₹100)"
     if requested_mode == "auto":
@@ -334,24 +338,207 @@ def apply_bulk_budget_change(
     return action_desc
 
 
+def _is_portfolio_check_due(min_interval_minutes: int = 115) -> bool:
+    """Return True if no non-dry-run portfolio check happened in the last `min_interval_minutes`."""
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not url or not key:
+        return True
+    try:
+        from supabase import create_client
+
+        client = create_client(url, key)
+        res = (
+            client.table("ads_budget_logs")
+            .select("run_at")
+            .eq("mode", "portfolio")
+            .eq("dry_run", False)
+            .in_("status", ["success", "no_action"])
+            .order("id", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = res.data or []
+        if not rows:
+            return True
+        last_dt = datetime.fromisoformat(str(rows[0]["run_at"]).replace("Z", "+00:00"))
+        elapsed_min = (datetime.now(timezone.utc) - last_dt).total_seconds() / 60.0
+        return elapsed_min >= min_interval_minutes
+    except Exception as exc:
+        print(f"Note: could not check last portfolio run time ({exc}); running check.")
+        return True
+
+
+def _run_portfolio_check_on_page(
+    page: Page,
+    *,
+    portfolio_inc: float,
+    dry_run: bool,
+    record_log: bool,
+) -> int:
+    """Navigate to Amazon Ads Portfolios page and boost any Out-of-budget portfolio cap by +₹300."""
+    rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
+    action_desc = f"Increase out-of-budget portfolios by ₹{int(portfolio_inc)}"
+    updated_names: list[str] = []
+
+    try:
+        page.goto(PORTFOLIOS_URL, wait_until="domcontentloaded", timeout=60000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=20000)
+        except PlaywrightTimeoutError:
+            pass
+        page.wait_for_timeout(2500)
+
+        if "/ap/signin" in page.url or "signin" in page.url.lower():
+            raise RuntimeError("Amazon Ads session expired (redirected to Sign In) on Portfolios page.")
+
+        ensure_target_account(page, TARGET_ACCOUNT)
+
+        rows = page.evaluate(
+            """() => {
+                const inputs = Array.from(document.querySelectorAll('input[aria-label="enter amount in ₹"]'));
+                const nameLinks = Array.from(document.querySelectorAll('a'))
+                    .map(a => ({ text: (a.innerText || '').trim(), r: a.getBoundingClientRect() }))
+                    .filter(x => x.text && x.r.width > 0 && x.r.left < 500 && x.r.top > 250);
+                const statusEls = Array.from(document.querySelectorAll('span, div'))
+                    .map(el => ({ text: (el.innerText || '').trim(), r: el.getBoundingClientRect() }))
+                    .filter(x => x.r.width > 0 && x.r.left >= 300 && x.r.left <= 650 && x.r.top > 250 && x.text && x.text.length < 60 && !x.text.includes('\\n'));
+
+                return inputs.map((inp, idx) => {
+                    const ir = inp.getBoundingClientRect();
+                    let bestName = `Portfolio #${idx + 1}`;
+                    let bestDy = 999;
+                    for (const nl of nameLinks) {
+                        const dy = Math.abs(nl.r.top - ir.top);
+                        if (dy < 22 && dy < bestDy) {
+                            bestDy = dy;
+                            bestName = nl.text;
+                        }
+                    }
+                    const rowStatuses = statusEls
+                        .filter(s => Math.abs(s.r.top - ir.top) < 22)
+                        .map(s => s.text);
+                    return {
+                        index: idx,
+                        name: bestName,
+                        statuses: rowStatuses,
+                        value: (inp.value || '').trim(),
+                    };
+                });
+            }"""
+        )
+
+        oob_rows = [
+            r for r in rows
+            if any("out of budget" in s.lower() for s in r.get("statuses", []))
+        ]
+        print(f"[portfolio] Scanned {len(rows)} budgeted portfolios; out-of-budget={len(oob_rows)}")
+
+        for r in oob_rows:
+            raw_val = str(r.get("value") or "").replace(",", "").strip()
+            try:
+                old_amt = float(raw_val)
+            except ValueError:
+                print(f"Skipping '{r['name']}' with unparseable budget '{raw_val}'")
+                continue
+
+            new_amt = int(round(old_amt + portfolio_inc))
+            inp_loc = page.locator('input[aria-label="enter amount in ₹"]').nth(int(r["index"]))
+            inp_loc.scroll_into_view_if_needed()
+            inp_loc.click()
+            page.wait_for_timeout(400)
+            inp_loc.fill("")
+            inp_loc.fill(str(new_amt))
+            page.wait_for_timeout(400)
+
+            if dry_run:
+                shot = ROOT_DIR / "Data_and_CSVs" / "dry_run_portfolio.png"
+                shot.parent.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(shot))
+                cancel_btn = page.get_by_role("button", name=re.compile(r"^Cancel$", re.I)).first
+                if cancel_btn.count() > 0:
+                    cancel_btn.click()
+                print(f"DRY RUN [portfolio]: '{r['name']}' ₹{int(old_amt)} -> ₹{new_amt}")
+                updated_names.append(f"{r['name']} (₹{int(old_amt)}→₹{new_amt})")
+                continue
+
+            save_btn = page.get_by_role("button", name=re.compile(r"^Save$", re.I)).first
+            save_btn.wait_for(state="visible", timeout=8000)
+            save_btn.click()
+            save_btn.wait_for(state="hidden", timeout=15000)
+            page.wait_for_timeout(1200)
+            print(f"SUCCESS [portfolio]: '{r['name']}' ₹{int(old_amt)} -> ₹{new_amt}")
+            updated_names.append(f"{r['name']} (₹{int(old_amt)}→₹{new_amt})")
+
+        ist_hhmm = now_ist().strftime("%I:%M %p IST").lstrip("0")
+        if not oob_rows:
+            msg = f"Checked {len(rows)} budgeted portfolios at {ist_hhmm} — 0 out of budget."
+            if not dry_run or record_log:
+                log_to_supabase(
+                    mode="portfolio",
+                    rule_label=rule_label,
+                    budget_action="Checked Portfolios (0 OOB)",
+                    campaigns_count=0,
+                    status="dry_run" if dry_run else "no_action",
+                    message=msg,
+                    dry_run=dry_run,
+                )
+        else:
+            joined = ", ".join(updated_names[:6])
+            msg = f"Boosted {len(updated_names)} out-of-budget portfolio(s) by +₹{int(portfolio_inc)} at {ist_hhmm}: {joined}"
+            if not dry_run or record_log:
+                log_to_supabase(
+                    mode="portfolio",
+                    rule_label=rule_label,
+                    budget_action=f"+₹{int(portfolio_inc)} OOB Portfolios",
+                    campaigns_count=len(updated_names),
+                    status="dry_run" if dry_run else "success",
+                    message=msg,
+                    dry_run=dry_run,
+                )
+        return len(updated_names)
+    except Exception as exc:
+        if not dry_run or record_log:
+            log_to_supabase(
+                mode="portfolio",
+                rule_label=rule_label,
+                budget_action=action_desc,
+                campaigns_count=len(updated_names),
+                status="error",
+                message=str(exc)[:400],
+                dry_run=dry_run,
+            )
+        raise
+
+
 def run(
     requested_mode: str,
     boost_pct_override: float | None,
     reset_amount: float,
+    portfolio_inc: float,
+    with_portfolio_if_due: bool,
     dry_run: bool,
     record_log: bool,
     headless: bool,
     session_file: Path,
 ) -> None:
     load_dotenv(ROOT_DIR / ".env")
-    mode, boost_pct, rule_label = resolve_effective_mode_and_pct(requested_mode, boost_pct_override)
+    mode, boost_pct, rule_label = resolve_effective_mode_and_pct(
+        requested_mode, boost_pct_override, portfolio_inc=portfolio_inc
+    )
     storage_state = load_storage_state(session_file)
 
     print(f"[{now_ist_str()}] Amazon Ads Bot | mode={mode} | rule='{rule_label}' | dry_run={dry_run}")
 
     total_updated = 0
     logged_in_ok = False
-    action_desc = f"Increase budget by {int(boost_pct)}%" if mode == "boost" else f"Set budget to ₹{int(reset_amount)}"
+    action_desc = (
+        f"+₹{int(portfolio_inc)} OOB Portfolios"
+        if mode == "portfolio"
+        else f"Increase budget by {int(boost_pct)}%"
+        if mode == "boost"
+        else f"Set budget to ₹{int(reset_amount)}"
+    )
 
     try:
         with sync_playwright() as p:
@@ -364,6 +551,16 @@ def run(
             )
             page = context.new_page()
             try:
+                if mode == "portfolio":
+                    _run_portfolio_check_on_page(
+                        page,
+                        portfolio_inc=portfolio_inc,
+                        dry_run=dry_run,
+                        record_log=record_log,
+                    )
+                    logged_in_ok = True
+                    return
+
                 page.goto(DEFAULT_URL, wait_until="domcontentloaded", timeout=60000)
                 try:
                     page.wait_for_load_state("networkidle", timeout=25000)
@@ -397,6 +594,13 @@ def run(
                             status="dry_run" if dry_run else "no_action",
                             message=msg,
                             dry_run=dry_run,
+                        )
+                    if with_portfolio_if_due and _is_portfolio_check_due():
+                        _run_portfolio_check_on_page(
+                            page,
+                            portfolio_inc=portfolio_inc,
+                            dry_run=dry_run,
+                            record_log=record_log,
                         )
                     return
 
@@ -433,6 +637,13 @@ def run(
                         message=msg,
                         dry_run=dry_run,
                     )
+                if with_portfolio_if_due and _is_portfolio_check_due():
+                    _run_portfolio_check_on_page(
+                        page,
+                        portfolio_inc=portfolio_inc,
+                        dry_run=dry_run,
+                        record_log=record_log,
+                    )
             finally:
                 if logged_in_ok:
                     try:
@@ -461,12 +672,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Automate Amazon Ads budgets & log to Supabase.")
     parser.add_argument(
         "--mode",
-        choices=["auto", "boost", "reset"],
+        choices=["auto", "boost", "reset", "portfolio"],
         default="auto",
-        help="auto (reset at 12:01 AM IST, +10%% < 2 PM, +6%% >= 2 PM), boost, or reset",
+        help="auto, boost, reset (₹100 at 12:01 AM), or portfolio (+₹300 OOB check)",
     )
     parser.add_argument("--boost-pct", type=float, default=None, help="Override boost pct (default: 10 < 2PM, 6 >= 2PM)")
     parser.add_argument("--reset-amount", type=float, default=100.0, help="Midnight reset budget INR (default 100)")
+    parser.add_argument("--portfolio-inc", type=float, default=300.0, help="Portfolio OOB budget increase INR (default 300)")
+    parser.add_argument(
+        "--with-portfolio-if-due",
+        action="store_true",
+        help="Also run 2-hourly Portfolio OOB +₹300 check if >=115m since last run",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Fill form without clicking Save changes")
     parser.add_argument("--record-log", action="store_true", help="Write even dry-run entries to ads_budget_logs")
     parser.add_argument("--headed", action="store_true", help="Show Chromium window")
@@ -477,6 +694,8 @@ def main() -> None:
         requested_mode=args.mode,
         boost_pct_override=args.boost_pct,
         reset_amount=args.reset_amount,
+        portfolio_inc=args.portfolio_inc,
+        with_portfolio_if_due=args.with_portfolio_if_due,
         dry_run=args.dry_run,
         record_log=args.record_log,
         headless=not args.headed,

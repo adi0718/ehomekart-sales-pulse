@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'auto (time-based), reset (₹100 all Enabled), boost (+10% < 2PM / +6% >= 2PM)'
+        description: 'auto (time-based), reset (₹100 all Enabled), boost (+10% < 2PM / +6% >= 2PM), portfolio (+₹300 OOB)'
         required: true
         default: 'auto'
         type: choice
@@ -18,6 +18,7 @@ on:
           - auto
           - boost
           - reset
+          - portfolio
       dry_run:
         description: 'Test without clicking Save changes'
         required: false
@@ -77,6 +78,10 @@ jobs:
           EXTRA_ARGS=""
           if [ "$DRY_RUN" = "true" ]; then
             EXTRA_ARGS="--dry-run"
+          fi
+
+          if [ "$MODE" = "auto" ] || [ "$MODE" = "boost" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --with-portfolio-if-due"
           fi
 
           echo "Running Amazon Ads Budget Bot mode=$MODE $EXTRA_ARGS"
