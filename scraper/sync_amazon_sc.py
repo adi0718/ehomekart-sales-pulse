@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
-from amazon_session_store import load_amazon_session, save_amazon_session_to_supabase
+from amazon_session_store import launch_chromium, load_amazon_session, save_amazon_session_to_supabase
 
 IST = ZoneInfo("Asia/Kolkata")
 SCRAPER_DIR = Path(__file__).resolve().parent
@@ -42,7 +42,11 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
     captured_orders: dict[str, dict[str, Any]] = {}
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = launch_chromium(
+            p,
+            headless=True,
+            args=["--disable-blink-features=AutomationControlled"],
+        )
         context = browser.new_context(
             storage_state=resolved_session,
             viewport={"width": 1366, "height": 860},

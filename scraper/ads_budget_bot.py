@@ -23,7 +23,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
-from amazon_session_store import load_amazon_session, save_amazon_session_to_supabase
+from amazon_session_store import launch_chromium, load_amazon_session, save_amazon_session_to_supabase
 
 SCRAPER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRAPER_DIR.parent
@@ -558,12 +558,20 @@ def run(
 
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=headless)
+            browser = launch_chromium(
+                p,
+                headless=headless,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
             context = browser.new_context(
                 storage_state=storage_state,
                 viewport={"width": 1440, "height": 900},
                 locale="en-IN",
                 timezone_id="Asia/Kolkata",
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
             )
             page = context.new_page()
             try:

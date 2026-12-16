@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
+from amazon_session_store import launch_chromium
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "flipkart_session.json"
@@ -46,7 +47,7 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
     results: dict[str, tuple[str, dict[str, Any]]] = {}
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = launch_chromium(p, headless=True)
         context = browser.new_context(
             storage_state=str(session_path),
             viewport={"width": 1366, "height": 860},

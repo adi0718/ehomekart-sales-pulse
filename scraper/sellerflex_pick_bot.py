@@ -24,6 +24,7 @@ from playwright.sync_api import Page, sync_playwright
 
 from amazon_session_store import (
     SELLERFLEX_OBJECT_NAME,
+    launch_chromium,
     load_cloud_session,
     save_cloud_session,
 )
@@ -201,7 +202,7 @@ def run_pick_bot(
         return 2
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = launch_chromium(p, headless=True)
         ctx = browser.new_context(
             storage_state=resolved_session,
             viewport={"width": 1440, "height": 900},

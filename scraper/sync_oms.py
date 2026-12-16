@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
-from amazon_session_store import OMS_OBJECT_NAME, load_cloud_session, save_cloud_session
+from amazon_session_store import OMS_OBJECT_NAME, launch_chromium, load_cloud_session, save_cloud_session
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "oms_session.json"
@@ -298,7 +298,7 @@ def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> 
     print(f"Fetching OMSGuru All Orders ({from_str} -> {to_str}, {days}d) + New Orders tab...")
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = launch_chromium(p, headless=True)
         context = browser.new_context(
             storage_state=resolved_session,
             accept_downloads=True,

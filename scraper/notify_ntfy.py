@@ -244,9 +244,10 @@ def _build_card_html(
 def _render_png_with_playwright(html_content: str, out_path: Path) -> bool:
     try:
         from playwright.sync_api import sync_playwright
+        from amazon_session_store import launch_chromium
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = launch_chromium(p, headless=True)
             page = browser.new_page(viewport={"width": 640, "height": 800}, device_scale_factor=2)
             page.set_content(html_content, wait_until="load")
             page.locator("body").screenshot(path=str(out_path))

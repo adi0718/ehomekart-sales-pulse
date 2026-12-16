@@ -152,3 +152,21 @@ def load_amazon_session(local_fallbacks: list[Path], tmp_out: Path) -> tuple[str
 
 def save_amazon_session_to_supabase(state_or_path: dict[str, Any] | Path) -> int:
     return save_cloud_session(OBJECT_NAME, state_or_path, domain_filter="amazon.")
+
+
+def launch_chromium(playwright: Any, *, headless: bool = True, args: list[str] | None = None) -> Any:
+    """Launch Playwright Chromium, falling back to system Chrome if Playwright cache is absent."""
+    base_args = list(args or [])
+    if os.name != "nt" and "--no-sandbox" not in base_args:
+        base_args.append("--no-sandbox")
+    try:
+        return playwright.chromium.launch(headless=headless, args=base_args)
+    except Exception as first_exc:
+        for chrome_bin in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"):
+            if Path(chrome_bin).exists():
+                return playwright.chromium.launch(
+                    executable_path=chrome_bin,
+                    headless=headless,
+                    args=base_args,
+                )
+        raise first_exc
