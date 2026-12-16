@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
-from amazon_session_store import OMS_OBJECT_NAME, launch_chromium, load_cloud_session, save_cloud_session
+from amazon_session_store import OMS_OBJECT_NAME, close_portal_context, load_office_env, open_portal_context
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "oms_session.json"
@@ -272,19 +272,6 @@ def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> 
     from urllib.parse import quote
     from playwright.sync_api import sync_playwright
 
-    try:
-        resolved_session, source = load_cloud_session(
-            OMS_OBJECT_NAME,
-            ("OMS_SESSION_JSON",),
-            [session_path, DEFAULT_SESSION_PATH],
-            Path(__file__).resolve().parent / "_tmp_oms_session.json",
-            domain_filter="omsguru",
-        )
-        print(f"Loaded OMSGuru session from {source}")
-    except FileNotFoundError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        sys.exit(2)
-
     now_ist = datetime.now(IST)
     start_ist = (now_ist - timedelta(days=max(days - 1, 0))).replace(
         hour=0, minute=0, second=0, microsecond=0
@@ -298,13 +285,24 @@ def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> 
     print(f"Fetching OMSGuru All Orders ({from_str} -> {to_str}, {days}d) + New Orders tab...")
 
     with sync_playwright() as p:
-        browser = launch_chromium(p, headless=True)
-        context = browser.new_context(
-            storage_state=resolved_session,
-            accept_downloads=True,
-            viewport={"width": 1366, "height": 860},
-        )
-        page = context.new_page()
+        try:
+            browser, context, source, profile_dir = open_portal_context(
+                p,
+                profile_name="omsguru",
+                cloud_object_name=OMS_OBJECT_NAME,
+                env_keys=("OMS_SESSION_JSON",),
+                local_fallbacks=[session_path, DEFAULT_SESSION_PATH],
+                tmp_out=Path(__file__).resolve().parent / "_tmp_oms_session.json",
+                domain_filter="omsguru",
+                headless=True,
+                viewport={"width": 1366, "height": 860},
+                accept_downloads=True,
+            )
+            print(f"Loaded OMSGuru session from {source}")
+        except FileNotFoundError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            sys.exit(2)
+        page = context.pages[0] if context.pages else context.new_page()
         page.on("dialog", lambda dialog: dialog.accept())
 
         page.goto(OMSGURU_ORDERS_URL, wait_until="domcontentloaded", timeout=60000)
@@ -313,7 +311,7 @@ def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> 
         current_url = page.url.lower()
         login_visible = page.locator("input[type='password']").count() > 0
         if "login" in current_url or "signin" in current_url or login_visible:
-            browser.close()
+            close_portal_context(browser, context, persist_cloud=False)
             print(
                 "SESSION_EXPIRED: OMSGuru redirected to login screen. "
                 "Please re-run scraper/save_session.py and update the OMS_SESSION_JSON secret.",
@@ -360,16 +358,14 @@ def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> 
         except Exception as exc:
             print(f"[WARN] Could not export New Orders tab (continuing with All Orders): {exc}")
 
-        try:
-            saved_bytes = save_cloud_session(
-                OMS_OBJECT_NAME, context.storage_state(), domain_filter="omsguru"
-            )
-            if saved_bytes:
-                print(f"Persisted rolling OMSGuru cookies ({saved_bytes} bytes) to Supabase.")
-        except Exception as exc:
-            print(f"Note: could not persist OMSGuru cookies: {exc}")
-
-        browser.close()
+        close_portal_context(
+            browser,
+            context,
+            cloud_object_name=OMS_OBJECT_NAME,
+            domain_filter="omsguru",
+            profile_dir=profile_dir,
+            persist_cloud=True,
+        )
         return downloaded
 
 
@@ -484,7 +480,7 @@ def upsert_to_supabase(orders: list[dict[str, Any]], skus: list[dict[str, Any]])
 
 
 def main() -> None:
-    load_dotenv()
+    load_office_env(Path(__file__).resolve().parent.parent / ".env")
 
     parser = argparse.ArgumentParser(description="Sync OMSGuru Order Report to Supabase.")
     parser.add_argument("--local-file", type=str, help="Path to local .csv.zip or .csv export")

@@ -2,7 +2,7 @@ name: eHomeKart Amazon Ads Budget Manager
 
 on:
   schedule:
-    # 12:01 AM IST daily reset = 18:31 UTC -> Set all Enabled campaigns to ₹100
+    # 12:01 AM IST daily reset = 18:31 UTC
     - cron: '31 18 * * *'
     # Every 30 mins IST (+10% before 2:00 PM IST, +6% from 2:00 PM IST onwards)
     - cron: '0,30 0-17,19-23 * * *'
@@ -24,31 +24,44 @@ on:
         required: false
         default: false
         type: boolean
+      use_cloud:
+        description: 'Run on GitHub Cloud (ubuntu-latest) instead of Office PC'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: amazon-ads-budget
+  cancel-in-progress: false
 
 jobs:
   manage-ads-budget:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.inputs.use_cloud == 'true' && 'ubuntu-latest' || 'office-pc' }}
     timeout-minutes: 10
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python 3.11 (Cloud Linux only)
+        if: runner.os == 'Linux'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: 'pip'
           cache-dependency-path: 'scraper/requirements.txt'
 
-      - name: Cache Playwright browsers
+      - name: Cache Playwright browsers (Cloud Linux only)
+        if: runner.os == 'Linux'
         id: playwright-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('scraper/requirements.txt') }}
 
-      - name: Install Python dependencies & Playwright
+      - name: Install Python dependencies & Playwright (Cloud Linux only)
+        if: runner.os == 'Linux'
+        shell: bash
         run: |
           pip install -r scraper/requirements.txt
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
@@ -58,6 +71,7 @@ jobs:
           fi
 
       - name: Run Amazon Ads Budget Bot
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -65,13 +79,7 @@ jobs:
           INPUT_MODE: ${{ github.event.inputs.mode }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
         run: |
-          if [ -z "$AMAZON_SESSION_JSON" ] && [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            echo "::error::Neither AMAZON_SESSION_JSON nor SUPABASE_SERVICE_ROLE_KEY is set."
-            exit 1
-          fi
-
           MODE="${INPUT_MODE:-auto}"
-          # Always rely on actual runtime IST time in ads_budget_bot.py (prevents late GitHub crons from wiping midday budgets!)
           if [ "$MODE" = "reset" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
             MODE="auto"
           fi
@@ -91,6 +99,7 @@ jobs:
       - name: Sync Seller Central orders in same session/IP
         if: success() && github.event.inputs.dry_run != 'true'
         continue-on-error: true
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -99,4 +108,5 @@ jobs:
 
       - name: Clean up temporary session file
         if: always()
+        shell: bash
         run: rm -f scraper/_tmp_ads_session.json scraper/_tmp_sc_session.json scraper/amazon_session.json

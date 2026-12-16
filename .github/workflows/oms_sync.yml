@@ -13,31 +13,44 @@ on:
         description: 'Number of days to sync (auto: 1 day / 7 night)'
         required: false
         default: ''
+      use_cloud:
+        description: 'Run on GitHub Cloud (ubuntu-latest) instead of Office PC'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: omsguru-sync
+  cancel-in-progress: false
 
 jobs:
   sync-omsguru:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.inputs.use_cloud == 'true' && 'ubuntu-latest' || 'office-pc' }}
     timeout-minutes: 10
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python 3.11 (Cloud Linux only)
+        if: runner.os == 'Linux'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: 'pip'
           cache-dependency-path: 'scraper/requirements.txt'
 
-      - name: Cache Playwright browsers
+      - name: Cache Playwright browsers (Cloud Linux only)
+        if: runner.os == 'Linux'
         id: playwright-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('scraper/requirements.txt') }}
 
-      - name: Install Python dependencies & Playwright
+      - name: Install Python dependencies & Playwright (Cloud Linux only)
+        if: runner.os == 'Linux'
+        shell: bash
         run: |
           pip install -r scraper/requirements.txt
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
@@ -49,6 +62,7 @@ jobs:
       - name: Run OMSGuru sync worker
         id: omsguru
         continue-on-error: true
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -65,47 +79,42 @@ jobs:
           echo "Running sync with --days $SYNC_DAYS"
           python scraper/sync_oms.py --days "$SYNC_DAYS"
 
-      - name: Run Amazon Seller Central sync (manual or 30m fallback; scheduled runs run inside Ads workflow)
+      - name: Run Amazon Seller Central sync (manual dispatch fallback; scheduled runs in Ads workflow)
         id: amazon_sc
         if: github.event_name == 'workflow_dispatch'
         continue-on-error: true
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
-        run: |
-          if [ -n "$AMAZON_SESSION_JSON" ] || [ -n "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            python scraper/sync_amazon_sc.py --days 3 --max-orders 200
-          else
-            echo "No Amazon session source configured; skipping Seller Central sync."
-          fi
+        run: python scraper/sync_amazon_sc.py --days 3 --max-orders 200
 
-      - name: Run Flipkart Upcoming & Pending sync (optional)
+      - name: Run Flipkart Upcoming & Pending sync
         id: flipkart
         continue-on-error: true
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           FLIPKART_SESSION_JSON: ${{ secrets.FLIPKART_SESSION_JSON }}
-        run: |
-          if [ -n "$FLIPKART_SESSION_JSON" ]; then
-            python scraper/sync_flipkart.py
-          else
-            echo "FLIPKART_SESSION_JSON not set; skipping Flipkart sync."
-          fi
+        run: python scraper/sync_flipkart.py
 
       - name: Log OMSGuru expiry warning to Supabase without blocking other channels
         if: steps.omsguru.outcome == 'failure'
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
-          echo "::warning::OMSGuru sync failed (session likely expired). Amazon Seller Central & Flipkart still ran."
+          echo "::warning::OMSGuru sync failed (session likely expired)."
           python - << 'PY'
-          import os
+          import os, sys
+          sys.path.insert(0, 'scraper')
           from datetime import datetime, timedelta, timezone
           from supabase import create_client
-
+          from amazon_session_store import load_office_env
+          load_office_env()
           c = create_client(os.environ['SUPABASE_URL'], os.environ['SUPABASE_SERVICE_ROLE_KEY'])
           latest = c.table('ads_budget_logs').select('id,mode,status,run_at').eq('mode', 'oms_alert').order('id', desc=True).limit(1).execute().data
           skip = False
@@ -131,4 +140,5 @@ jobs:
 
       - name: Clean up session files
         if: always()
+        shell: bash
         run: rm -f scraper/oms_session.json scraper/amazon_session.json scraper/flipkart_session.json scraper/_tmp_*.json

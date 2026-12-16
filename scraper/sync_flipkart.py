@@ -17,7 +17,12 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
-from amazon_session_store import launch_chromium
+from amazon_session_store import (
+    FLIPKART_OBJECT_NAME,
+    close_portal_context,
+    load_office_env,
+    open_portal_context,
+)
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "flipkart_session.json"
@@ -35,24 +40,29 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
     """Visit each Flipkart Active Orders tile via reload so SPA fires GraphQL with valid headers."""
     from playwright.sync_api import sync_playwright
 
-    if not session_path.exists():
-        env_session = os.getenv("FLIPKART_SESSION_JSON", "").strip()
-        if env_session:
-            session_path.parent.mkdir(parents=True, exist_ok=True)
-            session_path.write_text(env_session, encoding="utf-8")
-        else:
-            print(f"ERROR: Flipkart session not found at {session_path}", file=sys.stderr)
-            sys.exit(2)
-
     results: dict[str, tuple[str, dict[str, Any]]] = {}
 
     with sync_playwright() as p:
-        browser = launch_chromium(p, headless=True)
-        context = browser.new_context(
-            storage_state=str(session_path),
-            viewport={"width": 1366, "height": 860},
-        )
-        page = context.new_page()
+        try:
+            browser, context, source, profile_dir = open_portal_context(
+                p,
+                profile_name="flipkart",
+                cloud_object_name=FLIPKART_OBJECT_NAME,
+                env_keys=("FLIPKART_SESSION_JSON",),
+                local_fallbacks=[
+                    session_path,
+                    Path(__file__).resolve().parent / "flipkart_session_slim.json",
+                ],
+                tmp_out=Path(__file__).resolve().parent / "_tmp_flipkart_session.json",
+                domain_filter="flipkart.",
+                headless=True,
+                viewport={"width": 1366, "height": 860},
+            )
+            print(f"Loaded Flipkart session from {source}")
+        except FileNotFoundError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            sys.exit(2)
+        page = context.pages[0] if context.pages else context.new_page()
 
         current_label = "Upcoming"
         last_page_info: dict[str, Any] = {}
@@ -113,7 +123,7 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                     page.wait_for_timeout(2000)
 
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
-                browser.close()
+                close_portal_context(browser, context, persist_cloud=False)
                 print(
                     "FLIPKART_SESSION_EXPIRED: Redirected to Flipkart login. "
                     "Re-run scraper/save_flipkart_session.py and update FLIPKART_SESSION_JSON.",
@@ -132,7 +142,14 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                 except Exception as exc:
                     print(f"[WARN] Could not paginate {tile_key} page 2: {exc}")
 
-        browser.close()
+        close_portal_context(
+            browser,
+            context,
+            cloud_object_name=FLIPKART_OBJECT_NAME,
+            domain_filter="flipkart.",
+            profile_dir=profile_dir,
+            persist_cloud=True,
+        )
 
     return list(results.values())
 
@@ -288,7 +305,7 @@ def sync_flipkart_to_supabase(items: list[tuple[str, dict[str, Any]]]) -> None:
 
 
 def main() -> None:
-    load_dotenv()
+    load_office_env(Path(__file__).resolve().parent.parent / ".env")
     raw = fetch_flipkart_shipments(DEFAULT_SESSION_PATH)
     sync_flipkart_to_supabase(raw)
 
