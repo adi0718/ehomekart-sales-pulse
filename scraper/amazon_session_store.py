@@ -105,16 +105,21 @@ def load_cloud_session(
     """Resolve storage_state JSON path cleanly across Supabase bot-sessions, env vars, and local files."""
     client = _get_supabase_client()
     if client is not None:
-        try:
-            raw_bytes = client.storage.from_(BUCKET_NAME).download(object_name)
-            if raw_bytes:
-                parsed = json.loads(raw_bytes.decode("utf-8"))
-                if isinstance(parsed, dict) and parsed.get("cookies"):
-                    tmp_out.parent.mkdir(parents=True, exist_ok=True)
-                    tmp_out.write_bytes(raw_bytes)
-                    return str(tmp_out), f"supabase:{BUCKET_NAME}/{object_name}"
-        except Exception as exc:
-            print(f"Note: could not load {BUCKET_NAME}/{object_name} from Supabase ({exc}); trying fallback.")
+        for attempt in range(2):
+            try:
+                raw_bytes = client.storage.from_(BUCKET_NAME).download(object_name)
+                if raw_bytes:
+                    parsed = json.loads(raw_bytes.decode("utf-8"))
+                    if isinstance(parsed, dict) and parsed.get("cookies"):
+                        tmp_out.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_out.write_bytes(raw_bytes)
+                        return str(tmp_out), f"supabase:{BUCKET_NAME}/{object_name}"
+                break
+            except Exception as exc:
+                if attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                print(f"Note: could not load {BUCKET_NAME}/{object_name} from Supabase ({exc}); trying fallback.")
 
     for env_key in env_keys:
         env_json = os.getenv(env_key, "").strip()

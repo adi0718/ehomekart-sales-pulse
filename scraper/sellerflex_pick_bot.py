@@ -223,41 +223,56 @@ def _format_future_date_token(yyyy_mm_dd: str) -> str:
         return ""
 
 
-def _activate_visible_table(page: Page) -> tuple[int, int, list[str]]:
-    """Inspect active tile table and click every enabled 'Activate pick list' button."""
-    state = parse_pick_page_state(page)
-    ready_rows = [r for r in state.get("rows", []) if r.get("canActivate")]
-    ready_orders = 0
+def _activate_visible_table(page: Page) -> tuple[int, int, list[str], str]:
+    """Inspect active tile table and click every enabled 'Activate pick list' button safely."""
+    activated = 0
+    activated_orders = 0
     slots: list[str] = []
-    for r in ready_rows:
-        cells = r.get("cells") or []
+    last_err = ""
+
+    for _ in range(15):
+        state = parse_pick_page_state(page)
+        ready_rows = [r for r in state.get("rows", []) if r.get("canActivate")]
+        if not ready_rows:
+            break
+
+        # Re-read the FIRST ready row's order count + slot before clicking its Activate button
+        first_row = ready_rows[0]
+        cells = first_row.get("cells") or []
         ord_num = 0
         for c in cells[1:4]:
             if re.fullmatch(r"\d+", c):
                 val = int(c)
                 if val > 0:
                     ord_num = val
-        ready_orders += ord_num
         slot_txt = next((c for c in cells if "pick up" in c.lower() or "pm" in c.lower() or "am" in c.lower()), "")
-        if slot_txt:
-            slots.append(f"{ord_num or '?'} ord ({slot_txt})")
 
-    activated = 0
-    max_clicks = min(page.locator("button:has-text('Activate pick list'):not([disabled])").count(), 15)
-    for _ in range(max_clicks):
         cur_btn = page.locator("button:has-text('Activate pick list'):not([disabled])").first
         if cur_btn.count() == 0:
             break
-        cur_btn.click(timeout=10000)
-        page.wait_for_timeout(1500)
-        confirm_btn = page.locator(
-            "[role='dialog'] button:has-text('Activate'), [role='dialog'] button:has-text('Confirm')"
-        ).first
-        if confirm_btn.count() > 0 and confirm_btn.is_visible():
-            confirm_btn.click(timeout=5000)
+        try:
+            cur_btn.scroll_into_view_if_needed()
+            page.wait_for_timeout(300)
+            cur_btn.click(timeout=10000)
             page.wait_for_timeout(1500)
-        activated += 1
-    return activated, ready_orders, slots
+            confirm_btn = page.locator(
+                "[role='dialog'] button:has-text('Activate'), [role='dialog'] button:has-text('Confirm')"
+            ).first
+            if confirm_btn.count() > 0 and confirm_btn.is_visible():
+                confirm_btn.click(timeout=5000)
+                page.wait_for_timeout(1800)
+            else:
+                page.wait_for_timeout(1500)
+            activated += 1
+            activated_orders += ord_num
+            if slot_txt:
+                slots.append(f"{ord_num or '?'} ord ({slot_txt})")
+        except Exception as exc:
+            last_err = str(exc)[:180]
+            print(f"Warning clicking Activate pick list (after {activated} ok): {last_err}")
+            break
+
+    return activated, activated_orders, slots, last_err
 
 
 def run_pick_bot(
@@ -305,10 +320,10 @@ def run_pick_bot(
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(PICK_URL, wait_until="domcontentloaded", timeout=45000)
         try:
-            page.locator("input[type='password'], text=/Today,|Tomorrow,|orders? to be picked|No pick lists/i").first.wait_for(
-                state="visible", timeout=20000
+            page.locator("input[type='password'], .create-picklist-card, text=/No pick lists/i").first.wait_for(
+                state="visible", timeout=22000
             )
-            page.wait_for_timeout(2000)
+            page.wait_for_timeout(1800)
         except Exception:
             page.wait_for_timeout(4500)
 
@@ -345,7 +360,7 @@ def run_pick_bot(
         node_name = ensure_node_selected(page, target_node)
 
         create_tab = page.locator("button, a, [role='tab']").filter(has_text=re.compile(r"^Create$", re.I)).first
-        if create_tab.count() > 0:
+        if page.locator(".create-picklist-card").count() == 0 and create_tab.count() > 0:
             try:
                 create_tab.click(timeout=5000)
                 page.wait_for_timeout(1200)
@@ -460,13 +475,16 @@ def run_pick_bot(
 
                     # Loop passes in case a date card has multiple carrier pickup time slots (e.g. 2:00 PM & 4:00 PM)
                     for _slot_pass in range(4):
-                        act_cnt, ord_cnt, slots = _activate_visible_table(page)
+                        act_cnt, ord_cnt, slots, act_err = _activate_visible_table(page)
+                        if act_cnt > 0:
+                            activated_count += act_cnt
+                            ready_orders += ord_cnt
+                            activated_labels.append(f"{label}: {ord_cnt} ord")
+                            slot_summaries.extend(slots)
+                        if act_err:
+                            print(f"Slot activation note for {label}: {act_err}")
                         if act_cnt == 0:
                             break
-                        activated_count += act_cnt
-                        ready_orders += ord_cnt
-                        activated_labels.append(f"{label}: {ord_cnt} ord")
-                        slot_summaries.extend(slots)
                         page.wait_for_timeout(1500)
                 except Exception as exc:
                     print(f"Warning activating {label}: {exc}")
