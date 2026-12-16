@@ -38,6 +38,7 @@ from amazon_session_store import (
     update_order_kpi_snapshot,
 )
 from drive_docs import get_channel_dir, make_run_timestamp, save_channel_doc
+from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
 IST = timezone(timedelta(hours=5, minutes=30))
 OMS_BASE = "https://client.omsguru.com"
@@ -68,6 +69,130 @@ def _ensure_warehouse_and_reload(page: Page) -> None:
     )
     if wh_changed:
         page.wait_for_timeout(3000)
+
+
+def _read_batch_details(page: Page, batch_id: str) -> dict[str, Any]:
+    """Read batch name, Short X count, and OMSGuru Shipment IDs from a batch view page."""
+    page.goto(f"{OMS_BASE}/invoice_pack_logs/view/{batch_id}", wait_until="domcontentloaded", timeout=35000)
+    page.wait_for_timeout(1200)
+    return page.evaluate(
+        """() => {
+          const textAll = (document.body?.innerText || '');
+          const rows = Array.from(document.querySelectorAll('table tr'));
+          let bName = '';
+          for (const tr of rows) {
+            const tds = tr.querySelectorAll('td, th');
+            if (tds.length >= 2 && /^(Batch ID|Name)$/i.test((tds[0].innerText || '').trim())) {
+              bName = (tds[1].innerText || '').trim();
+              break;
+            }
+          }
+          if (!bName) {
+            const m = textAll.match(/\\b(P\\d{10,})\\b/);
+            if (m) bName = m[1];
+          }
+          const shortMatch = textAll.match(/\\(\\s*Short\\s*(\\d+)\\s*\\)/i);
+          const shortCount = shortMatch ? parseInt(shortMatch[1], 10) : 0;
+
+          const shipmentIds = new Set();
+          for (const m of textAll.matchAll(/SubOrderID\\s+[A-Za-z0-9]+_([A-Za-z0-9]{6,15})/g)) {
+            shipmentIds.add(m[1]);
+          }
+          const stMatches = textAll.match(/(Ready to ship\\s*:\\s*\\d+|Packed\\s*:\\s*\\d+|New\\s*:\\s*\\d+|Failed\\s*:\\s*\\d+)/ig);
+          return {
+            batchName: bName,
+            shortCount,
+            shipmentIds: Array.from(shipmentIds),
+            statusLine: stMatches ? stMatches.join(', ') : '',
+          };
+        }"""
+    )
+
+
+def _extract_status_count(status_text: str, fallback: int) -> int:
+    """Parse unique Ready-to-ship + Packed + New count from OMSGuru status text without pass double-counting."""
+    if not status_text:
+        return fallback
+    total = 0
+    for m in re.finditer(r"\b(?:Ready to ship|Packed|New)\s*:\s*(\d+)", status_text, re.I):
+        total += int(m.group(1))
+    return total if total > 0 else fallback
+
+
+def _audit_and_recover_docs(
+    *,
+    channel_label: str,
+    batch_name: str,
+    expected_orders: int,
+    saved_files: list[Path],
+    oms_short: int,
+    oms_shipment_ids: set[str],
+    run_tag: str,
+    date_ist: str,
+    target_drive_dir: Path,
+) -> dict[str, Any]:
+    """Verify saved label/invoice page counts against expected/picklist orders; fallback to Seller Flex if Flex is short."""
+    counts = count_saved_docs(saved_files)
+    lbl_pg = counts["label_pages"]
+    inv_pg = counts["invoice_pages"]
+    sf_note = ""
+    sf_errors: list[str] = []
+    final_expected = expected_orders + oms_short
+
+    is_flex = "flex" in channel_label.lower()
+    needs_sf_fallback = is_flex and batch_name.upper().startswith("P") and (
+        oms_short > 0 or lbl_pg < max(1, final_expected) or inv_pg < max(1, final_expected)
+    )
+    if needs_sf_fallback:
+        print(
+            f"Audit detected mismatch/Short on {batch_name}: oms_orders={expected_orders}, oms_short={oms_short}, "
+            f"labels={lbl_pg}, invoices={inv_pg}. Fetching missing docs directly from Seller Flex..."
+        )
+        sf_res = fetch_missing_sellerflex_docs(
+            picklist_name=batch_name,
+            oms_shipment_ids=oms_shipment_ids,
+            oms_label_pages=lbl_pg,
+            oms_invoice_pages=inv_pg,
+            channel_label=channel_label,
+            run_tag=run_tag,
+            date_ist=date_ist,
+        )
+        if sf_res.get("sf_total", 0) > 0:
+            final_expected = max(final_expected, int(sf_res["sf_total"]))
+        if sf_res.get("saved_paths"):
+            saved_files.extend(sf_res["saved_paths"])
+            counts = count_saved_docs(saved_files)
+            lbl_pg = counts["label_pages"]
+            inv_pg = counts["invoice_pages"]
+            sf_note = (
+                f" Seller Flex fallback fetched +{sf_res.get('fetched_labels', 0)} label(s)/"
+                f"+{sf_res.get('fetched_invoices', 0)} invoice(s)."
+            )
+        sf_errors = list(sf_res.get("errors") or [])
+
+    docs_ok = (
+        final_expected > 0
+        and len(saved_files) > 0
+        and lbl_pg >= final_expected
+        and inv_pg >= final_expected
+        and not sf_errors
+    )
+    audit_summary = (
+        f"Verified {lbl_pg}/{final_expected} label(s), {inv_pg} invoice pg(s)."
+        if docs_ok
+        else f"MISMATCH: Expected {final_expected} order(s), saved {lbl_pg} label pg(s) & {inv_pg} invoice pg(s)!"
+    )
+    if sf_errors:
+        audit_summary += f" Errors: {'; '.join(sf_errors[:2])}"
+    return {
+        "ok": docs_ok,
+        "expected": final_expected,
+        "label_pages": lbl_pg,
+        "invoice_pages": inv_pg,
+        "summary": audit_summary + sf_note,
+        "saved_files": saved_files,
+        "target_drive_dir": target_drive_dir,
+    }
 
 
 def _get_notification_links(page: Page) -> list[dict[str, str]]:
@@ -554,13 +679,36 @@ def process_channel_orders(
                 except Exception:
                     pass
 
-                ok_flag = bool(saved_files) and ("ready to ship" in post_status.lower() or "packed" in post_status.lower() or disp_cnt > 0)
+                oms_batch_short = 0
+                oms_sids: set[str] = set()
+                if new_batch_id:
+                    try:
+                        bdet = _read_batch_details(page, new_batch_id)
+                        oms_batch_short = int(bdet.get("shortCount") or 0)
+                        oms_sids = set(bdet.get("shipmentIds") or [])
+                    except Exception:
+                        pass
+
+                expected_unique = _extract_status_count(post_status, len(matched_ids))
+                audit = _audit_and_recover_docs(
+                    channel_label=channel_label,
+                    batch_name=batch_name,
+                    expected_orders=expected_unique,
+                    saved_files=saved_files,
+                    oms_short=oms_batch_short,
+                    oms_shipment_ids=oms_sids,
+                    run_tag=effective_tag,
+                    date_ist=day_str,
+                    target_drive_dir=target_drive_dir,
+                )
+                saved_files = audit["saved_files"]
+                ok_flag = audit["ok"] and ("ready to ship" in post_status.lower() or "packed" in post_status.lower() or disp_cnt > 0)
                 _log_process_run(
                     channel_label=channel_label,
-                    action=f"Packed & Dispatched {len(matched_ids)} order(s)",
-                    count=len(matched_ids),
+                    action=f"Packed & Dispatched {audit['expected']} order(s)" if ok_flag else f"Label Mismatch: {audit['label_pages']}/{audit['expected']}",
+                    count=audit["expected"],
                     status="success" if ok_flag else "error",
-                    message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}. Saved {len(saved_files)} file(s) to {target_drive_dir}.",
+                    message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}. {audit['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
                     dry_run=False,
                 )
         finally:
@@ -720,27 +868,12 @@ def process_batch_id(
                 return 2
 
             _ensure_warehouse_and_reload(page)
-            batch_meta = page.evaluate(
-                """() => {
-                  const rows = Array.from(document.querySelectorAll('table tr'));
-                  let bName = '';
-                  for (const tr of rows) {
-                    const tds = tr.querySelectorAll('td, th');
-                    if (tds.length >= 2 && /^(Batch ID|Name)$/i.test((tds[0].innerText || '').trim())) {
-                      bName = (tds[1].innerText || '').trim();
-                      break;
-                    }
-                  }
-                  if (!bName) {
-                    const m = (document.body?.innerText || '').match(/\\b(P\\d{10,})\\b/);
-                    if (m) bName = m[1];
-                  }
-                  const newRows = document.querySelectorAll('table tbody tr').length;
-                  return { batchName: bName, rows: newRows };
-                }"""
-            )
+            batch_meta = _read_batch_details(page, batch_id)
             if batch_meta.get("batchName"):
                 batch_name = batch_meta["batchName"]
+            oms_short = int(batch_meta.get("shortCount") or 0)
+            oms_shipment_ids: set[str] = set(batch_meta.get("shipmentIds") or [])
+            audit_result: dict[str, Any] = {"ok": False, "expected": 0, "label_pages": 0, "invoice_pages": 0, "summary": ""}
 
             # 2) Check New Orders & Packed Orders filtered by this batch
             filter_url = f"{OMS_BASE}/orders/newOrders?filter=%7B%22invoice_pack_log%22%3A%7B%220%22%3A%22{batch_id}%22%7D%7D"
@@ -803,7 +936,7 @@ def process_batch_id(
                         post_status = _read_batch_status(page, batch_id)
                         if "ready to ship" in post_status.lower() and not re.search(r"\bPacked\s*:\s*[1-9]", post_status, re.I):
                             break
-                processed_orders = dispatched_orders
+                processed_orders = _extract_status_count(post_status, packed_visible)
                 print("POST_DISPATCH_STATUS:", post_status)
                 doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
                 page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
@@ -817,15 +950,29 @@ def process_batch_id(
                     run_tag=effective_tag,
                     wait_sec=45,
                 )
+                audit_result = _audit_and_recover_docs(
+                    channel_label=channel_label,
+                    batch_name=batch_name,
+                    expected_orders=processed_orders,
+                    saved_files=saved_files,
+                    oms_short=oms_short,
+                    oms_shipment_ids=oms_shipment_ids,
+                    run_tag=effective_tag,
+                    date_ist=day_str,
+                    target_drive_dir=target_drive_dir,
+                )
+                saved_files = audit_result["saved_files"]
+                processed_orders = audit_result["expected"]
+                ok_batch = audit_result["ok"] and ("ready to ship" in post_status.lower() or "packed" in post_status.lower())
                 _log_process_run(
                     channel_label=channel_label,
-                    action=f"Dispatched {processed_orders} order(s)",
+                    action=f"Dispatched {processed_orders} order(s)" if ok_batch else f"Label Mismatch: {audit_result['label_pages']}/{processed_orders}",
                     count=processed_orders,
-                    status="success" if "ready to ship" in post_status.lower() else "error",
-                    message=f"Batch {batch_name}: {post_status}. Saved {len(saved_files)} file(s) to {target_drive_dir}.",
+                    status="success" if ok_batch else "error",
+                    message=f"Batch {batch_name}: {post_status}. {audit_result['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
                     dry_run=False,
                 )
-                return 0
+                return 0 if ok_batch else 1
 
             if dry_run:
                 _log_process_run(
@@ -877,7 +1024,7 @@ def process_batch_id(
                         break
             print("POST_DISPATCH_STATUS:", post_status)
 
-            processed_orders = max(packed_orders, dispatched_orders)
+            processed_orders = _extract_status_count(post_status, max(new_visible, len(oms_shipment_ids)))
 
             # 4) Queue bulk Packing Document download for the entire batch directly from OMSGuru batch view
             doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
@@ -893,15 +1040,28 @@ def process_batch_id(
                 run_tag=effective_tag,
                 wait_sec=45,
             )
+            audit_result = _audit_and_recover_docs(
+                channel_label=channel_label,
+                batch_name=batch_name,
+                expected_orders=processed_orders,
+                saved_files=saved_files,
+                oms_short=oms_short,
+                oms_shipment_ids=oms_shipment_ids,
+                run_tag=effective_tag,
+                date_ist=day_str,
+                target_drive_dir=target_drive_dir,
+            )
+            saved_files = audit_result["saved_files"]
+            processed_orders = audit_result["expected"]
             print(f"Saved {len(saved_files)} document(s) to Drive:", [str(p) for p in saved_files])
 
-            status_val = "success" if ("ready to ship" in post_status.lower() or "packed" in post_status.lower() or saved_files) else "warning"
+            ok_batch = audit_result["ok"] and ("ready to ship" in post_status.lower() or "packed" in post_status.lower())
             _log_process_run(
                 channel_label=channel_label,
-                action=f"Packed & Dispatched {processed_orders} order(s)",
+                action=f"Packed & Dispatched {processed_orders} order(s)" if ok_batch else f"Label Mismatch: {audit_result['label_pages']}/{processed_orders}",
                 count=processed_orders,
-                status="success" if status_val == "success" else "error",
-                message=f"Batch {batch_name}: {post_status or 'Pack submitted'}. Saved {len(saved_files)} file(s) to {target_drive_dir}.",
+                status="success" if ok_batch else "error",
+                message=f"Batch {batch_name}: {post_status or 'Pack submitted'}. {audit_result['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
                 dry_run=False,
             )
         finally:
@@ -921,25 +1081,27 @@ def process_batch_id(
         rows = [
             ("Batch ID", channel_label, batch_name),
             ("Post Status", "OMSGuru", post_status or "Submitted"),
-            ("Saved Files", "Drive", f"{len(saved_files)} PDF/doc(s)"),
+            ("Label Audit", "Docs Check", audit_result.get("summary") or f"{len(saved_files)} file(s)"),
         ]
+        ntfy_ok = bool(audit_result.get("ok"))
         send_ntfy_card(
-            title=f"OMSGuru Dispatched: {channel_label}",
-            subtitle=f"Batch {batch_name} • Bulk Slips Saved to Drive",
-            status="success" if (saved_files or "ready to ship" in post_status.lower()) else "warning",
+            title=f"{'Dispatched' if ntfy_ok else 'Label Mismatch'}: {channel_label}",
+            subtitle=f"Batch {batch_name} • {'All Docs Verified' if ntfy_ok else 'Action Needed'}",
+            status="success" if ntfy_ok else "error",
             metrics=[
                 ("Orders", str(processed_orders)),
-                ("Docs Saved", str(len(saved_files))),
-                ("Channel", channel_label.replace("Amazon ", "")),
+                ("Labels", f"{audit_result.get('label_pages', 0)}/{processed_orders}"),
+                ("Invoices", str(audit_result.get("invoice_pages", 0))),
             ],
             rows=rows,
             footer=f"Folder: {target_drive_dir}",
             click_url="https://ehomekart-sales-pulse.vercel.app/",
+            priority="default" if ntfy_ok else "high",
         )
     except Exception as exc:
         print(f"Note: ntfy card skipped ({exc})")
 
-    return 0
+    return 0 if audit_result.get("ok") else 1
 
 
 def main() -> None:
