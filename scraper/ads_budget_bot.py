@@ -402,7 +402,10 @@ def _is_signin_url(url: str) -> bool:
 
 
 def _scan_budgeted_portfolios(page: Page) -> list[dict[str, Any]]:
-    """Scroll AG-Grid viewport to capture ALL budgeted portfolios (even >15) via row-index."""
+    """
+    Scan ALL budgeted portfolios cleanly across both AG-Grid ([role='row'][row-index])
+    and Storm/HTML table layouts on /cm/portfolios (no silent 0-row regressions).
+    """
     try:
         ensure_300_results_per_page(page)
     except Exception:
@@ -412,43 +415,117 @@ def _scan_budgeted_portfolios(page: Page) -> list[dict[str, Any]]:
     def _harvest_visible() -> list[dict[str, Any]]:
         return page.evaluate(
             """() => {
-                const rowsByIdx = new Map();
-                for (const row of document.querySelectorAll('[role="row"][row-index]')) {
-                    const rIdx = row.getAttribute('row-index');
-                    if (rIdx === null) continue;
-                    if (!rowsByIdx.has(rIdx)) rowsByIdx.set(rIdx, []);
-                    rowsByIdx.get(rIdx).push(row);
+                // 1) Try explicit AG-Grid [role="row"][row-index] first
+                const indexedRows = Array.from(document.querySelectorAll('[role="row"][row-index]'));
+                if (indexedRows.length > 0) {
+                    const rowsByIdx = new Map();
+                    for (const row of indexedRows) {
+                        const rIdx = row.getAttribute('row-index');
+                        if (rIdx === null) continue;
+                        if (!rowsByIdx.has(rIdx)) rowsByIdx.set(rIdx, []);
+                        rowsByIdx.get(rIdx).push(row);
+                    }
+                    const out = [];
+                    for (const [rIdx, els] of rowsByIdx.entries()) {
+                        let inputEl = null;
+                        let name = '';
+                        const statuses = [];
+                        for (const el of els) {
+                            const inp = el.querySelector('input[aria-label="enter amount in ₹"]');
+                            if (inp && (inp.readOnly || (inp.id || '').includes('currency_renderer_input'))) {
+                                inputEl = inp;
+                            }
+                            const link = el.querySelector('a');
+                            if (link && (link.innerText || '').trim() && !name) {
+                                name = link.innerText.trim();
+                            }
+                            for (const cell of el.querySelectorAll('[role="gridcell"]')) {
+                                const t = (cell.innerText || '').replace(/\\s+/g, ' ').trim();
+                                if (t && t.length < 80) statuses.push(t);
+                            }
+                        }
+                        if (inputEl) {
+                            out.push({
+                                rowKey: `idx:${rIdx}`,
+                                rowIndex: rIdx,
+                                inputId: inputEl.id || '',
+                                name: name || `Portfolio #${Number(rIdx) + 1}`,
+                                statuses,
+                                value: (inputEl.value || '').trim(),
+                            });
+                        }
+                    }
+                    if (out.length > 0) return out;
                 }
-                const out = [];
-                for (const [rIdx, els] of rowsByIdx.entries()) {
-                    let inputEl = null;
-                    let name = '';
-                    const statuses = [];
-                    for (const el of els) {
-                        const inp = el.querySelector('input[aria-label="enter amount in ₹"]');
-                        if (inp && (inp.readOnly || (inp.id || '').includes('currency_renderer_input'))) {
-                            inputEl = inp;
-                        }
-                        const link = el.querySelector('a');
-                        if (link && (link.innerText || '').trim() && !name) {
-                            name = link.innerText.trim();
-                        }
-                        for (const cell of el.querySelectorAll('[role="gridcell"]')) {
+
+                // 2) Universal coordinate + input matcher scoped strictly to [role="grid"] (Storm/React tables)
+                const inputs = Array.from(document.querySelectorAll('input[aria-label="enter amount in ₹"], input'))
+                    .filter(inp => {
+                        const aria = (inp.getAttribute('aria-label') || '').toLowerCase();
+                        const id = (inp.id || '').toLowerCase();
+                        if (aria.includes('enter amount in')) return inp.readOnly || id.includes('currency_renderer_input') || !id.includes('editable');
+                        return id.includes('currency_renderer_input');
+                    });
+                if (inputs.length === 0) return [];
+
+                const grid = inputs[0].closest('[role="grid"], [role="table"], table') || document;
+
+                const nameLinks = Array.from(document.querySelectorAll('a[href*="/cm/portfolios/"], a'))
+                    .filter(a => !a.closest('nav, [role="navigation"], aside'))
+                    .map(a => ({
+                        text: (a.innerText || '').trim(),
+                        href: a.getAttribute('href') || '',
+                        r: a.getBoundingClientRect(),
+                    }))
+                    .filter(x => x.text && x.r.width > 0 && x.r.height > 0 && (x.href.includes('/portfolios/') || (x.r.left >= 250 && x.r.left < 650)));
+
+                const statusEls = Array.from(grid.querySelectorAll('[role="gridcell"], [role="cell"], span, div, td'))
+                    .filter(el => !el.closest('[role="columnheader"]'))
+                    .map(el => ({ text: (el.innerText || '').trim(), r: el.getBoundingClientRect() }))
+                    .filter(x => x.r.width > 0 && x.r.height > 0 && x.r.left >= 220 && x.r.left <= 750 && x.text && x.text.length < 80 && !x.text.includes('\\n'));
+
+                return inputs.map((inp, idx) => {
+                    const ir = inp.getBoundingClientRect();
+                    if (ir.width <= 0 || ir.height <= 0) return null;
+                    const inpCy = ir.top + ir.height / 2;
+                    const rowContainer = inp.closest('tr, [role="row"]');
+                    let bestName = '';
+                    const rowStatuses = [];
+                    if (rowContainer) {
+                        const rLink = rowContainer.querySelector('a');
+                        if (rLink && (rLink.innerText || '').trim()) bestName = rLink.innerText.trim();
+                        for (const cell of rowContainer.querySelectorAll('td, [role="gridcell"], span, div')) {
                             const t = (cell.innerText || '').replace(/\\s+/g, ' ').trim();
-                            if (t && t.length < 80) statuses.push(t);
+                            if (t && t.length < 80 && !t.includes('\\n')) rowStatuses.push(t);
                         }
                     }
-                    if (inputEl) {
-                        out.push({
-                            rowIndex: rIdx,
-                            inputId: inputEl.id || '',
-                            name: name || `Portfolio #${Number(rIdx) + 1}`,
-                            statuses,
-                            value: (inputEl.value || '').trim(),
-                        });
+                    if (!bestName) {
+                        let bestDy = 999;
+                        for (const nl of nameLinks) {
+                            const cy = nl.r.top + nl.r.height / 2;
+                            const dy = Math.abs(cy - inpCy);
+                            if (dy < 26 && dy < bestDy) {
+                                bestDy = dy;
+                                bestName = nl.text;
+                            }
+                        }
                     }
-                }
-                return out;
+                    if (rowStatuses.length === 0) {
+                        for (const s of statusEls) {
+                            const cy = s.r.top + s.r.height / 2;
+                            if (Math.abs(cy - inpCy) < 26) rowStatuses.push(s.text);
+                        }
+                    }
+                    const nameKey = bestName || `Portfolio #${idx + 1}`;
+                    return {
+                        rowKey: inp.id || `name:${nameKey}`,
+                        rowIndex: String(idx),
+                        inputId: inp.id || '',
+                        name: nameKey,
+                        statuses: rowStatuses,
+                        value: (inp.value || '').trim(),
+                    };
+                }).filter(Boolean);
             }"""
         )
 
@@ -457,20 +534,35 @@ def _scan_budgeted_portfolios(page: Page) -> list[dict[str, Any]]:
             """(y) => {
                 const vp = document.querySelector('.ag-body-viewport');
                 if (vp) vp.scrollTop = y;
+                window.scrollTo(0, y);
             }""",
             scroll_top,
         )
-        page.wait_for_timeout(350)
+        page.wait_for_timeout(300)
         for item in _harvest_visible():
-            collected[str(item["rowIndex"])] = item
+            k = str(item.get("rowKey") or item.get("name"))
+            prev = collected.get(k)
+            if not prev:
+                collected[k] = item
+                continue
+            prev_placeholder = str(prev.get("name") or "").startswith("Portfolio #")
+            new_placeholder = str(item.get("name") or "").startswith("Portfolio #")
+            if (prev_placeholder and not new_placeholder) or (not prev.get("statuses") and item.get("statuses")):
+                collected[k] = item
 
-    page.evaluate("() => { const vp = document.querySelector('.ag-body-viewport'); if (vp) vp.scrollTop = 0; }")
+    page.evaluate(
+        "() => { const vp = document.querySelector('.ag-body-viewport'); if (vp) vp.scrollTop = 0; window.scrollTo(0, 0); }"
+    )
     return sorted(collected.values(), key=lambda x: int(x.get("rowIndex") or 0))
 
 
 def _scroll_grid_until_input(page: Page, inp_id: str, row_idx: str) -> None:
-    """Ensure virtualized AG-Grid row/input is mounted in the DOM before clicking."""
-    target_sel = f'[id="{inp_id}"]' if inp_id else f'[role="row"][row-index="{row_idx}"] input[aria-label="enter amount in ₹"]'
+    """Ensure virtualized row/input is mounted in the DOM before clicking."""
+    target_sel = (
+        f'[id="{inp_id}"]'
+        if inp_id
+        else f'[role="row"][row-index="{row_idx}"] input[aria-label="enter amount in ₹"]'
+    )
     if page.locator(target_sel).count() > 0:
         return
     for scroll_top in (0, 350, 700, 1050, 1400, 1750, 2100):
@@ -478,6 +570,7 @@ def _scroll_grid_until_input(page: Page, inp_id: str, row_idx: str) -> None:
             """(y) => {
                 const vp = document.querySelector('.ag-body-viewport');
                 if (vp) vp.scrollTop = y;
+                window.scrollTo(0, y);
             }""",
             scroll_top,
         )
@@ -508,6 +601,12 @@ def _run_portfolio_check_on_page(
         raise RuntimeError("Amazon Ads session expired (redirected to Sign In) on Portfolios page.")
 
     ensure_target_account(page, TARGET_ACCOUNT)
+    try:
+        page.locator(r"text=/Total:\s*\d+/i").first.wait_for(state="visible", timeout=15000)
+    except Exception:
+        pass
+    ensure_300_results_per_page(page)
+    page.wait_for_timeout(1200)
 
     rows = _scan_budgeted_portfolios(page)
     oob_rows = [

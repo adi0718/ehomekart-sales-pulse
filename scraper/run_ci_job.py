@@ -101,9 +101,30 @@ def _write_live_ops_log(job_name: str, rc: int, duration_sec: float) -> None:
         if job_name == "oms_sync" and rc == 0:
             return
 
+        # Collect all available Google Drive mirror targets (review folder + mounted DAILY_PACKING_SLIPS)
+        target_paths: list[Path] = []
+        seen_resolved: set[str] = set()
         env_target = os.getenv("LIVE_OPS_LOG_PATH", "").strip()
-        log_path = Path(env_target) if env_target else DEFAULT_LIVE_OPS_LOG_PATH
-        if not log_path.parent.exists():
+        primary_path = Path(env_target) if env_target else DEFAULT_LIVE_OPS_LOG_PATH
+        if primary_path.parent.exists():
+            key = str(primary_path.resolve()).lower()
+            seen_resolved.add(key)
+            target_paths.append(primary_path)
+
+        try:
+            from drive_docs import get_daily_slips_root_with_status
+
+            slips_root, is_mounted = get_daily_slips_root_with_status()
+            if is_mounted and slips_root.exists():
+                slips_log = slips_root / "live_ops_log.txt"
+                key = str(slips_log.resolve()).lower()
+                if key not in seen_resolved:
+                    seen_resolved.add(key)
+                    target_paths.append(slips_log)
+        except Exception:
+            pass
+
+        if not target_paths:
             return
 
         now_dt = datetime.now(IST)
@@ -166,46 +187,49 @@ def _write_live_ops_log(job_name: str, rc: int, duration_sec: float) -> None:
             entry_lines.append("  (skipped — no due slot / no child scripts executed)")
         new_entry = "\n".join(entry_lines).strip()
 
+        has_work = bool(_RUN_RECORDS) or rc != 0
         with ProfileLock("live_ops_log", timeout_sec=15.0):
-            existing_entries: list[str] = []
-            if log_path.exists():
-                prev_raw = log_path.read_text(encoding="utf-8", errors="replace")
-                if _FEED_MARKER in prev_raw:
-                    feed_body = prev_raw.split(_FEED_MARKER, 1)[1].strip()
-                else:
-                    feed_body = prev_raw.strip()
-                if feed_body:
-                    chunks = feed_body.split(_ENTRY_SEP)
-                    for idx, ch in enumerate(chunks):
-                        part = ch.strip()
-                        if not part:
-                            continue
-                        if idx > 0 or not part.startswith("=== ["):
-                            part = "=== [" + part.lstrip("= [")
-                        existing_entries.append(part)
+            for log_path in target_paths:
+                try:
+                    existing_entries: list[str] = []
+                    if log_path.exists():
+                        prev_raw = log_path.read_text(encoding="utf-8", errors="replace")
+                        if _FEED_MARKER in prev_raw:
+                            feed_body = prev_raw.split(_FEED_MARKER, 1)[1].strip()
+                        else:
+                            feed_body = prev_raw.strip()
+                        if feed_body:
+                            chunks = feed_body.split(_ENTRY_SEP)
+                            for idx, ch in enumerate(chunks):
+                                part = ch.strip()
+                                if not part:
+                                    continue
+                                if idx > 0 or not part.startswith("=== ["):
+                                    part = "=== [" + part.lstrip("= [")
+                                existing_entries.append(part)
 
-            has_work = bool(_RUN_RECORDS) or rc != 0
-            all_entries = (
-                [new_entry] + existing_entries[: _MAX_LOG_ENTRIES - 1]
-                if has_work
-                else existing_entries[:_MAX_LOG_ENTRIES]
-            )
-            # Enforce ~120 KB cap while keeping newest entries intact
-            kept_entries: list[str] = []
-            header_bytes = len(header_block.encode("utf-8", errors="replace"))
-            used_bytes = header_bytes
-            for ent in all_entries:
-                ent_block = ent + "\n\n"
-                ent_bytes = len(ent_block.encode("utf-8", errors="replace"))
-                if kept_entries and used_bytes + ent_bytes > _MAX_LOG_BYTES:
-                    break
-                kept_entries.append(ent)
-                used_bytes += ent_bytes
+                    all_entries = (
+                        [new_entry] + existing_entries[: _MAX_LOG_ENTRIES - 1]
+                        if has_work
+                        else existing_entries[:_MAX_LOG_ENTRIES]
+                    )
+                    kept_entries: list[str] = []
+                    header_bytes = len(header_block.encode("utf-8", errors="replace"))
+                    used_bytes = header_bytes
+                    for ent in all_entries:
+                        ent_block = ent + "\n\n"
+                        ent_bytes = len(ent_block.encode("utf-8", errors="replace"))
+                        if kept_entries and used_bytes + ent_bytes > _MAX_LOG_BYTES:
+                            break
+                        kept_entries.append(ent)
+                        used_bytes += ent_bytes
 
-            final_text = header_block + "\n" + "\n\n".join(kept_entries).rstrip() + "\n"
-            tmp_path = log_path.with_name(f".{log_path.name}.{os.getpid()}.tmp")
-            tmp_path.write_text(final_text, encoding="utf-8", errors="replace")
-            os.replace(tmp_path, log_path)
+                    final_text = header_block + "\n" + "\n\n".join(kept_entries).rstrip() + "\n"
+                    tmp_path = log_path.with_name(f".{log_path.name}.{os.getpid()}.tmp")
+                    tmp_path.write_text(final_text, encoding="utf-8", errors="replace")
+                    os.replace(tmp_path, log_path)
+                except Exception as target_exc:
+                    print(f"Note: could not mirror live_ops_log to {log_path} ({target_exc})")
     except Exception as exc:
         print(f"Note: live_ops_log mirror skipped ({exc})")
 
