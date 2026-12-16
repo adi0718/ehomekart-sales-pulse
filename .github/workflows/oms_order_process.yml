@@ -54,7 +54,7 @@ concurrency:
 jobs:
   process-orders:
     runs-on: ${{ github.event.inputs.use_cloud == 'true' && 'ubuntu-latest' || 'office-pc' }}
-    timeout-minutes: 12
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository

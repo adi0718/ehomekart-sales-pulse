@@ -18,17 +18,17 @@ function makeDefaultConfig() {
       },
       fc: {
         enabled: true,
-        times: ['09:00'],
+        times: ['09:05'],
         dates: { today: true, tomorrow: true, future: false, future_date: '' },
       },
       df: {
         enabled: true,
-        times: ['09:00', '13:00', '13:45'],
+        times: ['09:10', '13:00', '13:45'],
         dates: { today: true, tomorrow: true, future: false, future_date: '' },
       },
       flipkart: {
         enabled: true,
-        times: ['09:00', '11:30', '13:45'],
+        times: ['09:15', '11:30', '13:45'],
         dates: { today: true, tomorrow: true, future: false, future_date: '' },
       },
     },

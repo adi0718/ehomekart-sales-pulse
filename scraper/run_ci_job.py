@@ -180,7 +180,7 @@ def _dates_dict_to_arg(dates_dict: dict | None) -> tuple[str, str]:
 
 
 def _find_due_prepick_slots(cfg: dict, now_dt: datetime) -> list[tuple[str, str, str]]:
-    """Return [(slot_hhmm, dates_arg, future_date)] when Amazon Flex fulfillment is ~10 mins away (T-13m..T-4m)."""
+    """Return [(slot_hhmm, dates_arg, future_date)] when Amazon Flex fulfillment is ~10 mins away (T-15m..T-1m)."""
     due: list[tuple[str, str, str]] = []
     ch = (cfg.get("channels") or {}).get("flex") or {}
     if not ch.get("enabled", True):
@@ -196,10 +196,17 @@ def _find_due_prepick_slots(cfg: dict, now_dt: datetime) -> list[tuple[str, str,
             continue
         mins_before = (slot_dt - now_dt).total_seconds() / 60.0
         slot_token = f"{today_str} {hh:02d}:{mm:02d}"
-        if 4.0 <= mins_before <= 13.0 and last_ran.get("flex_prepick") != slot_token:
+        if 1.0 <= mins_before <= 15.0 and last_ran.get("flex_prepick") != slot_token:
             due.append((f"{hh:02d}:{mm:02d}", dates_arg, future_date))
             break
     return due
+
+
+def _run_sellerflex_prepick(dates_arg: str, future_date: str) -> int:
+    sf_args = ["--dates", dates_arg]
+    if future_date:
+        sf_args.extend(["--future-date", future_date])
+    return _run_py("sellerflex_pick_bot.py", sf_args)
 
 
 def _find_due_channels(cfg: dict, now_dt: datetime) -> list[tuple[str, str, str, str]]:
@@ -255,10 +262,7 @@ def job_oms_process() -> int:
 
             for slot_hhmm, dates_arg, future_date in prepick_due:
                 print(f"T-10m Pre-Pick due for Flex {slot_hhmm} IST (dates={dates_arg}) — creating Seller Flex picklist...")
-                sf_args = ["--dates", dates_arg]
-                if future_date:
-                    sf_args.extend(["--future-date", future_date])
-                sf_rc = _run_py("sellerflex_pick_bot.py", sf_args)
+                sf_rc = _run_sellerflex_prepick(dates_arg, future_date)
                 if sf_rc == 0:
                     prepick_token = f"{today_str} {slot_hhmm}"
                     last_ran["flex_prepick"] = prepick_token
@@ -288,7 +292,22 @@ def job_oms_process() -> int:
                 print(f"Scheduled slot due: {ch_key} @ {slot_hhmm} IST (dates={dates_arg})")
                 oms_args = ["--channel", ch_key, "--dates", dates_arg]
                 if ch_key == "flex":
-                    oms_args.extend(["--wait-seconds", "90", "--refresh-sf"])
+                    wait_sec = "90"
+                    if last_ran.get("flex_prepick") != slot_token:
+                        print(f"On-time Flex auto-prepick fallback for {slot_hhmm} IST (missed T-10m window)...")
+                        sf_dates_arg, sf_future_date = _dates_dict_to_arg(
+                            cfg.get("sellerflex_dates") or ((cfg.get("channels") or {}).get("flex") or {}).get("dates")
+                        )
+                        sf_rc = _run_sellerflex_prepick(sf_dates_arg, sf_future_date)
+                        if sf_rc == 0:
+                            last_ran["flex_prepick"] = slot_token
+                            completed_updates["flex_prepick"] = slot_token
+                            update_last_ran_slot({"flex_prepick": slot_token})
+                            wait_sec = "420"
+                        else:
+                            overall_rc = sf_rc
+                            print(f"[WARN] On-time Seller Flex fallback exited {sf_rc}; continuing OMSGuru wait ({wait_sec}s).")
+                    oms_args.extend(["--wait-seconds", wait_sec, "--refresh-sf"])
                 if future_date:
                     oms_args.extend(["--future-date", future_date])
                 rc = _run_py("oms_process_orders.py", oms_args)
