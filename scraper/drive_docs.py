@@ -69,6 +69,7 @@ def get_channel_dir(
     channel_name: str,
     date_ist: str | None = None,
     run_tag: str | None = None,
+    create: bool = True,
 ) -> Path:
     now = datetime.now(IST)
     day = date_ist or now.strftime("%Y-%m-%d")
@@ -76,7 +77,8 @@ def get_channel_dir(
     base_name = normalize_channel_folder(channel_name)
     folder_name = f"{base_name}_{tag}" if tag else base_name
     folder = get_daily_slips_root() / day / folder_name
-    folder.mkdir(parents=True, exist_ok=True)
+    if create:
+        folder.mkdir(parents=True, exist_ok=True)
     return folder
 
 

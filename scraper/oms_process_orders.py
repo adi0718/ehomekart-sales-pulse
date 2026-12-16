@@ -342,7 +342,7 @@ def process_channel_orders(
     run_dt = now_ist()
     day_str = run_dt.strftime("%Y-%m-%d")
     effective_tag = run_tag or make_run_timestamp(run_dt)
-    target_drive_dir = get_channel_dir(channel_label, date_ist=day_str, run_tag=effective_tag)
+    target_drive_dir = get_channel_dir(channel_label, date_ist=day_str, run_tag=effective_tag, create=False)
     saved_files: list[Path] = []
     matched_ids: list[str] = []
     recover_ids: list[str] = []
@@ -676,7 +676,7 @@ def process_batch_id(
     run_dt = now_ist()
     day_str = run_dt.strftime("%Y-%m-%d")
     effective_tag = run_tag or make_run_timestamp(run_dt)
-    target_drive_dir = get_channel_dir(channel_label, date_ist=day_str, run_tag=effective_tag)
+    target_drive_dir = get_channel_dir(channel_label, date_ist=day_str, run_tag=effective_tag, create=False)
     packed_orders = 0
     dispatched_orders = 0
     processed_orders = 0
