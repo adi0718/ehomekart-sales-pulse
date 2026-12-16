@@ -55,7 +55,10 @@ jobs:
           sleep 2
 
           x11vnc -display :99 -passwd "$VNC_PASS" -forever -shared -rfbport 5900 -bg -o /tmp/x11vnc.log
-          websockify --web=/usr/share/novnc/ 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
+          rm -rf /tmp/novnc_web
+          cp -r /usr/share/novnc /tmp/novnc_web
+          cp scraper/novnc_mobile.html /tmp/novnc_web/mobile.html
+          websockify --web=/tmp/novnc_web 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
           WS_PID=$!
 
           /tmp/cloudflared tunnel --url http://localhost:6080 --no-autoupdate >/tmp/cf.log 2>&1 &

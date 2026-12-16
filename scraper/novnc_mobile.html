@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>eHomeKart Amazon Mobile Login</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100dvh;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      display: flex;
+      flex-direction: column;
+    }
+    .topbar {
+      background: #1e293b;
+      border-bottom: 1px solid #334155;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      z-index: 20;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .status-row {
+      justify-content: space-between;
+      font-size: 12px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      background: #334155;
+      color: #e2e8f0;
+    }
+    .badge.ok { background: #064e3b; color: #6ee7b7; }
+    .badge.err { background: #7f1d1d; color: #fecaca; }
+    .classic-link {
+      color: #93c5fd;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 11px;
+    }
+    .input-wrap {
+      flex: 1;
+      min-width: 160px;
+      display: flex;
+      align-items: center;
+      background: #0f172a;
+      border: 1px solid #475569;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .input-wrap input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: #fff;
+      font-size: 15px;
+      padding: 9px 10px;
+    }
+    .icon-btn {
+      border: 0;
+      background: transparent;
+      color: #cbd5e1;
+      padding: 8px 10px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button.btn {
+      border: 0;
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      color: #fff;
+      background: #334155;
+      touch-action: manipulation;
+    }
+    button.btn:active { opacity: 0.8; }
+    button.btn.primary { background: #2563eb; }
+    button.btn.go { background: #059669; }
+    button.btn.warn { background: #b45309; }
+    .hint {
+      font-size: 11px;
+      color: #94a3b8;
+      line-height: 1.3;
+    }
+    #screen {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      background: #020617;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="row status-row">
+      <span id="status" class="badge">Connecting...</span>
+      <a id="classic" class="classic-link" href="#">Classic VNC</a>
+    </div>
+
+    <div class="row">
+      <div class="input-wrap">
+        <input
+          id="txt"
+          type="text"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          placeholder="Tap field below, then type or autofill here"
+        />
+        <button id="toggleType" class="icon-btn" type="button" title="Toggle password masking">👁</button>
+      </div>
+      <button id="sendBtn" class="btn primary" type="button">Send</button>
+      <button id="sendEnterBtn" class="btn go" type="button">Send + ⏎</button>
+    </div>
+
+    <div class="row">
+      <button id="tabBtn" class="btn" type="button">⇥ Tab</button>
+      <button id="backBtn" class="btn" type="button">⌫ Back</button>
+      <button id="enterBtn" class="btn" type="button">⏎ Enter</button>
+      <button id="clearBtn" class="btn warn" type="button">Clear Field</button>
+      <span class="hint">Supports phone autofill &amp; SMS OTP</span>
+    </div>
+  </div>
+
+  <div id="screen"></div>
+
+  <script type="module">
+    import RFB from './core/rfb.js';
+
+    const params = new URLSearchParams(location.search);
+    const password = params.get('password') || '';
+
+    const statusEl = document.getElementById('status');
+    const txtEl = document.getElementById('txt');
+    const screenEl = document.getElementById('screen');
+    const classicEl = document.getElementById('classic');
+    classicEl.href = `/vnc.html?autoconnect=true&resize=scale&password=${encodeURIComponent(password)}`;
+
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const wsUrl = `${proto}://${location.host}/websockify`;
+
+    const XK_BackSpace = 0xff08;
+    const XK_Tab = 0xff09;
+    const XK_Return = 0xff0d;
+    const XK_Shift_L = 0xffe1;
+    const XK_Control_L = 0xffe3;
+
+    let rfb = null;
+    let sending = false;
+
+    function setBadge(text, cls) {
+      statusEl.textContent = text;
+      statusEl.className = `badge ${cls || ''}`;
+    }
+
+    function connect() {
+      setBadge('Connecting...', '');
+      rfb = new RFB(screenEl, wsUrl, {
+        credentials: { password },
+      });
+      rfb.scaleViewport = true;
+      rfb.resizeSession = false;
+
+      rfb.addEventListener('connect', () => {
+        setBadge('● Connected — Tap Amazon box & type above', 'ok');
+      });
+
+      rfb.addEventListener('disconnect', (e) => {
+        const clean = e.detail && e.detail.clean;
+        setBadge(clean ? 'Session saved / Closed' : 'Disconnected — Tap to reload', 'err');
+      });
+
+      rfb.addEventListener('credentialsrequired', () => {
+        const entered = prompt('Enter VNC password:');
+        if (entered !== null) rfb.sendCredentials({ password: entered });
+      });
+    }
+
+    function sendSpecialKey(keysym, code = '') {
+      if (!rfb) return;
+      rfb.sendKey(keysym, code, true);
+      rfb.sendKey(keysym, code, false);
+    }
+
+    function sendText(str, pressEnterAfter = false) {
+      if (!rfb || sending) return;
+      if (!str) {
+        if (pressEnterAfter) sendSpecialKey(XK_Return, 'Enter');
+        return;
+      }
+      sending = true;
+      const chars = Array.from(str);
+      let idx = 0;
+
+      const step = () => {
+        if (idx >= chars.length) {
+          sending = false;
+          if (pressEnterAfter) {
+            setTimeout(() => sendSpecialKey(XK_Return, 'Enter'), 30);
+          }
+          return;
+        }
+        const ch = chars[idx++];
+        const code = ch.charCodeAt(0);
+        const needsShift = /^[A-Z!@#$%^&*()_+{}:"<>?~|]$/.test(ch);
+        if (needsShift) rfb.sendKey(XK_Shift_L, 'ShiftLeft', true);
+        rfb.sendKey(code, '', true);
+        rfb.sendKey(code, '', false);
+        if (needsShift) rfb.sendKey(XK_Shift_L, 'ShiftLeft', false);
+        setTimeout(step, 18);
+      };
+      step();
+    }
+
+    document.getElementById('toggleType').addEventListener('click', () => {
+      txtEl.type = txtEl.type === 'password' ? 'text' : 'password';
+      txtEl.focus();
+    });
+
+    document.getElementById('sendBtn').addEventListener('click', () => {
+      const val = txtEl.value;
+      txtEl.value = '';
+      sendText(val, false);
+    });
+
+    document.getElementById('sendEnterBtn').addEventListener('click', () => {
+      const val = txtEl.value;
+      txtEl.value = '';
+      sendText(val, true);
+    });
+
+    txtEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const val = txtEl.value;
+        txtEl.value = '';
+        sendText(val, true);
+      }
+    });
+
+    document.getElementById('tabBtn').addEventListener('click', () => sendSpecialKey(XK_Tab, 'Tab'));
+    document.getElementById('backBtn').addEventListener('click', () => sendSpecialKey(XK_BackSpace, 'Backspace'));
+    document.getElementById('enterBtn').addEventListener('click', () => sendSpecialKey(XK_Return, 'Enter'));
+    document.getElementById('clearBtn').addEventListener('click', () => {
+      if (!rfb) return;
+      rfb.sendKey(XK_Control_L, 'ControlLeft', true);
+      rfb.sendKey(97, 'KeyA', true);
+      rfb.sendKey(97, 'KeyA', false);
+      rfb.sendKey(XK_Control_L, 'ControlLeft', false);
+      setTimeout(() => sendSpecialKey(XK_BackSpace, 'Backspace'), 30);
+    });
+
+    connect();
+  </script>
+</body>
+</html>

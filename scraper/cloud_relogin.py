@@ -100,7 +100,7 @@ def main() -> None:
     if not tunnel_url:
         raise RuntimeError("RELOGIN_TUNNEL_URL is empty; cloudflared tunnel did not start.")
 
-    vnc_url = f"{tunnel_url}/vnc.html?autoconnect=true&resize=scale&password={vnc_pass}"
+    vnc_url = f"{tunnel_url}/mobile.html?password={vnc_pass}"
     client = _supabase_client()
     row_id = _insert_waiting_log(client, vnc_url, vnc_pass or "none")
     print(f"Posted Phone Cloud Login link to ads_budget_logs id={row_id} ({tunnel_url})")
