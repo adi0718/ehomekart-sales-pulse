@@ -352,7 +352,12 @@ def run_pick_bot(
             except Exception:
                 pass
 
-        card_summary = parse_all_date_cards(page)
+        card_summary: dict[str, Any] = {"dateCards": [], "lines": []}
+        for _ in range(5):
+            card_summary = parse_all_date_cards(page)
+            if card_summary.get("dateCards"):
+                break
+            page.wait_for_timeout(2000)
         cards = card_summary.get("dateCards") or []
         print("SELLERFLEX_DATE_CARDS:", json.dumps(cards, indent=2))
 
