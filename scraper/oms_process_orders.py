@@ -119,6 +119,70 @@ def _extract_status_count(status_text: str, fallback: int) -> int:
     return total if total > 0 else fallback
 
 
+def _bulk_submit_until_settled(
+    page: Page,
+    list_url: str,
+    action_value: str,
+    batch_id: str,
+    batch_name: str,
+    stop_no_pending_regex: str,
+    max_wait_sec: int = 22,
+) -> tuple[int, str]:
+    """Run bulk action across pages, stopping immediately if the same order IDs remain stuck."""
+    total_submitted = 0
+    latest_status = ""
+    prev_ids: set[str] | None = None
+
+    for _pass in range(10):
+        page.goto(list_url, wait_until="domcontentloaded", timeout=35000)
+        page.wait_for_timeout(1200)
+        _maximize_page_size(page)
+        cur_ids = set(
+            page.evaluate(
+                """() => Array.from(document.querySelectorAll('input.orders_cb_select'))
+                  .map(el => (el.value || '').trim()).filter(Boolean)"""
+            )
+        )
+        if not cur_ids:
+            break
+        if prev_ids is not None and cur_ids == prev_ids:
+            print(f"Stopping '{action_value}' for {batch_name}: same {len(cur_ids)} order(s) stayed stuck.")
+            break
+        prev_ids = cur_ids
+
+        cnt = _select_rows_and_bulk_action(page, action_value)
+        if cnt == 0:
+            break
+        total_submitted += cnt
+        print(f"Submitted '{action_value}' for {cnt} order(s) in batch {batch_name} (pass {_pass + 1}); polling...")
+
+        deadline = time.time() + max_wait_sec
+        settled = False
+        while time.time() < deadline:
+            page.wait_for_timeout(2500)
+            latest_status = _read_batch_status(page, batch_id)
+            if not re.search(stop_no_pending_regex, latest_status, re.I):
+                settled = True
+                break
+        if not settled:
+            # Avoid burning minutes retrying orders that OMSGuru cannot move on pass 1
+            page.goto(list_url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(800)
+            after_ids = set(
+                page.evaluate(
+                    """() => Array.from(document.querySelectorAll('input.orders_cb_select'))
+                      .map(el => (el.value || '').trim()).filter(Boolean)"""
+                )
+            )
+            if not (cur_ids - after_ids):
+                print(f"Orders unchanged after '{action_value}' in {batch_name} — proceeding without retry loop.")
+                break
+
+    if not latest_status:
+        latest_status = _read_batch_status(page, batch_id)
+    return total_submitted, latest_status
+
+
 def _audit_and_recover_docs(
     *,
     channel_label: str,
@@ -689,28 +753,9 @@ def process_channel_orders(
                     except Exception:
                         pass
 
+                need_channel_audit = True
                 expected_unique = _extract_status_count(post_status, len(matched_ids))
-                audit = _audit_and_recover_docs(
-                    channel_label=channel_label,
-                    batch_name=batch_name,
-                    expected_orders=expected_unique,
-                    saved_files=saved_files,
-                    oms_short=oms_batch_short,
-                    oms_shipment_ids=oms_sids,
-                    run_tag=effective_tag,
-                    date_ist=day_str,
-                    target_drive_dir=target_drive_dir,
-                )
-                saved_files = audit["saved_files"]
-                ok_flag = audit["ok"] and ("ready to ship" in post_status.lower() or "packed" in post_status.lower() or disp_cnt > 0)
-                _log_process_run(
-                    channel_label=channel_label,
-                    action=f"Packed & Dispatched {audit['expected']} order(s)" if ok_flag else f"Label Mismatch: {audit['label_pages']}/{audit['expected']}",
-                    count=audit["expected"],
-                    status="success" if ok_flag else "error",
-                    message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}. {audit['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
-                    dry_run=False,
-                )
+                ch_ready_ok = "ready to ship" in post_status.lower() or "packed" in post_status.lower() or disp_cnt > 0
         finally:
             close_portal_context(
                 browser,
@@ -728,13 +773,38 @@ def process_channel_orders(
             rc_rec = process_batch_id(rid, channel_label=channel_label, dry_run=False, run_tag=rtag)
         return rc_rec
 
+    if locals().get("need_channel_audit"):
+        dates_desc = "+".join(sorted(dates_set)) + (f" ({future_date})" if future_date else "")
+        audit = _audit_and_recover_docs(
+            channel_label=channel_label,
+            batch_name=batch_name,
+            expected_orders=expected_unique,
+            saved_files=saved_files,
+            oms_short=oms_batch_short,
+            oms_shipment_ids=oms_sids,
+            run_tag=effective_tag,
+            date_ist=day_str,
+            target_drive_dir=target_drive_dir,
+        )
+        saved_files = audit["saved_files"]
+        ok_flag = audit["ok"] and ch_ready_ok
+        _log_process_run(
+            channel_label=channel_label,
+            action=f"Packed & Dispatched {audit['expected']} order(s)" if ok_flag else f"Label Mismatch: {audit['label_pages']}/{audit['expected']}",
+            count=audit["expected"],
+            status="success" if ok_flag else "error",
+            message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}. {audit['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
+            dry_run=False,
+        )
+
     try:
         from notify_ntfy import send_ntfy_card
 
+        ch_ok = locals().get("audit", {}).get("ok", bool(saved_files))
         send_ntfy_card(
-            title=f"OMSGuru Dispatched: {channel_label}",
-            subtitle=f"Batch {batch_name} • {len(matched_ids)} Order(s) Ready",
-            status="success" if (saved_files or "ready to ship" in post_status.lower()) else "warning",
+            title=f"{'OMSGuru Dispatched' if ch_ok else 'Label Mismatch'}: {channel_label}",
+            subtitle=f"Batch {batch_name} • {len(matched_ids)} Order(s)",
+            status="success" if ch_ok else "error",
             metrics=[
                 ("Orders", str(len(matched_ids))),
                 ("Docs Saved", str(len(saved_files))),
@@ -743,10 +813,11 @@ def process_channel_orders(
             rows=[
                 ("Batch", channel_label, batch_name),
                 ("Date Filter", "SLA", ", ".join(sorted(dates_set))),
-                ("Status", "OMSGuru", post_status or "Ready to ship"),
+                ("Audit", "OMSGuru", locals().get("audit", {}).get("summary") or post_status or "Ready to ship"),
             ],
             footer=f"Folder: {target_drive_dir}",
             click_url="https://ehomekart-sales-pulse.vercel.app/",
+            priority="default" if ch_ok else "high",
         )
     except Exception as exc:
         print(f"Note: ntfy card skipped ({exc})")
@@ -833,6 +904,12 @@ def process_batch_id(
     saved_files: list[Path] = []
     batch_name = batch_id
     post_status = ""
+    should_audit_batch = False
+    is_dispatch_only = False
+    batch_ready_ok = False
+    oms_short = 0
+    oms_shipment_ids: set[str] = set()
+    audit_result: dict[str, Any] = {"ok": False, "expected": 0, "label_pages": 0, "invoice_pages": 0, "summary": ""}
 
     with sync_playwright() as p:
         browser, ctx, source, profile_dir = open_portal_context(
@@ -922,20 +999,15 @@ def process_batch_id(
                     return 0
 
                 prev_links = {x["href"] for x in _get_notification_links(page)}
-                for _pass in range(10):
-                    page.goto(pack_orders_url, wait_until="domcontentloaded", timeout=35000)
-                    page.wait_for_timeout(1500)
-                    cnt = _select_rows_and_bulk_action(page, "Dispatch Orders")
-                    if cnt == 0:
-                        break
-                    dispatched_orders += cnt
-                    print(f"Submitted 'Dispatch Orders' for {cnt} Packed order(s) in {batch_name} (pass {_pass + 1})...")
-                    deadline_disp = time.time() + 30
-                    while time.time() < deadline_disp:
-                        page.wait_for_timeout(3000)
-                        post_status = _read_batch_status(page, batch_id)
-                        if "ready to ship" in post_status.lower() and not re.search(r"\bPacked\s*:\s*[1-9]", post_status, re.I):
-                            break
+                dispatched_orders, post_status = _bulk_submit_until_settled(
+                    page,
+                    pack_orders_url,
+                    "Dispatch Orders",
+                    batch_id,
+                    batch_name,
+                    r"\bPacked\s*:\s*[1-9]",
+                    max_wait_sec=22,
+                )
                 processed_orders = _extract_status_count(post_status, packed_visible)
                 print("POST_DISPATCH_STATUS:", post_status)
                 doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
@@ -950,120 +1022,73 @@ def process_batch_id(
                     run_tag=effective_tag,
                     wait_sec=45,
                 )
-                audit_result = _audit_and_recover_docs(
+                try:
+                    scan_all_channel_counts(page)
+                except Exception:
+                    pass
+                is_dispatch_only = True
+                should_audit_batch = True
+                batch_ready_ok = "ready to ship" in post_status.lower() or "packed" in post_status.lower()
+            else:
+                if dry_run:
+                    _log_process_run(
+                        channel_label=channel_label,
+                        action=f"Dry Run: {new_visible} ready",
+                        count=new_visible,
+                        status="dry_run",
+                        message=f"Would pack & dispatch {new_visible}+ order(s) in {batch_name} -> {target_drive_dir}.",
+                        dry_run=True,
+                    )
+                    return 0
+
+                # 3) Snapshot notifications BEFORE clicking Pack Orders
+                prev_links = {x["href"] for x in _get_notification_links(page)}
+
+                packed_orders, post_status = _bulk_submit_until_settled(
+                    page,
+                    filter_url,
+                    "Pack Orders",
+                    batch_id,
+                    batch_name,
+                    r"\bNew\s*:\s*[1-9]",
+                    max_wait_sec=22,
+                )
+                print("POST_PACK_STATUS:", post_status or "(checking notifications)")
+
+                # 3b) Also dispatch ALL Packed orders in this batch -> moves Packed to Ready to ship!
+                dispatched_orders, post_status = _bulk_submit_until_settled(
+                    page,
+                    pack_orders_url,
+                    "Dispatch Orders",
+                    batch_id,
+                    batch_name,
+                    r"\bPacked\s*:\s*[1-9]",
+                    max_wait_sec=22,
+                )
+                print("POST_DISPATCH_STATUS:", post_status)
+
+                processed_orders = _extract_status_count(post_status, max(new_visible, len(oms_shipment_ids)))
+
+                # 4) Queue bulk Packing Document download for the entire batch directly from OMSGuru batch view
+                doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
+                page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
+                page.wait_for_timeout(2000)
+
+                saved_files = _download_packing_docs(
+                    ctx,
+                    page,
+                    prev_links,
                     channel_label=channel_label,
                     batch_name=batch_name,
-                    expected_orders=processed_orders,
-                    saved_files=saved_files,
-                    oms_short=oms_short,
-                    oms_shipment_ids=oms_shipment_ids,
                     run_tag=effective_tag,
-                    date_ist=day_str,
-                    target_drive_dir=target_drive_dir,
+                    wait_sec=45,
                 )
-                saved_files = audit_result["saved_files"]
-                processed_orders = audit_result["expected"]
-                ok_batch = audit_result["ok"] and ("ready to ship" in post_status.lower() or "packed" in post_status.lower())
-                _log_process_run(
-                    channel_label=channel_label,
-                    action=f"Dispatched {processed_orders} order(s)" if ok_batch else f"Label Mismatch: {audit_result['label_pages']}/{processed_orders}",
-                    count=processed_orders,
-                    status="success" if ok_batch else "error",
-                    message=f"Batch {batch_name}: {post_status}. {audit_result['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
-                    dry_run=False,
-                )
-                return 0 if ok_batch else 1
-
-            if dry_run:
-                _log_process_run(
-                    channel_label=channel_label,
-                    action=f"Dry Run: {new_visible} ready",
-                    count=new_visible,
-                    status="dry_run",
-                    message=f"Would pack & dispatch {new_visible}+ order(s) in {batch_name} -> {target_drive_dir}.",
-                    dry_run=True,
-                )
-                return 0
-
-            # 3) Snapshot notifications BEFORE clicking Pack Orders
-            prev_links = {x["href"] for x in _get_notification_links(page)}
-
-            # Loop pages if batch has many orders: select all visible rows, click Pack Orders -> confirm!
-            for _pass in range(10):
-                page.goto(filter_url, wait_until="domcontentloaded", timeout=35000)
-                page.wait_for_timeout(1500)
-                cnt = _select_rows_and_bulk_action(page, "Pack Orders")
-                if cnt == 0:
-                    break
-                packed_orders += cnt
-                print(f"Submitted 'Pack Orders' for {cnt} order(s) in batch {batch_name} (pass {_pass + 1}); polling...")
-                deadline_pack = time.time() + 35
-                while time.time() < deadline_pack:
-                    page.wait_for_timeout(3500)
-                    post_status = _read_batch_status(page, batch_id)
-                    if ("packed" in post_status.lower() or "ready to ship" in post_status.lower()) and not re.search(
-                        r"\bNew\s*:\s*[1-9]", post_status, re.I
-                    ):
-                        break
-            print("POST_PACK_STATUS:", post_status or "(checking notifications)")
-
-            # 3b) Also dispatch ALL Packed orders in this batch across pages -> moves Packed to Ready to ship!
-            for _pass in range(10):
-                page.goto(pack_orders_url, wait_until="domcontentloaded", timeout=35000)
-                page.wait_for_timeout(1500)
-                cnt = _select_rows_and_bulk_action(page, "Dispatch Orders")
-                if cnt == 0:
-                    break
-                dispatched_orders += cnt
-                print(f"Submitted 'Dispatch Orders' for {cnt} order(s) in batch {batch_name} (pass {_pass + 1}); polling Ready to ship...")
-                deadline_disp = time.time() + 30
-                while time.time() < deadline_disp:
-                    page.wait_for_timeout(3000)
-                    post_status = _read_batch_status(page, batch_id)
-                    if "ready to ship" in post_status.lower() and not re.search(r"\bPacked\s*:\s*[1-9]", post_status, re.I):
-                        break
-            print("POST_DISPATCH_STATUS:", post_status)
-
-            processed_orders = _extract_status_count(post_status, max(new_visible, len(oms_shipment_ids)))
-
-            # 4) Queue bulk Packing Document download for the entire batch directly from OMSGuru batch view
-            doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
-            page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
-            page.wait_for_timeout(2000)
-
-            saved_files = _download_packing_docs(
-                ctx,
-                page,
-                prev_links,
-                channel_label=channel_label,
-                batch_name=batch_name,
-                run_tag=effective_tag,
-                wait_sec=45,
-            )
-            audit_result = _audit_and_recover_docs(
-                channel_label=channel_label,
-                batch_name=batch_name,
-                expected_orders=processed_orders,
-                saved_files=saved_files,
-                oms_short=oms_short,
-                oms_shipment_ids=oms_shipment_ids,
-                run_tag=effective_tag,
-                date_ist=day_str,
-                target_drive_dir=target_drive_dir,
-            )
-            saved_files = audit_result["saved_files"]
-            processed_orders = audit_result["expected"]
-            print(f"Saved {len(saved_files)} document(s) to Drive:", [str(p) for p in saved_files])
-
-            ok_batch = audit_result["ok"] and ("ready to ship" in post_status.lower() or "packed" in post_status.lower())
-            _log_process_run(
-                channel_label=channel_label,
-                action=f"Packed & Dispatched {processed_orders} order(s)" if ok_batch else f"Label Mismatch: {audit_result['label_pages']}/{processed_orders}",
-                count=processed_orders,
-                status="success" if ok_batch else "error",
-                message=f"Batch {batch_name}: {post_status or 'Pack submitted'}. {audit_result['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
-                dry_run=False,
-            )
+                try:
+                    scan_all_channel_counts(page)
+                except Exception:
+                    pass
+                should_audit_batch = True
+                batch_ready_ok = "ready to ship" in post_status.lower() or "packed" in post_status.lower()
         finally:
             close_portal_context(
                 browser,
@@ -1073,6 +1098,35 @@ def process_batch_id(
                 profile_dir=profile_dir,
                 persist_cloud=True,
             )
+
+    if not should_audit_batch:
+        return 0
+
+    audit_result = _audit_and_recover_docs(
+        channel_label=channel_label,
+        batch_name=batch_name,
+        expected_orders=processed_orders,
+        saved_files=saved_files,
+        oms_short=oms_short,
+        oms_shipment_ids=oms_shipment_ids,
+        run_tag=effective_tag,
+        date_ist=day_str,
+        target_drive_dir=target_drive_dir,
+    )
+    saved_files = audit_result["saved_files"]
+    processed_orders = audit_result["expected"]
+    print(f"Saved {len(saved_files)} document(s) to Drive:", [str(p) for p in saved_files])
+
+    ok_batch = audit_result["ok"] and batch_ready_ok
+    verb = "Dispatched" if is_dispatch_only else "Packed & Dispatched"
+    _log_process_run(
+        channel_label=channel_label,
+        action=f"{verb} {processed_orders} order(s)" if ok_batch else f"Label Mismatch: {audit_result['label_pages']}/{processed_orders}",
+        count=processed_orders,
+        status="success" if ok_batch else "error",
+        message=f"Batch {batch_name}: {post_status or 'Pack submitted'}. {audit_result['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
+        dry_run=False,
+    )
 
     # Send crisp PNG summary card via ntfy outside Playwright loop
     try:
@@ -1154,72 +1208,86 @@ def main() -> None:
         ch_list = [alias.get(c.strip(), c.strip()) for c in raw_ch.split(",") if c.strip()]
 
     overall_rc = 0
-    for ch_key in ch_list:
-        if ch_key not in OMSGURU_CHANNELS:
-            print(f"Unknown channel '{ch_key}', skipping.")
-            continue
-        if ch_key == "flex":
-            with sync_playwright() as p:
-                browser, ctx, _, _ = open_portal_context(
-                    p,
-                    profile_name="omsguru",
-                    cloud_object_name=OMS_OBJECT_NAME,
-                    env_keys=("OMS_SESSION_JSON",),
-                    local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
-                    tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
-                    domain_filter="omsguru",
-                    headless=True,
-                )
-                pg = ctx.pages[0] if ctx.pages else ctx.new_page()
-                batches = _find_pending_flex_batches(pg)
-                if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
+    try:
+        for ch_key in ch_list:
+            if ch_key not in OMSGURU_CHANNELS:
+                print(f"Unknown channel '{ch_key}', skipping.")
+                continue
+            if ch_key == "flex":
+                with sync_playwright() as p:
+                    browser, ctx, _, _ = open_portal_context(
+                        p,
+                        profile_name="omsguru",
+                        cloud_object_name=OMS_OBJECT_NAME,
+                        env_keys=("OMS_SESSION_JSON",),
+                        local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
+                        tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+                        domain_filter="omsguru",
+                        headless=True,
+                    )
+                    pg = ctx.pages[0] if ctx.pages else ctx.new_page()
+                    batches = _find_pending_flex_batches(pg)
+                    if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
+                        close_portal_context(browser, ctx, persist_cloud=False)
+                        _log_process_run(
+                            channel_label="Amazon Flex",
+                            action="Session Expired",
+                            count=0,
+                            status="error",
+                            message="OMSGuru session expired while scanning Order Pack Logs. Open Portal Re-Login -> OMSGuru.",
+                            dry_run=args.dry_run,
+                        )
+                        overall_rc = 2
+                        continue
+                    if not batches and args.wait_seconds > 0:
+                        deadline = time.time() + args.wait_seconds
+                        while not batches and time.time() < deadline:
+                            pg.wait_for_timeout(15000)
+                            batches = _find_pending_flex_batches(pg)
+                    try:
+                        scan_all_channel_counts(pg)
+                    except Exception:
+                        pass
                     close_portal_context(browser, ctx, persist_cloud=False)
+
+                print(f"Found {len(batches)} pending Amazon Flex batch(es):", batches)
+                if not batches:
                     _log_process_run(
                         channel_label="Amazon Flex",
-                        action="Session Expired",
+                        action="0 pending batches",
                         count=0,
-                        status="error",
-                        message="OMSGuru session expired while scanning Order Pack Logs. Open Portal Re-Login -> OMSGuru.",
+                        status="no_action",
+                        message="Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found.",
                         dry_run=args.dry_run,
                     )
-                    overall_rc = 2
-                    continue
-                if not batches and args.wait_seconds > 0:
-                    deadline = time.time() + args.wait_seconds
-                    while not batches and time.time() < deadline:
-                        pg.wait_for_timeout(15000)
-                        batches = _find_pending_flex_batches(pg)
-                try:
-                    scan_all_channel_counts(pg)
-                except Exception:
-                    pass
-                close_portal_context(browser, ctx, persist_cloud=False)
-
-            print(f"Found {len(batches)} pending Amazon Flex batch(es):", batches)
-            if not batches:
-                _log_process_run(
-                    channel_label="Amazon Flex",
-                    action="0 pending batches",
-                    count=0,
-                    status="no_action",
-                    message="Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found.",
-                    dry_run=args.dry_run,
-                )
+                else:
+                    for b in batches:
+                        rc = process_batch_id(b["batch_id"], channel_label="Amazon Flex", dry_run=args.dry_run, run_tag=batch_run_tag)
+                        if rc != 0:
+                            overall_rc = rc
             else:
-                for b in batches:
-                    rc = process_batch_id(b["batch_id"], channel_label="Amazon Flex", dry_run=args.dry_run, run_tag=batch_run_tag)
-                    if rc != 0:
-                        overall_rc = rc
-        else:
-            rc = process_channel_orders(
-                ch_key,
-                selected_dates=selected_dates,
-                future_date=args.future_date.strip(),
-                dry_run=args.dry_run,
-                run_tag=batch_run_tag,
-            )
-            if rc != 0:
-                overall_rc = rc
+                rc = process_channel_orders(
+                    ch_key,
+                    selected_dates=selected_dates,
+                    future_date=args.future_date.strip(),
+                    dry_run=args.dry_run,
+                    run_tag=batch_run_tag,
+                )
+                if rc != 0:
+                    overall_rc = rc
+    except Exception as exc:
+        err_lbl = OMSGURU_CHANNELS.get(ch_list[0], {}).get("label", "OMSGuru") if ch_list else "OMSGuru"
+        err_msg = f"{type(exc).__name__}: {str(exc)[:380]}"
+        print(f"UNHANDLED_ERROR: {err_msg}")
+        _log_process_run(
+            channel_label=err_lbl,
+            action="Run Error",
+            count=0,
+            status="error",
+            message=err_msg,
+            dry_run=args.dry_run,
+        )
+        overall_rc = 1
 
     sys.exit(overall_rc)
 

@@ -97,7 +97,7 @@ async function fetchLiveWorkflowRuns(githubPat) {
   if (!githubPat) return { runs: [], runners: [] };
   try {
     const [runsData, runnersData] = await Promise.all([
-      ghJson(githubPat, '/actions/runs?per_page=10'),
+      ghJson(githubPat, '/actions/runs?per_page=30'),
       ghJson(githubPat, '/actions/runners'),
     ]);
 

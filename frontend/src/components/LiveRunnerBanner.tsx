@@ -107,7 +107,8 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
       activeTrigger &&
       (!activeTrigger.workflow || candidate.workflow === activeTrigger.workflow) &&
       new Date(candidate.created_at).getTime() >= activeTrigger.startedAt - 15000;
-    if (matchesTrigger || ageSec <= 75) return candidate;
+    const isFailure = candidate.conclusion !== 'success';
+    if (matchesTrigger || ageSec <= (isFailure ? 600 : 75)) return candidate;
     return null;
   }, [activeRuns.length, relevantRuns, dismissedRunId, nowMs, activeTrigger]);
 
