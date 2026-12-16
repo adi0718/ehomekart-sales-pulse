@@ -521,6 +521,8 @@ def run_pick_bot(
             if activated_count > 0:
                 try:
                     page.wait_for_timeout(1500)
+                    page.reload(wait_until="domcontentloaded", timeout=35000)
+                    page.wait_for_timeout(2000)
                     post_cards = parse_all_date_cards(page).get("dateCards") or []
                     if post_cards:
                         p_today = sum(c["available"] for c in post_cards if c["kind"] == "today")
@@ -537,6 +539,9 @@ def run_pick_bot(
                                 "future": max(p_fut, p_pre),
                                 "prepull": p_pre,
                                 "total": p_today + p_tmr + max(p_fut, p_pre),
+                                "last_activated_at": now_ist().isoformat(),
+                                "last_activated_count": activated_count,
+                                "last_activated_orders": ready_orders,
                                 "future_dates": [
                                     {"title": c["title"], "toBePicked": c["toBePicked"], "available": c["available"]}
                                     for c in post_cards
@@ -544,6 +549,25 @@ def run_pick_bot(
                                 ],
                             },
                         )
+                except Exception:
+                    pass
+            else:
+                try:
+                    cur_sf = {}
+                    cur_sf.update(
+                        {
+                            "updated_at": now_ist().isoformat(),
+                            "node": node_name,
+                            "today": today_avail,
+                            "tomorrow": tomorrow_avail,
+                            "future": max(future_avail, prepull_avail),
+                            "prepull": prepull_avail,
+                            "total": total_avail,
+                            "last_activated_count": 0,
+                            "last_activated_orders": 0,
+                        }
+                    )
+                    update_order_kpi_snapshot("sellerflex", cur_sf)
                 except Exception:
                     pass
 

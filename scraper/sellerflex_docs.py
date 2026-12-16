@@ -72,8 +72,12 @@ def _open_picklist_rows(page: Page, picklist_name: str) -> list[dict[str, str]]:
     try:
         page.wait_for_selector("text=Completed", timeout=15000)
     except Exception:
-        pass
-    page.wait_for_timeout(1500)
+        page.reload(wait_until="domcontentloaded", timeout=45000)
+        try:
+            page.wait_for_selector("text=Completed", timeout=15000)
+        except Exception:
+            pass
+    page.wait_for_timeout(2000)
     if "signin" in page.url.lower() or page.locator("input[type='password']").count() > 0:
         raise RuntimeError("SELLERFLEX_AUTH_REQUIRED")
 
@@ -153,10 +157,13 @@ def fetch_missing_sellerflex_docs(
     channel_label: str,
     run_tag: str,
     date_ist: str,
+    direct_missing_sids: set[str] | None = None,
 ) -> dict[str, Any]:
     """
-    Compare picklist orders on Seller Flex against OMSGuru's orders & PDF pages,
+    Compare picklist orders on Seller Flex against OMSGuru's packed orders & PDF pages,
     and fetch missing Shipping Labels (ZPL->PDF) + Invoices (PDF) directly from Seller Flex.
+    `oms_shipment_ids` represents orders ALREADY packed/ready in OMSGuru; `direct_missing_sids`
+    contains known Shipment IDs (e.g. stuck in New status) needing direct Seller Flex download.
     """
     result: dict[str, Any] = {
         "sf_total": 0,
@@ -167,6 +174,7 @@ def fetch_missing_sellerflex_docs(
         "missing_sids": [],
         "errors": [],
     }
+    direct_sids = set(direct_missing_sids or set())
 
     with sync_playwright() as p:
         browser, ctx, _, profile_dir = open_portal_context(
@@ -192,15 +200,23 @@ def fetch_missing_sellerflex_docs(
 
             result["sf_rows"] = sf_rows
             result["sf_total"] = len(sf_rows)
-            if not sf_rows:
-                return result
 
-            need_all_docs = oms_label_pages < len(oms_shipment_ids) or oms_invoice_pages < len(oms_shipment_ids)
-            targets = [
-                r for r in sf_rows
-                if need_all_docs or r["shipment_id"] not in oms_shipment_ids
-            ]
+            need_all_docs = bool(oms_shipment_ids) and (
+                oms_label_pages < len(oms_shipment_ids) or oms_invoice_pages < len(oms_shipment_ids)
+            )
+            by_sid: dict[str, dict[str, str]] = {}
+            for r in sf_rows:
+                sid = r["shipment_id"]
+                if need_all_docs or sid not in oms_shipment_ids or sid in direct_sids:
+                    by_sid[sid] = r
+            for sid in sorted(direct_sids):
+                if sid not in by_sid:
+                    by_sid[sid] = {"shipment_id": sid, "sku": sid, "units": "1", "status": "Fallback"}
+
+            targets = list(by_sid.values())
             result["missing_sids"] = [r["shipment_id"] for r in targets]
+            if not targets:
+                return result
 
             for item in targets:
                 sid = item["shipment_id"]

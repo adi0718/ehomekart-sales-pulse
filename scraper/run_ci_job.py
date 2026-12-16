@@ -184,6 +184,29 @@ def _dates_dict_to_arg(dates_dict: dict | None) -> tuple[str, str]:
     return ",".join(parts), str(d.get("future_date") or "").strip()
 
 
+def _find_due_prepick_slots(cfg: dict, now_dt: datetime) -> list[tuple[str, str, str]]:
+    """Return [(slot_hhmm, dates_arg, future_date)] when Amazon Flex fulfillment is ~10 mins away (T-13m..T-4m)."""
+    due: list[tuple[str, str, str]] = []
+    ch = (cfg.get("channels") or {}).get("flex") or {}
+    if not ch.get("enabled", True):
+        return due
+    today_str = now_dt.strftime("%Y-%m-%d")
+    last_ran = cfg.get("last_ran_slots") or {}
+    dates_arg, future_date = _dates_dict_to_arg(ch.get("dates"))
+    for hhmm in ch.get("times") or []:
+        try:
+            hh, mm = [int(x) for x in str(hhmm).strip().split(":")]
+            slot_dt = now_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        except Exception:
+            continue
+        mins_before = (slot_dt - now_dt).total_seconds() / 60.0
+        slot_token = f"{today_str} {hh:02d}:{mm:02d}"
+        if 4.0 <= mins_before <= 13.0 and last_ran.get("flex_prepick") != slot_token:
+            due.append((f"{hh:02d}:{mm:02d}", dates_arg, future_date))
+            break
+    return due
+
+
 def _find_due_channels(cfg: dict, now_dt: datetime) -> list[tuple[str, str, str, str]]:
     """Return [(channel_key, slot_hhmm, dates_arg, future_date)] due within a 20m catch-up window."""
     due: list[tuple[str, str, str, str]] = []
@@ -224,26 +247,58 @@ def job_oms_process() -> int:
         if ev_name == "schedule":
             ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
             cfg = read_order_config()
+            prepick_due = _find_due_prepick_slots(cfg, ist)
             due = _find_due_channels(cfg, ist)
-            if not due:
-                print(f"No channel scheduled near {ist.strftime('%H:%M IST')}. Skipping cleanly (<1s).")
+            if not prepick_due and not due:
+                print(f"No pre-pick (T-10m) or channel slot due near {ist.strftime('%H:%M IST')}. Skipping cleanly (<1s).")
                 return 0
 
             overall_rc = 0
             last_ran = dict(cfg.get("last_ran_slots") or {})
             today_str = ist.strftime("%Y-%m-%d")
+
+            for slot_hhmm, dates_arg, future_date in prepick_due:
+                print(f"T-10m Pre-Pick due for Flex {slot_hhmm} IST (dates={dates_arg}) — creating Seller Flex picklist...")
+                sf_args = ["--dates", dates_arg]
+                if future_date:
+                    sf_args.extend(["--future-date", future_date])
+                sf_rc = _run_py("sellerflex_pick_bot.py", sf_args)
+                if sf_rc == 0:
+                    last_ran["flex_prepick"] = f"{today_str} {slot_hhmm}"
+                    cfg_after = read_order_config()
+                    act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
+                    if act_cnt > 0:
+                        print(f"Activated {act_cnt} Seller Flex picklist(s) — hard-refreshing SF + OMSGuru until synced...")
+                        oms_rc = _run_py(
+                            "oms_process_orders.py",
+                            ["--channel", "flex", "--dates", dates_arg, "--wait-seconds", "420", "--refresh-sf"],
+                        )
+                        if oms_rc == 0:
+                            last_ran["flex"] = f"{today_str} {slot_hhmm}"
+                        else:
+                            overall_rc = oms_rc
+                else:
+                    overall_rc = sf_rc
+
             for ch_key, slot_hhmm, dates_arg, future_date in due:
+                slot_token = f"{today_str} {slot_hhmm}"
+                if last_ran.get(ch_key) == slot_token:
+                    continue
                 print(f"Scheduled slot due: {ch_key} @ {slot_hhmm} IST (dates={dates_arg})")
                 oms_args = ["--channel", ch_key, "--dates", dates_arg]
+                if ch_key == "flex":
+                    oms_args.extend(["--wait-seconds", "90", "--refresh-sf"])
                 if future_date:
                     oms_args.extend(["--future-date", future_date])
                 rc = _run_py("oms_process_orders.py", oms_args)
                 if rc == 0:
-                    last_ran[ch_key] = f"{today_str} {slot_hhmm}"
+                    last_ran[ch_key] = slot_token
                 else:
                     overall_rc = rc
-            cfg["last_ran_slots"] = last_ran
-            write_order_config(cfg)
+
+            latest_cfg = read_order_config()
+            latest_cfg["last_ran_slots"] = last_ran
+            write_order_config(latest_cfg)
             return overall_rc
 
         # Manual override execution from Web/Phone UI or GitHub workflow_dispatch

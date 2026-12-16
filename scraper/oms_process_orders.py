@@ -37,7 +37,7 @@ from amazon_session_store import (
     open_portal_context,
     update_order_kpi_snapshot,
 )
-from drive_docs import get_channel_dir, make_run_timestamp, save_channel_doc
+from drive_docs import get_channel_dir, make_run_timestamp, rebuild_daily_merged_pdfs, save_channel_doc
 from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -72,7 +72,7 @@ def _ensure_warehouse_and_reload(page: Page) -> None:
 
 
 def _read_batch_details(page: Page, batch_id: str) -> dict[str, Any]:
-    """Read batch name, Short X count, and OMSGuru Shipment IDs from a batch view page."""
+    """Read batch name, Short X count, and Ready vs New OMSGuru Shipment IDs from a batch view page."""
     page.goto(f"{OMS_BASE}/invoice_pack_logs/view/{batch_id}", wait_until="domcontentloaded", timeout=35000)
     page.wait_for_timeout(1200)
     return page.evaluate(
@@ -95,6 +95,20 @@ def _read_batch_details(page: Page, batch_id: str) -> dict[str, Any]:
           const shortCount = shortMatch ? parseInt(shortMatch[1], 10) : 0;
 
           const shipmentIds = new Set();
+          const readyShipmentIds = new Set();
+          const newShipmentIds = new Set();
+          for (const tr of document.querySelectorAll('table tbody tr')) {
+            const t = (tr.innerText || '').replace(/\\s+/g, ' ').trim();
+            const m = t.match(/SubOrderID\\s+[A-Za-z0-9]+_([A-Za-z0-9]{6,15})/);
+            if (!m) continue;
+            const sid = m[1];
+            shipmentIds.add(sid);
+            if (/\\b(Ready to ship|Packed|Shipped|Dispatched)\\b/i.test(t)) {
+              readyShipmentIds.add(sid);
+            } else {
+              newShipmentIds.add(sid);
+            }
+          }
           for (const m of textAll.matchAll(/SubOrderID\\s+[A-Za-z0-9]+_([A-Za-z0-9]{6,15})/g)) {
             shipmentIds.add(m[1]);
           }
@@ -103,6 +117,8 @@ def _read_batch_details(page: Page, batch_id: str) -> dict[str, Any]:
             batchName: bName,
             shortCount,
             shipmentIds: Array.from(shipmentIds),
+            readyShipmentIds: Array.from(readyShipmentIds),
+            newShipmentIds: Array.from(newShipmentIds),
             statusLine: stMatches ? stMatches.join(', ') : '',
           };
         }"""
@@ -194,23 +210,25 @@ def _audit_and_recover_docs(
     run_tag: str,
     date_ist: str,
     target_drive_dir: Path,
+    oms_new_shipment_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Verify saved label/invoice page counts against expected/picklist orders; fallback to Seller Flex if Flex is short."""
+    """Verify saved label/invoice page counts against expected/picklist orders; fallback to Seller Flex & rebuild daily merged PDFs."""
     counts = count_saved_docs(saved_files)
     lbl_pg = counts["label_pages"]
     inv_pg = counts["invoice_pages"]
     sf_note = ""
     sf_errors: list[str] = []
+    new_sids = set(oms_new_shipment_ids or set())
     final_expected = expected_orders + oms_short
 
     is_flex = "flex" in channel_label.lower()
     needs_sf_fallback = is_flex and batch_name.upper().startswith("P") and (
-        oms_short > 0 or lbl_pg < max(1, final_expected) or inv_pg < max(1, final_expected)
+        oms_short > 0 or bool(new_sids) or lbl_pg < max(1, final_expected) or inv_pg < max(1, final_expected)
     )
     if needs_sf_fallback:
         print(
-            f"Audit detected mismatch/Short on {batch_name}: oms_orders={expected_orders}, oms_short={oms_short}, "
-            f"labels={lbl_pg}, invoices={inv_pg}. Fetching missing docs directly from Seller Flex..."
+            f"Audit detected mismatch/Short/New on {batch_name}: oms_orders={expected_orders}, oms_short={oms_short}, "
+            f"new_sids={sorted(new_sids)}, labels={lbl_pg}, invoices={inv_pg}. Fetching missing docs from Seller Flex..."
         )
         sf_res = fetch_missing_sellerflex_docs(
             picklist_name=batch_name,
@@ -220,6 +238,7 @@ def _audit_and_recover_docs(
             channel_label=channel_label,
             run_tag=run_tag,
             date_ist=date_ist,
+            direct_missing_sids=new_sids,
         )
         if sf_res.get("sf_total", 0) > 0:
             final_expected = max(final_expected, int(sf_res["sf_total"]))
@@ -233,6 +252,11 @@ def _audit_and_recover_docs(
                 f"+{sf_res.get('fetched_invoices', 0)} invoice(s)."
             )
         sf_errors = list(sf_res.get("errors") or [])
+
+    try:
+        rebuild_daily_merged_pdfs(date_ist=date_ist)
+    except Exception as merge_exc:
+        print(f"Note: daily PDF merge skipped ({merge_exc})")
 
     docs_ok = (
         final_expected > 0
@@ -949,7 +973,8 @@ def process_batch_id(
             if batch_meta.get("batchName"):
                 batch_name = batch_meta["batchName"]
             oms_short = int(batch_meta.get("shortCount") or 0)
-            oms_shipment_ids: set[str] = set(batch_meta.get("shipmentIds") or [])
+            oms_shipment_ids: set[str] = set(batch_meta.get("readyShipmentIds") or batch_meta.get("shipmentIds") or [])
+            oms_new_shipment_ids: set[str] = set(batch_meta.get("newShipmentIds") or [])
             audit_result: dict[str, Any] = {"ok": False, "expected": 0, "label_pages": 0, "invoice_pages": 0, "summary": ""}
 
             # 2) Check New Orders & Packed Orders filtered by this batch
@@ -1084,6 +1109,13 @@ def process_batch_id(
                     wait_sec=45,
                 )
                 try:
+                    post_det = _read_batch_details(page, batch_id)
+                    oms_short = int(post_det.get("shortCount") or oms_short)
+                    oms_shipment_ids = set(post_det.get("readyShipmentIds") or post_det.get("shipmentIds") or oms_shipment_ids)
+                    oms_new_shipment_ids = set(post_det.get("newShipmentIds") or [])
+                except Exception:
+                    pass
+                try:
                     scan_all_channel_counts(page)
                 except Exception:
                     pass
@@ -1112,6 +1144,7 @@ def process_batch_id(
         run_tag=effective_tag,
         date_ist=day_str,
         target_drive_dir=target_drive_dir,
+        oms_new_shipment_ids=oms_new_shipment_ids,
     )
     saved_files = audit_result["saved_files"]
     processed_orders = audit_result["expected"]
@@ -1172,6 +1205,7 @@ def main() -> None:
     parser.add_argument("--scan-counts", action="store_true", help="Refresh pending New Orders KPI counts across all channels")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--wait-seconds", type=int, default=0, help="Wait up to N seconds for newly activated Flex batch")
+    parser.add_argument("--refresh-sf", action="store_true", help="Hard-refresh Seller Flex /pick alongside OMSGuru while waiting")
     args = parser.parse_args()
 
     batch_run_tag = make_run_timestamp(now_ist())
@@ -1214,41 +1248,76 @@ def main() -> None:
                 print(f"Unknown channel '{ch_key}', skipping.")
                 continue
             if ch_key == "flex":
-                with sync_playwright() as p:
-                    browser, ctx, _, _ = open_portal_context(
-                        p,
-                        profile_name="omsguru",
-                        cloud_object_name=OMS_OBJECT_NAME,
-                        env_keys=("OMS_SESSION_JSON",),
-                        local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
-                        tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
-                        domain_filter="omsguru",
-                        headless=True,
-                    )
-                    pg = ctx.pages[0] if ctx.pages else ctx.new_page()
-                    batches = _find_pending_flex_batches(pg)
-                    if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
-                        close_portal_context(browser, ctx, persist_cloud=False)
-                        _log_process_run(
-                            channel_label="Amazon Flex",
-                            action="Session Expired",
-                            count=0,
-                            status="error",
-                            message="OMSGuru session expired while scanning Order Pack Logs. Open Portal Re-Login -> OMSGuru.",
-                            dry_run=args.dry_run,
+                batches: list[dict[str, str]] = []
+                deadline = time.time() + max(0, int(args.wait_seconds or 0))
+                attempt = 0
+                auth_failed = False
+
+                while True:
+                    attempt += 1
+                    if args.refresh_sf and (attempt > 1 or args.wait_seconds > 0):
+                        try:
+                            from amazon_session_store import SELLERFLEX_OBJECT_NAME
+
+                            with sync_playwright() as p_sf:
+                                b_sf, c_sf, _, _ = open_portal_context(
+                                    p_sf,
+                                    profile_name="sellerflex",
+                                    cloud_object_name=SELLERFLEX_OBJECT_NAME,
+                                    env_keys=("SELLERFLEX_SESSION_JSON",),
+                                    local_fallbacks=[SCRAPER_DIR / "sellerflex_session.json"],
+                                    tmp_out=SCRAPER_DIR / "_tmp_sellerflex_refresh.json",
+                                    domain_filter="amazon.",
+                                    headless=True,
+                                )
+                                pg_sf = c_sf.pages[0] if c_sf.pages else c_sf.new_page()
+                                pg_sf.goto("https://sellerflex.amazon.in/pick", wait_until="domcontentloaded", timeout=35000)
+                                pg_sf.reload(wait_until="domcontentloaded", timeout=35000)
+                                pg_sf.wait_for_timeout(1800)
+                                close_portal_context(b_sf, c_sf, persist_cloud=False)
+                        except Exception as sf_exc:
+                            print(f"Note: Seller Flex hard-refresh skipped ({sf_exc})")
+
+                    with sync_playwright() as p:
+                        browser, ctx, _, _ = open_portal_context(
+                            p,
+                            profile_name="omsguru",
+                            cloud_object_name=OMS_OBJECT_NAME,
+                            env_keys=("OMS_SESSION_JSON",),
+                            local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
+                            tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+                            domain_filter="omsguru",
+                            headless=True,
                         )
-                        overall_rc = 2
-                        continue
-                    if not batches and args.wait_seconds > 0:
-                        deadline = time.time() + args.wait_seconds
-                        while not batches and time.time() < deadline:
-                            pg.wait_for_timeout(15000)
-                            batches = _find_pending_flex_batches(pg)
-                    try:
-                        scan_all_channel_counts(pg)
-                    except Exception:
-                        pass
-                    close_portal_context(browser, ctx, persist_cloud=False)
+                        pg = ctx.pages[0] if ctx.pages else ctx.new_page()
+                        batches = _find_pending_flex_batches(pg)
+                        if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
+                            close_portal_context(browser, ctx, persist_cloud=False)
+                            _log_process_run(
+                                channel_label="Amazon Flex",
+                                action="Session Expired",
+                                count=0,
+                                status="error",
+                                message="OMSGuru session expired while scanning Order Pack Logs. Open Portal Re-Login -> OMSGuru.",
+                                dry_run=args.dry_run,
+                            )
+                            auth_failed = True
+                            overall_rc = 2
+                            break
+                        if batches or time.time() >= deadline:
+                            try:
+                                scan_all_channel_counts(pg)
+                            except Exception:
+                                pass
+                            close_portal_context(browser, ctx, persist_cloud=False)
+                            break
+                        close_portal_context(browser, ctx, persist_cloud=False)
+
+                    print(f"[Wait loop attempt {attempt}] Flex picklist not yet on OMSGuru — hard-refreshing in 15s...")
+                    time.sleep(15)
+
+                if auth_failed:
+                    continue
 
                 print(f"Found {len(batches)} pending Amazon Flex batch(es):", batches)
                 if not batches:
