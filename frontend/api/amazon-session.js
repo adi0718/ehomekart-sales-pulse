@@ -1,6 +1,25 @@
 const GITHUB_REPO = 'adi0718/ehomekart-sales-pulse';
 const BUCKET_NAME = 'bot-sessions';
-const OBJECT_NAME = 'amazon_session_slim.json';
+
+const SERVICE_CONFIG = {
+  amazon: {
+    objectName: 'amazon_session_slim.json',
+    domainMatch: 'amazon.',
+    accountName: 'ehomekart AMS',
+    label: 'Phone Cookie Sync',
+    requiredCookies: ['at-acbin', 'sess-at-acbin', 'session-token'],
+    errorMsg:
+      'Missing Amazon auth cookies (at-acbin / sess-at-acbin / session-token). Make sure you exported while logged into advertising.amazon.in.',
+  },
+  omsguru: {
+    objectName: 'oms_session_slim.json',
+    domainMatch: 'omsguru',
+    accountName: 'OMSGuru',
+    label: 'Phone OMSGuru Cookie Sync',
+    requiredCookies: [],
+    errorMsg: 'Missing OMSGuru cookies. Make sure you exported while logged into client.omsguru.com.',
+  },
+};
 
 function normalizeSameSite(val) {
   const s = String(val || '').trim().toLowerCase();
@@ -9,7 +28,7 @@ function normalizeSameSite(val) {
   return 'Lax';
 }
 
-function slimAmazonCookies(parsed) {
+function slimDomainCookies(parsed, domainMatch) {
   const inputCookies = Array.isArray(parsed)
     ? parsed
     : Array.isArray(parsed?.cookies)
@@ -20,7 +39,7 @@ function slimAmazonCookies(parsed) {
   for (const c of inputCookies) {
     if (!c || typeof c !== 'object') continue;
     const domain = String(c.domain || '');
-    if (!domain.toLowerCase().includes('amazon.')) continue;
+    if (!domain.toLowerCase().includes(domainMatch)) continue;
     const name = String(c.name || '');
     if (!name) continue;
     const expRaw = c.expires ?? c.expirationDate;
@@ -100,6 +119,8 @@ export default async function handler(req, res) {
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
   const action = body.action;
+  const service = body.service === 'omsguru' ? 'omsguru' : 'amazon';
+  const cfg = SERVICE_CONFIG[service];
 
   if (action === 'capabilities') {
     return res.status(200).json({
@@ -115,13 +136,14 @@ export default async function handler(req, res) {
         message: 'Add GITHUB_PAT in Vercel env vars for 1-tap start, or run "eHomeKart Amazon Phone Re-Login" from GitHub Actions app.',
       });
     }
-    const ok = await triggerGithubWorkflow(githubPat, 'amazon_relogin.yml');
+    const ok = await triggerGithubWorkflow(githubPat, 'amazon_relogin.yml', { service });
     if (!ok) {
-      return res.status(502).json({ error: 'Failed to trigger GitHub Actions amazon_relogin.yml workflow.' });
+      return res.status(502).json({ error: 'Failed to trigger GitHub Actions cloud re-login workflow.' });
     }
     return res.status(200).json({
       ok: true,
-      message: 'Cloud Re-Login browser starting (~25s). Watch for the "Open Amazon Login" button right below!',
+      service,
+      message: `Cloud ${service === 'omsguru' ? 'OMSGuru' : 'Amazon'} browser starting (~45–60s). Auto-checking every 2.5s...`,
     });
   }
 
@@ -130,24 +152,20 @@ export default async function handler(req, res) {
     try {
       parsed = typeof body.rawJson === 'string' ? JSON.parse(body.rawJson) : body.rawJson;
     } catch {
-      return res.status(400).json({ error: 'Invalid JSON. Export full JSON from Cookie-Editor or save_amazon_session.py.' });
+      return res.status(400).json({ error: 'Invalid JSON. Export full JSON from Cookie-Editor.' });
     }
 
-    const cookies = slimAmazonCookies(parsed);
+    const cookies = slimDomainCookies(parsed, cfg.domainMatch);
     const cookieNames = new Set(cookies.map((c) => c.name));
-    const hasAuthCookie =
-      cookieNames.has('at-acbin') || cookieNames.has('sess-at-acbin') || cookieNames.has('session-token');
+    const hasRequired =
+      cfg.requiredCookies.length === 0 || cfg.requiredCookies.some((reqName) => cookieNames.has(reqName));
 
-    if (cookies.length < 4 || !hasAuthCookie) {
-      return res.status(400).json({
-        error:
-          'Missing Amazon auth cookies (at-acbin / sess-at-acbin / session-token). Make sure you exported while logged into advertising.amazon.in (Cookie-Editor includes HttpOnly cookies).',
-      });
+    if (cookies.length < 1 || !hasRequired) {
+      return res.status(400).json({ error: cfg.errorMsg });
     }
 
     const payloadText = JSON.stringify({ cookies, origins: [] });
 
-    // Ensure bucket exists, then upsert slim session JSON
     await fetch(`${supabaseUrl}/storage/v1/bucket`, {
       method: 'POST',
       headers: {
@@ -159,7 +177,7 @@ export default async function handler(req, res) {
     }).catch(() => {});
 
     const uploadResp = await fetch(
-      `${supabaseUrl}/storage/v1/object/${BUCKET_NAME}/${OBJECT_NAME}`,
+      `${supabaseUrl}/storage/v1/object/${BUCKET_NAME}/${cfg.objectName}`,
       {
         method: 'POST',
         headers: {
@@ -187,21 +205,24 @@ export default async function handler(req, res) {
       body: JSON.stringify({
         run_at: new Date().toISOString(),
         run_date_ist: getIstDateStr(),
-        account_name: 'ehomekart AMS',
+        account_name: cfg.accountName,
         mode: 'relogin',
-        rule_label: 'Phone Cookie Sync',
+        rule_label: cfg.label,
         budget_action: `Synced ${cookies.length} cookies`,
         campaigns_count: 0,
         status: 'success',
-        message: `Phone session uploaded (${payloadText.length} bytes).`,
+        message: `${service} phone session uploaded (${payloadText.length} bytes).`,
         dry_run: false,
       }),
     });
 
     let triggered = false;
     if (githubPat) {
-      triggered = await triggerGithubWorkflow(githubPat, 'amazon_ads_budget.yml', { mode: 'boost' });
+      if (service === 'amazon') {
+        triggered = await triggerGithubWorkflow(githubPat, 'amazon_ads_budget.yml', { mode: 'boost' });
+      }
       await triggerGithubWorkflow(githubPat, 'oms_sync.yml', { days: '1' }).catch(() => {});
+      if (service === 'omsguru') triggered = true;
     }
 
     return res.status(200).json({
@@ -210,8 +231,8 @@ export default async function handler(req, res) {
       bytes: payloadText.length,
       triggeredWorkflows: triggered,
       message: triggered
-        ? `Saved ${cookies.length} Amazon cookies & triggered Ads Bot + Order Sync!`
-        : `Saved ${cookies.length} Amazon cookies! Next scheduled run (<=30m) will pick them up automatically.`,
+        ? `Saved ${cookies.length} ${service} cookies & triggered cloud sync!`
+        : `Saved ${cookies.length} ${service} cookies! Next scheduled run will pick them up automatically.`,
     });
   }
 

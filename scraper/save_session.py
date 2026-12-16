@@ -35,7 +35,16 @@ def main() -> None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         context.storage_state(path=str(out_path))
         print(f"Session saved successfully to: {out_path}")
-        print("You can now copy the contents of this file into the GitHub Secret 'OMS_SESSION_JSON'.")
+        try:
+            from dotenv import load_dotenv
+            from amazon_session_store import OMS_OBJECT_NAME, save_cloud_session
+
+            load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+            saved_bytes = save_cloud_session(OMS_OBJECT_NAME, out_path, domain_filter="omsguru")
+            if saved_bytes:
+                print(f"Cloud session synced: Supabase bot-sessions/{OMS_OBJECT_NAME} ({saved_bytes} bytes)")
+        except Exception as exc:
+            print(f"Note: could not upload OMSGuru session to Supabase ({exc})")
         browser.close()
 
 

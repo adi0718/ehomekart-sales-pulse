@@ -46,20 +46,13 @@ jobs:
             playwright install-deps chromium
           fi
 
-      - name: Write OMSGuru session state
-        env:
-          OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
-        run: |
-          if [ -z "$OMS_SESSION_JSON" ]; then
-            echo "::error::OMS_SESSION_JSON secret is not set."
-            exit 1
-          fi
-          printf '%s' "$OMS_SESSION_JSON" > scraper/oms_session.json
-
       - name: Run OMSGuru sync worker
+        id: omsguru
+        continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
           INPUT_DAYS: ${{ github.event.inputs.days }}
         run: |
           if [ -n "$INPUT_DAYS" ]; then
@@ -73,6 +66,7 @@ jobs:
           python scraper/sync_oms.py --days "$SYNC_DAYS"
 
       - name: Run Amazon Seller Central sync (optional)
+        id: amazon_sc
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -86,6 +80,7 @@ jobs:
           fi
 
       - name: Run Flipkart Upcoming & Pending sync (optional)
+        id: flipkart
         continue-on-error: true
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -98,6 +93,41 @@ jobs:
             echo "FLIPKART_SESSION_JSON not set; skipping Flipkart sync."
           fi
 
+      - name: Log OMSGuru expiry warning to Supabase without blocking other channels
+        if: steps.omsguru.outcome == 'failure'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          echo "::warning::OMSGuru sync failed (session likely expired). Amazon Seller Central & Flipkart still ran."
+          python - << 'PY'
+          import os
+          from datetime import datetime, timedelta, timezone
+          from supabase import create_client
+
+          c = create_client(os.environ['SUPABASE_URL'], os.environ['SUPABASE_SERVICE_ROLE_KEY'])
+          latest = c.table('ads_budget_logs').select('id,mode,status,run_at').eq('mode', 'oms_alert').order('id', desc=True).limit(1).execute().data
+          skip = False
+          if latest and latest[0].get('status') == 'error':
+              dt_prev = datetime.fromisoformat(latest[0]['run_at'].replace('Z', '+00:00'))
+              if datetime.now(timezone.utc) - dt_prev < timedelta(hours=2):
+                  skip = True
+          if not skip:
+              ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+              c.table('ads_budget_logs').insert({
+                  'run_at': datetime.now(timezone.utc).isoformat(),
+                  'run_date_ist': ist.strftime('%Y-%m-%d'),
+                  'account_name': 'OMSGuru',
+                  'mode': 'oms_alert',
+                  'rule_label': 'OMSGuru Sync Alert',
+                  'budget_action': 'Session Expired',
+                  'campaigns_count': 0,
+                  'status': 'error',
+                  'message': 'OMSGuru session expired — open Phone Re-Login -> OMSGuru to sign in.',
+                  'dry_run': False,
+              }).execute()
+          PY
+
       - name: Clean up session files
         if: always()
-        run: rm -f scraper/oms_session.json scraper/amazon_session.json scraper/flipkart_session.json
+        run: rm -f scraper/oms_session.json scraper/amazon_session.json scraper/flipkart_session.json scraper/_tmp_*.json

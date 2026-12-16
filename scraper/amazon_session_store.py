@@ -1,10 +1,10 @@
 """
-amazon_session_store.py - Shared Amazon session loader/saver using Supabase private Storage.
+amazon_session_store.py - Shared cloud session loader/saver using Supabase private Storage.
 
 Priority for loading Playwright storage_state:
-  1. Supabase private bucket 'bot-sessions/amazon_session_slim.json' (rolling cloud state)
-  2. Environment variable AMAZON_ADS_SESSION_JSON / AMAZON_SESSION_JSON
-  3. Local fallback file paths (amazon_session_slim.json / amazon_session.json)
+  1. Supabase private bucket 'bot-sessions/<object_name>' (rolling cloud state)
+  2. Environment variable fallbacks (e.g., AMAZON_SESSION_JSON / OMS_SESSION_JSON)
+  3. Local fallback file paths
 """
 
 from __future__ import annotations
@@ -12,10 +12,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 BUCKET_NAME = "bot-sessions"
 OBJECT_NAME = "amazon_session_slim.json"
+OMS_OBJECT_NAME = "oms_session_slim.json"
 
 
 def _normalize_same_site(val: Any) -> str:
@@ -27,15 +28,19 @@ def _normalize_same_site(val: Any) -> str:
     return "Lax"
 
 
-def slim_storage_state(raw_state: dict[str, Any] | list[dict[str, Any]]) -> dict[str, Any]:
-    """Normalize Playwright storage_state or Cookie-Editor JSON array to slim Amazon cookies."""
+def slim_storage_state(
+    raw_state: dict[str, Any] | list[dict[str, Any]],
+    domain_filter: str = "amazon.",
+) -> dict[str, Any]:
+    """Normalize Playwright storage_state or Cookie-Editor JSON array keeping only target domain cookies."""
     cookies_in = raw_state if isinstance(raw_state, list) else raw_state.get("cookies", [])
     cleaned: list[dict[str, Any]] = []
+    flt = domain_filter.lower()
     for c in cookies_in:
         if not isinstance(c, dict):
             continue
         domain = str(c.get("domain") or "")
-        if "amazon." not in domain.lower():
+        if flt and flt not in domain.lower():
             continue
         item: dict[str, Any] = {
             "name": str(c.get("name") or ""),
@@ -47,10 +52,7 @@ def slim_storage_state(raw_state: dict[str, Any] | list[dict[str, Any]]) -> dict
             "sameSite": _normalize_same_site(c.get("sameSite")),
         }
         exp = c.get("expires", c.get("expirationDate"))
-        if isinstance(exp, (int, float)) and exp > 0:
-            item["expires"] = exp
-        else:
-            item["expires"] = -1
+        item["expires"] = exp if isinstance(exp, (int, float)) and exp > 0 else -1
         if item["name"]:
             cleaned.append(item)
     return {"cookies": cleaned, "origins": []}
@@ -66,26 +68,32 @@ def _get_supabase_client():
     return create_client(url, key)
 
 
-def load_amazon_session(local_fallbacks: list[Path], tmp_out: Path) -> tuple[str, str]:
-    """Resolve Amazon storage_state JSON path cleanly across cloud bucket, env, and local files."""
+def load_cloud_session(
+    object_name: str,
+    env_keys: Sequence[str],
+    local_fallbacks: Sequence[Path],
+    tmp_out: Path,
+    domain_filter: str = "amazon.",
+) -> tuple[str, str]:
+    """Resolve storage_state JSON path cleanly across Supabase bot-sessions, env vars, and local files."""
     client = _get_supabase_client()
     if client is not None:
         try:
-            raw_bytes = client.storage.from_(BUCKET_NAME).download(OBJECT_NAME)
+            raw_bytes = client.storage.from_(BUCKET_NAME).download(object_name)
             if raw_bytes:
                 parsed = json.loads(raw_bytes.decode("utf-8"))
                 if isinstance(parsed, dict) and parsed.get("cookies"):
                     tmp_out.parent.mkdir(parents=True, exist_ok=True)
                     tmp_out.write_bytes(raw_bytes)
-                    return str(tmp_out), f"supabase:{BUCKET_NAME}/{OBJECT_NAME}"
+                    return str(tmp_out), f"supabase:{BUCKET_NAME}/{object_name}"
         except Exception as exc:
-            print(f"Note: could not load {BUCKET_NAME}/{OBJECT_NAME} from Supabase ({exc}); trying fallback.")
+            print(f"Note: could not load {BUCKET_NAME}/{object_name} from Supabase ({exc}); trying fallback.")
 
-    for env_key in ("AMAZON_ADS_SESSION_JSON", "AMAZON_SESSION_JSON"):
+    for env_key in env_keys:
         env_json = os.getenv(env_key, "").strip()
         if env_json:
             parsed = json.loads(env_json)
-            slim = slim_storage_state(parsed)
+            slim = slim_storage_state(parsed, domain_filter=domain_filter)
             tmp_out.parent.mkdir(parents=True, exist_ok=True)
             tmp_out.write_text(json.dumps(slim, separators=(",", ":")), encoding="utf-8")
             return str(tmp_out), f"env:{env_key}"
@@ -95,20 +103,24 @@ def load_amazon_session(local_fallbacks: list[Path], tmp_out: Path) -> tuple[str
             return str(candidate), f"file:{candidate.name}"
 
     raise FileNotFoundError(
-        "Amazon session not found in Supabase bot-sessions, env AMAZON_SESSION_JSON, or local files."
+        f"Session '{object_name}' not found in Supabase bot-sessions, env {list(env_keys)}, or local files."
     )
 
 
-def save_amazon_session_to_supabase(state_or_path: dict[str, Any] | Path) -> int:
-    """Slim and upload refreshed Amazon cookies to private Supabase Storage bucket."""
+def save_cloud_session(
+    object_name: str,
+    state_or_path: dict[str, Any] | Path,
+    domain_filter: str = "amazon.",
+) -> int:
+    """Slim and upload refreshed cookies to private Supabase Storage bucket."""
     if isinstance(state_or_path, Path):
         raw = json.loads(state_or_path.read_text(encoding="utf-8"))
     else:
         raw = state_or_path
 
-    slim = slim_storage_state(raw)
+    slim = slim_storage_state(raw, domain_filter=domain_filter)
     if not slim["cookies"]:
-        raise ValueError("No Amazon cookies present to save.")
+        raise ValueError(f"No '{domain_filter}' cookies present to save.")
     payload = json.dumps(slim, separators=(",", ":")).encode("utf-8")
 
     client = _get_supabase_client()
@@ -120,8 +132,22 @@ def save_amazon_session_to_supabase(state_or_path: dict[str, Any] | Path) -> int
         client.storage.create_bucket(BUCKET_NAME, options={"public": False})
 
     client.storage.from_(BUCKET_NAME).upload(
-        OBJECT_NAME,
+        object_name,
         payload,
         {"content-type": "application/json", "upsert": "true"},
     )
     return len(payload)
+
+
+def load_amazon_session(local_fallbacks: list[Path], tmp_out: Path) -> tuple[str, str]:
+    return load_cloud_session(
+        OBJECT_NAME,
+        ("AMAZON_ADS_SESSION_JSON", "AMAZON_SESSION_JSON"),
+        local_fallbacks,
+        tmp_out,
+        domain_filter="amazon.",
+    )
+
+
+def save_amazon_session_to_supabase(state_or_path: dict[str, Any] | Path) -> int:
+    return save_cloud_session(OBJECT_NAME, state_or_path, domain_filter="amazon.")

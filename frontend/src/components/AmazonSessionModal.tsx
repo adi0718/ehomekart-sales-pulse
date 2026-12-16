@@ -21,6 +21,7 @@ interface AmazonSessionModalProps {
 }
 
 type ModalMode = 'cloud' | 'cookie';
+type ServiceTarget = 'amazon' | 'omsguru';
 
 const GITHUB_RELOGIN_WORKFLOW_URL =
   'https://github.com/adi0718/ehomekart-sales-pulse/actions/workflows/amazon_relogin.yml';
@@ -32,6 +33,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
   onSessionUpdated,
 }) => {
   const [mode, setMode] = useState<ModalMode>('cloud');
+  const [service, setService] = useState<ServiceTarget>('amazon');
   const [rawJson, setRawJson] = useState('');
   const [busy, setBusy] = useState(false);
   const [bootingSince, setBootingSince] = useState<number | null>(null);
@@ -106,7 +108,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ action: 'start_cloud_relogin' }),
+        body: JSON.stringify({ action: 'start_cloud_relogin', service }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -149,7 +151,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ action: 'upload_cookies', rawJson }),
+        body: JSON.stringify({ action: 'upload_cookies', service, rawJson }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -184,9 +186,9 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               <Smartphone className="w-4 h-4" />
             </span>
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Phone Amazon Re-Login</h3>
+              <h3 className="text-sm font-bold text-slate-900">Phone Re-Login</h3>
               <p className="text-[11px] text-slate-500">
-                Refresh Amazon Ads + Seller Central directly from mobile
+                Refresh Amazon or OMSGuru session directly from mobile
               </p>
             </div>
           </div>
@@ -199,7 +201,28 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
           </button>
         </div>
 
-        <div className="px-4 pt-3">
+        <div className="px-4 pt-3 space-y-2">
+          <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setService('amazon')}
+              className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
+                service === 'amazon' ? 'bg-orange-600 text-white shadow-2xs' : 'text-slate-700'
+              }`}
+            >
+              Amazon (Ads + SC)
+            </button>
+            <button
+              type="button"
+              onClick={() => setService('omsguru')}
+              className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
+                service === 'omsguru' ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-700'
+              }`}
+            >
+              OMSGuru (DF / All)
+            </button>
+          </div>
+
           <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
             <button
               type="button"
@@ -266,7 +289,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
                   <li>Tap <strong>Start 4-Min Cloud Login</strong> below (boots Chromium in ~45–60s).</li>
                   <li>A green <strong>Open Amazon Login Screen</strong> button will pop up here automatically.</li>
-                  <li>Sign in with your Amazon email, password &amp; OTP — cookies auto-save to Supabase!</li>
+                  <li>Sign in with your {service === 'omsguru' ? 'OMSGuru' : 'Amazon'} credentials — cookies auto-save to Supabase!</li>
                 </ol>
               </div>
 
@@ -319,7 +342,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                     Install <strong>Mises Browser</strong> (Android) or <strong>Orion Browser</strong> (iPhone) + the free <strong>Cookie-Editor</strong> extension.
                   </li>
                   <li>
-                    Sign in to <strong>advertising.amazon.in</strong> inside that browser.
+                    Sign in to <strong>{service === 'omsguru' ? 'client.omsguru.com' : 'advertising.amazon.in'}</strong> inside that browser.
                   </li>
                   <li>
                     Tap <strong>Cookie-Editor → Export → Export as JSON</strong>, paste below &amp; hit Save.
@@ -331,7 +354,11 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 rows={4}
                 value={rawJson}
                 onChange={(e) => setRawJson(e.target.value)}
-                placeholder='Paste Cookie-Editor JSON here: [{"name":"at-acbin",...}]'
+                placeholder={
+                  service === 'omsguru'
+                    ? 'Paste Cookie-Editor JSON from client.omsguru.com'
+                    : 'Paste Cookie-Editor JSON here: [{"name":"at-acbin",...}]'
+                }
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-[11px] font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-400"
               />
 

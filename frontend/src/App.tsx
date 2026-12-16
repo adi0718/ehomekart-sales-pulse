@@ -230,6 +230,16 @@ export function App() {
     return msg.includes('expired') || msg.includes('sign in') || msg.includes('session');
   }, [adsLogs]);
 
+  const omsSessionNeedsRefresh = useMemo(() => {
+    const latestOmsAlert = adsLogs.find((l) => l.mode === 'oms_alert');
+    if (!latestOmsAlert || latestOmsAlert.status !== 'error') return false;
+    const latestOmsLogin = adsLogs.find(
+      (l) => l.mode === 'relogin' && l.status === 'success' && (l.account_name === 'OMSGuru' || l.rule_label.includes('OMSGuru'))
+    );
+    if (latestOmsLogin && latestOmsLogin.run_at > latestOmsAlert.run_at) return false;
+    return Date.now() - new Date(latestOmsAlert.run_at).getTime() < 12 * 3600 * 1000;
+  }, [adsLogs]);
+
   const dateFilteredOrders = useMemo(() => {
     if (datePreset === 'all') return orders;
 
@@ -428,11 +438,13 @@ export function App() {
           </div>
         )}
 
-        {activeTab === 'sales' && (amazonSessionNeedsRefresh || activeWaitingLoginLog) && (
+        {activeTab === 'sales' && (amazonSessionNeedsRefresh || omsSessionNeedsRefresh || activeWaitingLoginLog) && (
           <div className="bg-amber-50 border border-amber-300 text-amber-900 text-xs rounded-xl px-4 py-2 flex flex-wrap items-center justify-between gap-2">
             <span>
               {activeWaitingLoginLog
-                ? 'Amazon Cloud Login browser is ready — tap to finish signing in on your phone.'
+                ? 'Cloud Login browser is ready — tap to finish signing in on your phone.'
+                : omsSessionNeedsRefresh
+                ? 'OMSGuru session expired (DF / FirstCry / Flipkart OMS paused until re-login).'
                 : 'Amazon session expired (Ads Bot & Seller Central paused until re-login).'}
             </span>
             <button

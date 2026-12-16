@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
+from amazon_session_store import OMS_OBJECT_NAME, load_cloud_session, save_cloud_session
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "oms_session.json"
@@ -271,17 +272,18 @@ def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> 
     from urllib.parse import quote
     from playwright.sync_api import sync_playwright
 
-    if not session_path.exists():
-        env_session = os.getenv("OMS_SESSION_JSON", "").strip()
-        if env_session:
-            session_path.parent.mkdir(parents=True, exist_ok=True)
-            session_path.write_text(env_session, encoding="utf-8")
-        else:
-            print(
-                f"ERROR: Session file not found at {session_path} and OMS_SESSION_JSON is empty.",
-                file=sys.stderr,
-            )
-            sys.exit(2)
+    try:
+        resolved_session, source = load_cloud_session(
+            OMS_OBJECT_NAME,
+            ("OMS_SESSION_JSON",),
+            [session_path, DEFAULT_SESSION_PATH],
+            Path(__file__).resolve().parent / "_tmp_oms_session.json",
+            domain_filter="omsguru",
+        )
+        print(f"Loaded OMSGuru session from {source}")
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
 
     now_ist = datetime.now(IST)
     start_ist = (now_ist - timedelta(days=max(days - 1, 0))).replace(
@@ -298,7 +300,7 @@ def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(
-            storage_state=str(session_path),
+            storage_state=resolved_session,
             accept_downloads=True,
             viewport={"width": 1366, "height": 860},
         )
@@ -357,6 +359,15 @@ def fetch_omsguru_exports(session_path: Path, days: int, download_dir: Path) -> 
             )
         except Exception as exc:
             print(f"[WARN] Could not export New Orders tab (continuing with All Orders): {exc}")
+
+        try:
+            saved_bytes = save_cloud_session(
+                OMS_OBJECT_NAME, context.storage_state(), domain_filter="omsguru"
+            )
+            if saved_bytes:
+                print(f"Persisted rolling OMSGuru cookies ({saved_bytes} bytes) to Supabase.")
+        except Exception as exc:
+            print(f"Note: could not persist OMSGuru cookies: {exc}")
 
         browser.close()
         return downloaded

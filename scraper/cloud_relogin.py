@@ -1,17 +1,16 @@
 """
-cloud_relogin.py - Interactive remote-screen Amazon login for phone browsers.
+cloud_relogin.py - Interactive remote-screen login for phone browsers (Amazon or OMSGuru).
 
-Runs on a headed Chromium inside Xvfb + noVNC + cloudflared tunnel, posts the
-temporary password-protected tunnel URL to Supabase `ads_budget_logs` (`status='waiting_login'`),
-waits for the user to log in + complete 2FA from their phone browser, captures
-both Amazon Ads + Seller Central HttpOnly cookies, saves `amazon_session_slim.json`
+Runs headed Chromium inside Xvfb + noVNC + cloudflared tunnel, posts the
+temporary password-protected mobile URL to Supabase `ads_budget_logs` (`status='waiting_login'`),
+waits for the user to sign in from their phone browser, saves slimmed cookies
 to Supabase private `bot-sessions` bucket, and scrubs the temporary URL.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
-import secrets
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -20,11 +19,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
 
-from amazon_session_store import save_amazon_session_to_supabase
+from amazon_session_store import OBJECT_NAME, OMS_OBJECT_NAME, save_cloud_session
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ADS_URL = "https://advertising.amazon.in/campaign-manager/all-campaigns?entityId=ENTITY24TMYB3OTLG91"
 SC_URL = "https://sellercentral.amazon.in/orders-v3/fba/pending?sort=order_date_desc&page=1"
+OMSGURU_URL = "https://client.omsguru.com/orders"
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
@@ -38,21 +38,23 @@ def _supabase_client():
     return create_client(url, key)
 
 
-def _insert_waiting_log(client, vnc_url: str, vnc_pass: str) -> int | None:
+def _insert_waiting_log(client, service: str, vnc_url: str, vnc_pass: str) -> int | None:
     dt = datetime.now(IST)
+    label = "Phone OMSGuru Login" if service == "omsguru" else "Phone Amazon Login"
+    target_name = "OMSGuru" if service == "omsguru" else "Amazon"
     res = (
         client.table("ads_budget_logs")
         .insert(
             {
                 "run_at": dt.astimezone(timezone.utc).isoformat(),
                 "run_date_ist": dt.strftime("%Y-%m-%d"),
-                "account_name": "ehomekart AMS",
+                "account_name": "OMSGuru" if service == "omsguru" else "ehomekart AMS",
                 "mode": "relogin",
-                "rule_label": "Phone Cloud Login",
+                "rule_label": label,
                 "budget_action": vnc_url,
                 "campaigns_count": 0,
                 "status": "waiting_login",
-                "message": f"Tap 'Open Amazon Login' within 4 mins & sign in (Code: {vnc_pass}).",
+                "message": f"Tap 'Open {target_name} Login' within 4 mins & sign in (Code: {vnc_pass}).",
                 "dry_run": False,
             }
         )
@@ -62,7 +64,14 @@ def _insert_waiting_log(client, vnc_url: str, vnc_pass: str) -> int | None:
     return int(rows[0]["id"]) if rows and "id" in rows[0] else None
 
 
-def _finalize_log(client, row_id: int | None, status: str, budget_action: str, message: str) -> None:
+def _finalize_log(
+    client,
+    row_id: int | None,
+    service: str,
+    status: str,
+    budget_action: str,
+    message: str,
+) -> None:
     payload = {
         "status": status,
         "budget_action": budget_action,
@@ -77,9 +86,9 @@ def _finalize_log(client, row_id: int | None, status: str, budget_action: str, m
             {
                 **payload,
                 "run_date_ist": dt.strftime("%Y-%m-%d"),
-                "account_name": "ehomekart AMS",
+                "account_name": "OMSGuru" if service == "omsguru" else "ehomekart AMS",
                 "mode": "relogin",
-                "rule_label": "Phone Cloud Login",
+                "rule_label": "Phone OMSGuru Login" if service == "omsguru" else "Phone Amazon Login",
                 "campaigns_count": 0,
                 "dry_run": False,
             }
@@ -88,10 +97,15 @@ def _finalize_log(client, row_id: int | None, status: str, budget_action: str, m
 
 def _is_signin_url(url: str) -> bool:
     u = (url or "").lower()
-    return any(tok in u for tok in ("/ap/signin", "/ap/mfa", "/ap/cvf", "/ap/challenge", "signin"))
+    return any(tok in u for tok in ("/ap/signin", "/ap/mfa", "/ap/cvf", "/ap/challenge", "signin", "login"))
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--service", choices=["amazon", "omsguru"], default="amazon")
+    args = parser.parse_args()
+    service = args.service
+
     load_dotenv(ROOT_DIR / ".env")
     tunnel_url = os.getenv("RELOGIN_TUNNEL_URL", "").strip().rstrip("/")
     vnc_pass = os.getenv("RELOGIN_VNC_PASSWORD", "").strip()
@@ -102,8 +116,12 @@ def main() -> None:
 
     vnc_url = f"{tunnel_url}/mobile.html?password={vnc_pass}"
     client = _supabase_client()
-    row_id = _insert_waiting_log(client, vnc_url, vnc_pass or "none")
-    print(f"Posted Phone Cloud Login link to ads_budget_logs id={row_id} ({tunnel_url})")
+    row_id = _insert_waiting_log(client, service, vnc_url, vnc_pass or "none")
+    print(f"Posted {service} Phone Cloud Login link to ads_budget_logs id={row_id} ({tunnel_url})")
+
+    start_url = OMSGURU_URL if service == "omsguru" else ADS_URL
+    obj_name = OMS_OBJECT_NAME if service == "omsguru" else OBJECT_NAME
+    dom_filter = "omsguru" if service == "omsguru" else "amazon."
 
     try:
         with sync_playwright() as p:
@@ -114,55 +132,59 @@ def main() -> None:
                 timezone_id="Asia/Kolkata",
             )
             page = context.new_page()
-            page.goto(ADS_URL, wait_until="domcontentloaded", timeout=60000)
+            page.goto(start_url, wait_until="domcontentloaded", timeout=60000)
 
             deadline = time.time() + timeout_sec
             while time.time() < deadline:
                 cur = (page.url or "").lower()
-                if "advertising.amazon.in/campaign-manager" in cur and not _is_signin_url(cur):
-                    if page.locator('button:has-text("Filter by")').count() > 0:
+                if service == "omsguru":
+                    if (
+                        "client.omsguru.com" in cur
+                        and not _is_signin_url(cur)
+                        and page.locator("input[type='password']").count() == 0
+                    ):
+                        page.wait_for_timeout(1500)
                         break
+                else:
+                    if "advertising.amazon.in/campaign-manager" in cur and not _is_signin_url(cur):
+                        if page.locator('button:has-text("Filter by")').count() > 0:
+                            break
                 page.wait_for_timeout(1500)
             else:
                 _finalize_log(
                     client,
                     row_id,
+                    service,
                     "error",
                     "Phone Login Timed Out",
-                    "4-minute window expired before login completed. Tap Phone Re-Login to start a fresh link.",
+                    f"4-minute window expired before {service} login completed. Tap Phone Re-Login to retry.",
                 )
                 browser.close()
                 sys.exit(1)
 
-            # Warm Seller Central in the same browser context so SC + Ads cookies are unified
-            try:
-                page.goto(SC_URL, wait_until="domcontentloaded", timeout=25000)
-                page.wait_for_timeout(2500)
-            except Exception as exc:
-                print(f"Note: Seller Central warm visit skipped ({exc})")
+            if service == "amazon":
+                try:
+                    page.goto(SC_URL, wait_until="domcontentloaded", timeout=25000)
+                    page.wait_for_timeout(2500)
+                except Exception as exc:
+                    print(f"Note: Seller Central warm visit skipped ({exc})")
 
-            saved_bytes = save_amazon_session_to_supabase(context.storage_state())
+            saved_bytes = save_cloud_session(obj_name, context.storage_state(), domain_filter=dom_filter)
             browser.close()
 
             if not saved_bytes:
-                raise RuntimeError("Captured cookies could not be uploaded to Supabase.")
+                raise RuntimeError(f"Captured {service} cookies could not be uploaded to Supabase.")
 
-            _finalize_log(
-                client,
-                row_id,
-                "success",
-                "Phone Cloud Re-Login",
-                f"Amazon Ads & Seller Central session saved ({saved_bytes} bytes). Auto-sync & Ads Bot restored!",
+            done_label = "OMSGuru Cloud Re-Login" if service == "omsguru" else "Amazon Cloud Re-Login"
+            done_msg = (
+                f"OMSGuru session saved ({saved_bytes} bytes). Triggering order sync now!"
+                if service == "omsguru"
+                else f"Amazon Ads & Seller Central session saved ({saved_bytes} bytes). Auto-sync & Ads Bot restored!"
             )
-            print(f"SUCCESS: Uploaded refreshed Amazon session ({saved_bytes} bytes) to Supabase.")
+            _finalize_log(client, row_id, service, "success", done_label, done_msg)
+            print(f"SUCCESS: Uploaded refreshed {service} session ({saved_bytes} bytes) to Supabase.")
     except Exception as exc:
-        _finalize_log(
-            client,
-            row_id,
-            "error",
-            "Phone Login Failed",
-            str(exc)[:350],
-        )
+        _finalize_log(client, row_id, service, "error", "Phone Login Failed", str(exc)[:350])
         raise
 
 
