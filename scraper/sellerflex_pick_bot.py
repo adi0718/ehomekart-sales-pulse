@@ -258,7 +258,7 @@ def run_pick_bot(
             except Exception:
                 pass
 
-        today_card = page.locator("button, div[role='button'], a").filter(has_text=re.compile(r"^Today,", re.I)).first
+        today_card = page.locator("button, [role='button'], a, div").filter(has_text=re.compile(r"^Today,\s+\w+", re.I)).first
         if today_card.count() > 0:
             try:
                 today_card.click(timeout=5000)
@@ -269,7 +269,8 @@ def run_pick_bot(
         state = parse_pick_page_state(page)
         print("PICK_PAGE_STATE:", json.dumps(state, indent=2))
 
-        ready_rows = [r for r in state.get("rows", []) if r.get("canActivate")]
+        has_today_card = bool(state.get("todayLine"))
+        ready_rows = [r for r in state.get("rows", []) if r.get("canActivate")] if has_today_card else []
         ready_orders = 0
         slot_summaries: list[str] = []
         for r in ready_rows:
@@ -286,7 +287,7 @@ def run_pick_bot(
             if slot_txt:
                 slot_summaries.append(f"{ord_num or '?'} ord ({slot_txt})")
 
-        if ready_orders == 0 and state.get("activateButtonsCount", 0) > 0:
+        if ready_orders == 0 and has_today_card and state.get("activateButtonsCount", 0) > 0:
             m = re.search(r"(\d+)\s+orders?\s+to be picked", state.get("todayOrdersLine", ""), re.I)
             if m:
                 ready_orders = int(m.group(1))
@@ -333,7 +334,7 @@ def run_pick_bot(
             )
         else:
             activated_count = 0
-            if state.get("activateButtonsCount", 0) > 0:
+            if has_today_card and state.get("activateButtonsCount", 0) > 0:
                 btns = page.locator("button:has-text('Activate pick list'):not([disabled])")
                 max_clicks = min(btns.count(), 15)
                 for _ in range(max_clicks):
@@ -360,6 +361,19 @@ def run_pick_bot(
                         page.locator("button:has-text('Activate pick list'):not([disabled])").first.click(timeout=10000)
                         page.wait_for_timeout(1500)
                         activated_count += 1
+
+            # Re-check Active pick lists count after activation so we capture Pick list ID
+            if activated_count > 0 and active_tab.count() > 0:
+                try:
+                    page.wait_for_timeout(1500)
+                    active_tab.click(timeout=5000)
+                    page.wait_for_timeout(1500)
+                    active_text = page.locator("table tbody tr").first.inner_text() if page.locator("table tbody tr").count() > 0 else ""
+                    if active_text:
+                        print("LATEST_ACTIVE_PICKLIST:", " | ".join(active_text.split()))
+                        active_pick_summary = f"Active pick lists: {page.locator('table tbody tr').count()}"
+                except Exception:
+                    pass
 
             status_val = "success" if activated_count > 0 else "no_action"
             action_str = (
