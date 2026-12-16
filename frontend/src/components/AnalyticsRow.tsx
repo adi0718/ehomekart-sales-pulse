@@ -11,6 +11,7 @@ import {
   CartesianGrid,
   Tooltip,
   ReferenceLine,
+  LabelList,
 } from 'recharts';
 import type { DateRangePreset, OmsOrder, SkuCatalogItem } from '../types';
 import { formatINR } from '../lib/formatters';
@@ -27,6 +28,14 @@ interface AnalyticsRowProps {
 type VelocityMode = 'hourly' | 'equity';
 type MetricMode = 'sales' | 'profit';
 
+function fmtCompactInr(v: number): string {
+  const abs = Math.abs(v);
+  const sign = v < 0 ? '-' : '';
+  if (abs >= 100000) return `${sign}₹${(abs / 100000).toFixed(1)}L`;
+  if (abs >= 1000) return `${sign}₹${Math.round(abs / 1000)}k`;
+  return `${sign}₹${Math.round(abs)}`;
+}
+
 export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   orders,
   previousOrders = [],
@@ -34,7 +43,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   portalProfits = null,
   skuCatalog = {},
 }) => {
-  const [chartMode, setChartMode] = useState<VelocityMode>('hourly');
+  const [chartMode, setChartMode] = useState<VelocityMode>('equity');
   const [metricMode, setMetricMode] = useState<MetricMode>('sales');
 
   const isProfit = metricMode === 'profit';
@@ -50,6 +59,9 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     paceDiffAtNow,
     pacePctAtNow,
     nonNullEquityCount,
+    lastActiveEquityIdx,
+    equityLabelIndices,
+    hourlyLabelIndices,
   } = useMemo(() => {
     const getVal = (o: OmsOrder) =>
       isProfit ? resolveOrderLineProfit(o, portalProfits, skuCatalog).lineProfit : o.total || 0;
@@ -174,7 +186,48 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     }
 
     const totM = orders.reduce((s, o) => s + getVal(o), 0);
-    const nonNullCnt = eqData.filter((d) => d.cumValue !== null && d.cumValue !== undefined).length;
+    const activeEqIndices: number[] = [];
+    eqData.forEach((d, idx) => {
+      if (d.cumValue !== null && d.cumValue !== undefined) activeEqIndices.push(idx);
+    });
+    const nonNullCnt = activeEqIndices.length;
+    const lastEqIdx = activeEqIndices.length > 0 ? activeEqIndices[activeEqIndices.length - 1] : -1;
+
+    // Pick neatly spaced points along the active equity curve (always include final live point)
+    const eqLblSet = new Set<number>();
+    if (lastEqIdx >= 0) {
+      eqLblSet.add(lastEqIdx);
+      const count = activeEqIndices.length;
+      if (count >= 4) {
+        const stride = Math.max(2, Math.ceil(count / 5));
+        for (let pos = 0; pos < count - 2; pos += stride) {
+          const idx = activeEqIndices[pos];
+          if ((eqData[idx].cumValue || 0) > 0 && lastEqIdx - idx >= 2) {
+            eqLblSet.add(idx);
+          }
+        }
+      } else if (count >= 2 && (eqData[activeEqIndices[0]].cumValue || 0) > 0) {
+        eqLblSet.add(activeEqIndices[0]);
+      }
+    }
+
+    // Pick spaced peak/notable bars on Hourly chart so labels never collide horizontally
+    const hrLblSet = new Set<number>();
+    const maxHrVal = Math.max(0, ...buckets.map((b) => b.value || 0));
+    if (maxHrVal > 0) {
+      const peakIdx = buckets.findIndex((b) => (b.value || 0) === maxHrVal);
+      if (peakIdx >= 0) hrLblSet.add(peakIdx);
+      const ranked = buckets
+        .map((b, i) => ({ i, v: b.value || 0 }))
+        .filter((x) => x.v >= maxHrVal * 0.22)
+        .sort((a, b) => b.v - a.v);
+      for (const cand of ranked) {
+        const tooClose = Array.from(hrLblSet).some((existing) => Math.abs(existing - cand.i) < 2);
+        if (!tooClose && hrLblSet.size < 6) {
+          hrLblSet.add(cand.i);
+        }
+      }
+    }
 
     return {
       hourlyData: buckets,
@@ -187,6 +240,9 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       paceDiffAtNow: curPaceDiff,
       pacePctAtNow: curPacePct,
       nonNullEquityCount: nonNullCnt,
+      lastActiveEquityIdx: lastEqIdx,
+      equityLabelIndices: eqLblSet,
+      hourlyLabelIndices: hrLblSet,
     };
   }, [orders, previousOrders, datePreset, isProfit, portalProfits, skuCatalog]);
 
@@ -321,10 +377,10 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         </div>
       </div>
 
-      <div className="h-52 sm:h-56 w-full">
+      <div className="h-56 sm:h-60 w-full">
         {chartMode === 'hourly' ? (
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={hourlyData} margin={{ top: 8, right: 4, left: -14, bottom: 0 }}>
+            <ComposedChart data={hourlyData} margin={{ top: 20, right: 6, left: -10, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
               <XAxis
                 dataKey="label"
@@ -378,7 +434,38 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 fillOpacity={0.82}
                 radius={[3, 3, 0, 0]}
                 maxBarSize={18}
-              />
+              >
+                <LabelList
+                  dataKey="value"
+                  content={(props) => {
+                    const { x = 0, y = 0, width = 0, value, index } = props as {
+                      x?: number;
+                      y?: number;
+                      width?: number;
+                      value?: number | null;
+                      index?: number;
+                    };
+                    if (index === undefined || !hourlyLabelIndices.has(index) || value === null || value === undefined) {
+                      return null;
+                    }
+                    return (
+                      <text
+                        x={Number(x) + Number(width) / 2}
+                        y={Number(y) - 5}
+                        textAnchor="middle"
+                        fill={isProfit ? '#047857' : '#4338CA'}
+                        stroke="#FFFFFF"
+                        strokeWidth={3}
+                        paintOrder="stroke"
+                        fontSize={9}
+                        fontWeight={700}
+                      >
+                        {fmtCompactInr(Number(value))}
+                      </text>
+                    );
+                  }}
+                />
+              </Bar>
               <Line
                 yAxisId="right"
                 type="monotone"
@@ -393,7 +480,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
           </ResponsiveContainer>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={equityData} margin={{ top: 8, right: 8, left: -10, bottom: 0 }}>
+            <AreaChart data={equityData} margin={{ top: 24, right: 26, left: -6, bottom: 0 }}>
               <defs>
                 <linearGradient id="equityGrad" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor="#10B981" stopOpacity={0.28} />
@@ -463,10 +550,81 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 stroke="#10B981"
                 strokeWidth={2.25}
                 fill="url(#equityGrad)"
-                dot={nonNullEquityCount <= 2 ? { r: 3.5, fill: '#10B981', strokeWidth: 0 } : false}
+                dot={(dotProps) => {
+                  const { cx, cy, index, payload } = dotProps as {
+                    cx?: number;
+                    cy?: number;
+                    index?: number;
+                    payload?: { cumValue?: number | null };
+                  };
+                  if (
+                    cx === undefined ||
+                    cy === undefined ||
+                    index === undefined ||
+                    payload?.cumValue === null ||
+                    payload?.cumValue === undefined
+                  ) {
+                    return <g key={`empty-${index}`} />;
+                  }
+                  if (index === lastActiveEquityIdx) {
+                    return (
+                      <circle
+                        key={`dot-${index}`}
+                        cx={cx}
+                        cy={cy}
+                        r={4}
+                        fill="#059669"
+                        stroke="#FFFFFF"
+                        strokeWidth={1.5}
+                      />
+                    );
+                  }
+                  if (equityLabelIndices.has(index) || nonNullEquityCount <= 2) {
+                    return <circle key={`dot-${index}`} cx={cx} cy={cy} r={2.5} fill="#10B981" />;
+                  }
+                  return <g key={`empty-${index}`} />;
+                }}
                 activeDot={{ r: 4 }}
                 connectNulls={false}
-              />
+              >
+                <LabelList
+                  dataKey="cumValue"
+                  content={(props) => {
+                    const { x, y, value, index } = props as {
+                      x?: number;
+                      y?: number;
+                      value?: number | null;
+                      index?: number;
+                    };
+                    if (
+                      x === undefined ||
+                      y === undefined ||
+                      index === undefined ||
+                      value === null ||
+                      value === undefined ||
+                      !equityLabelIndices.has(index)
+                    ) {
+                      return null;
+                    }
+                    const isLast = index === lastActiveEquityIdx;
+                    return (
+                      <text
+                        x={Number(x)}
+                        y={Math.max(11, Number(y) - 9)}
+                        textAnchor={index === 0 ? 'start' : isLast ? 'end' : 'middle'}
+                        fill={isLast ? '#065F46' : '#047857'}
+                        stroke="#FFFFFF"
+                        strokeWidth={3.5}
+                        paintOrder="stroke"
+                        fontSize={isLast ? 10 : 9}
+                        fontWeight={isLast ? 800 : 700}
+                      >
+                        {fmtCompactInr(Number(value))}
+                      </text>
+                    );
+                  }}
+                />
+              </Area>
             </AreaChart>
           </ResponsiveContainer>
         )}
