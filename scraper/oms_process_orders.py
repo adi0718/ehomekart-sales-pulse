@@ -345,6 +345,7 @@ def process_channel_orders(
     target_drive_dir = get_channel_dir(channel_label, date_ist=day_str, run_tag=effective_tag)
     saved_files: list[Path] = []
     matched_ids: list[str] = []
+    recover_ids: list[str] = []
     batch_name = f"{cfg['label'].replace(' ', '_')}_{effective_tag}"
     post_status = ""
 
@@ -407,25 +408,21 @@ def process_channel_orders(
                         and any(k.lower() in x["txt"].lower() for k in cfg["keywords"])
                         and re.search(r"\bPacked\s+[1-9]\d*", x["txt"])
                     ]
-                    if recover_ids:
-                        close_portal_context(browser, ctx, persist_cloud=False)
-                        rc_rec = 0
-                        for idx, rid in enumerate(recover_ids):
-                            rtag = effective_tag if idx == 0 else f"{effective_tag}_{idx + 1}"
-                            rc_rec = process_batch_id(rid, channel_label=channel_label, dry_run=False, run_tag=rtag)
-                        return rc_rec
 
-                _log_process_run(
-                    channel_label=channel_label,
-                    action=f"0 orders [{dates_desc}]",
-                    count=0,
-                    status="no_action",
-                    message=f"{channel_label}: {len(rows)} New total, 0 matching [{dates_desc}].",
-                    dry_run=dry_run,
-                )
-                return 0
+                if not recover_ids:
+                    _log_process_run(
+                        channel_label=channel_label,
+                        action=f"0 orders [{dates_desc}]",
+                        count=0,
+                        status="no_action",
+                        message=f"{channel_label}: {len(rows)} New total, 0 matching [{dates_desc}].",
+                        dry_run=dry_run,
+                    )
+                    return 0
 
-            if dry_run:
+            if recover_ids:
+                print(f"Found {len(recover_ids)} today Packed {channel_label} batch(es) to finish Dispatch & Slip save: {recover_ids}")
+            elif dry_run:
                 _log_process_run(
                     channel_label=channel_label,
                     action=f"Dry Run: {len(matched_ids)} ready",
@@ -435,135 +432,135 @@ def process_channel_orders(
                     dry_run=True,
                 )
                 return 0
-
-            # Snapshot existing Pack Logs + Notifications so we capture the auto-created batch + ZIP cleanly
-            page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
-            page.wait_for_timeout(1200)
-            prev_batch_ids = set(
-                page.evaluate(
-                    """() => Array.from(document.querySelectorAll('table tbody tr a[href*="/invoice_pack_logs/view/"]'))
-                      .map(a => (a.getAttribute('href').match(/\\/view\\/(\\d+)/)||[])[1]).filter(Boolean)"""
-                )
-            )
-            prev_links = {x["href"] for x in _get_notification_links(page)}
-
-            # 1) Pack matched IDs on New Orders
-            new_url = f"{OMS_BASE}/orders/newOrders?filter={_channel_filter_qs(channel_id)}"
-            page.goto(new_url, wait_until="domcontentloaded", timeout=35000)
-            page.wait_for_timeout(1500)
-            target_set = set(matched_ids)
-            packed_cnt = _select_specific_ids_and_submit(page, target_set, "Pack Orders")
-            print(f"Submitted Pack Orders for {packed_cnt} {channel_label} order(s); waiting for Pack/Batch sync...")
-
-            new_batch_id = ""
-            pack_done = False
-            deadline = time.time() + 75
-            while time.time() < deadline:
-                page.wait_for_timeout(4000)
-                if not new_batch_id:
-                    page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
-                    page.wait_for_timeout(1000)
-                    found_batches = page.evaluate(
-                        """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 10).map(tr => {
-                          const a = tr.querySelector('a[href*="/invoice_pack_logs/view/"]');
-                          const id = a ? ((a.getAttribute('href').match(/\\/view\\/(\\d+)/)||[])[1]||'') : '';
-                          const txt = (tr.innerText || '').replace(/\\s+/g, ' ').trim();
-                          return { id, txt };
-                        }).filter(x => x.id)"""
-                    )
-                    for fb in found_batches:
-                        if fb["id"] not in prev_batch_ids and any(k.lower() in fb["txt"].lower() for k in cfg["keywords"]):
-                            new_batch_id = fb["id"]
-                            nm = re.match(r"^([A-Za-z0-9_-]+)", fb["txt"])
-                            if nm:
-                                batch_name = nm.group(1)
-                            break
-
-                if new_batch_id:
-                    bstat = _read_batch_status(page, new_batch_id)
-                    print(f"Batch {batch_name} ({new_batch_id}) pack poll: {bstat}")
-                    if ("packed" in bstat.lower() or "ready to ship" in bstat.lower()) and not re.search(
-                        r"\bNew\s*:\s*[1-9]", bstat, re.I
-                    ):
-                        post_status = bstat
-                        pack_done = True
-                        break
-
-            # 2) Dispatch ONLY this batch/matched IDs in packOrders -> moves Packed -> Ready to ship
-            pack_filter_qs = (
-                urllib.parse.quote(json.dumps({"invoice_pack_log": {"0": new_batch_id}}, separators=(",", ":")))
-                if new_batch_id
-                else _channel_filter_qs(channel_id)
-            )
-            pack_url = f"{OMS_BASE}/orders/packOrders?filter={pack_filter_qs}"
-            page.goto(pack_url, wait_until="domcontentloaded", timeout=35000)
-            page.wait_for_timeout(1500)
-            disp_cnt = _select_specific_ids_and_submit(page, target_set, "Dispatch Orders")
-            if disp_cnt > 0:
-                print(f"Submitted Dispatch Orders for {disp_cnt} {channel_label} order(s) (pack_done={pack_done})...")
-                deadline_d = time.time() + 45
-                while time.time() < deadline_d:
-                    page.wait_for_timeout(3000)
-                    if new_batch_id:
-                        post_status = _read_batch_status(page, new_batch_id)
-                        if "ready to ship" in post_status.lower() and not re.search(
-                            r"\bPacked\s*:\s*[1-9]", post_status, re.I
-                        ):
-                            break
-                    else:
-                        page.goto(pack_url, wait_until="domcontentloaded", timeout=35000)
-                        page.wait_for_timeout(1000)
-                        remaining = page.evaluate(
-                            """(ids) => Array.from(document.querySelectorAll('input.orders_cb_select'))
-                              .filter(el => ids.includes(el.value)).length""",
-                            matched_ids,
-                        )
-                        if remaining == 0:
-                            post_status = f"Ready to ship : {disp_cnt}"
-                            break
-
-            # 3) Queue bulk ZIP download (batch view if created, else dispatchOrders)
-            if new_batch_id:
-                doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() or disp_cnt > 0 else "Packed"
-                page.goto(
-                    f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{new_batch_id}/{doc_stage}",
-                    wait_until="domcontentloaded",
-                    timeout=35000,
-                )
-                page.wait_for_timeout(2000)
             else:
-                disp_url = f"{OMS_BASE}/orders/dispatchOrders?filter={_channel_filter_qs(channel_id)}"
-                page.goto(disp_url, wait_until="domcontentloaded", timeout=35000)
+                # Snapshot existing Pack Logs + Notifications so we capture the auto-created batch + ZIP cleanly
+                page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
+                page.wait_for_timeout(1200)
+                prev_batch_ids = set(
+                    page.evaluate(
+                        """() => Array.from(document.querySelectorAll('table tbody tr a[href*="/invoice_pack_logs/view/"]'))
+                          .map(a => (a.getAttribute('href').match(/\\/view\\/(\\d+)/)||[])[1]).filter(Boolean)"""
+                    )
+                )
+                prev_links = {x["href"] for x in _get_notification_links(page)}
+
+                # 1) Pack matched IDs on New Orders
+                new_url = f"{OMS_BASE}/orders/newOrders?filter={_channel_filter_qs(channel_id)}"
+                page.goto(new_url, wait_until="domcontentloaded", timeout=35000)
                 page.wait_for_timeout(1500)
-                _select_specific_ids_and_submit(page, target_set, "Download Documents")
-                page.wait_for_timeout(2000)
+                target_set = set(matched_ids)
+                packed_cnt = _select_specific_ids_and_submit(page, target_set, "Pack Orders")
+                print(f"Submitted Pack Orders for {packed_cnt} {channel_label} order(s); waiting for Pack/Batch sync...")
 
-            saved_files = _download_packing_docs(
-                ctx,
-                page,
-                prev_links,
-                channel_label=channel_label,
-                batch_name=batch_name,
-                run_tag=effective_tag,
-                wait_sec=75,
-            )
-            print(f"Saved {len(saved_files)} {channel_label} doc(s):", [str(x) for x in saved_files])
+                new_batch_id = ""
+                pack_done = False
+                deadline = time.time() + 75
+                while time.time() < deadline:
+                    page.wait_for_timeout(4000)
+                    if not new_batch_id:
+                        page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
+                        page.wait_for_timeout(1000)
+                        found_batches = page.evaluate(
+                            """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 10).map(tr => {
+                              const a = tr.querySelector('a[href*="/invoice_pack_logs/view/"]');
+                              const id = a ? ((a.getAttribute('href').match(/\\/view\\/(\\d+)/)||[])[1]||'') : '';
+                              const txt = (tr.innerText || '').replace(/\\s+/g, ' ').trim();
+                              return { id, txt };
+                            }).filter(x => x.id)"""
+                        )
+                        for fb in found_batches:
+                            if fb["id"] not in prev_batch_ids and any(k.lower() in fb["txt"].lower() for k in cfg["keywords"]):
+                                new_batch_id = fb["id"]
+                                nm = re.match(r"^([A-Za-z0-9_-]+)", fb["txt"])
+                                if nm:
+                                    batch_name = nm.group(1)
+                                break
 
-            # Refresh OMS KPI counts right after processing
-            try:
-                scan_all_channel_counts(page)
-            except Exception:
-                pass
+                    if new_batch_id:
+                        bstat = _read_batch_status(page, new_batch_id)
+                        print(f"Batch {batch_name} ({new_batch_id}) pack poll: {bstat}")
+                        if ("packed" in bstat.lower() or "ready to ship" in bstat.lower()) and not re.search(
+                            r"\bNew\s*:\s*[1-9]", bstat, re.I
+                        ):
+                            post_status = bstat
+                            pack_done = True
+                            break
 
-            ok_flag = bool(saved_files) and ("ready to ship" in post_status.lower() or "packed" in post_status.lower() or disp_cnt > 0)
-            _log_process_run(
-                channel_label=channel_label,
-                action=f"Packed & Dispatched {len(matched_ids)} order(s)",
-                count=len(matched_ids),
-                status="success" if ok_flag else "error",
-                message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}. Saved {len(saved_files)} file(s) to {target_drive_dir}.",
-                dry_run=False,
-            )
+                # 2) Dispatch ONLY this batch/matched IDs in packOrders -> moves Packed -> Ready to ship
+                pack_filter_qs = (
+                    urllib.parse.quote(json.dumps({"invoice_pack_log": {"0": new_batch_id}}, separators=(",", ":")))
+                    if new_batch_id
+                    else _channel_filter_qs(channel_id)
+                )
+                pack_url = f"{OMS_BASE}/orders/packOrders?filter={pack_filter_qs}"
+                page.goto(pack_url, wait_until="domcontentloaded", timeout=35000)
+                page.wait_for_timeout(1500)
+                disp_cnt = _select_specific_ids_and_submit(page, target_set, "Dispatch Orders")
+                if disp_cnt > 0:
+                    print(f"Submitted Dispatch Orders for {disp_cnt} {channel_label} order(s) (pack_done={pack_done})...")
+                    deadline_d = time.time() + 45
+                    while time.time() < deadline_d:
+                        page.wait_for_timeout(3000)
+                        if new_batch_id:
+                            post_status = _read_batch_status(page, new_batch_id)
+                            if "ready to ship" in post_status.lower() and not re.search(
+                                r"\bPacked\s*:\s*[1-9]", post_status, re.I
+                            ):
+                                break
+                        else:
+                            page.goto(pack_url, wait_until="domcontentloaded", timeout=35000)
+                            page.wait_for_timeout(1000)
+                            remaining = page.evaluate(
+                                """(ids) => Array.from(document.querySelectorAll('input.orders_cb_select'))
+                                  .filter(el => ids.includes(el.value)).length""",
+                                matched_ids,
+                            )
+                            if remaining == 0:
+                                post_status = f"Ready to ship : {disp_cnt}"
+                                break
+
+                # 3) Queue bulk ZIP download (batch view if created, else dispatchOrders)
+                if new_batch_id:
+                    doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() or disp_cnt > 0 else "Packed"
+                    page.goto(
+                        f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{new_batch_id}/{doc_stage}",
+                        wait_until="domcontentloaded",
+                        timeout=35000,
+                    )
+                    page.wait_for_timeout(2000)
+                else:
+                    disp_url = f"{OMS_BASE}/orders/dispatchOrders?filter={_channel_filter_qs(channel_id)}"
+                    page.goto(disp_url, wait_until="domcontentloaded", timeout=35000)
+                    page.wait_for_timeout(1500)
+                    _select_specific_ids_and_submit(page, target_set, "Download Documents")
+                    page.wait_for_timeout(2000)
+
+                saved_files = _download_packing_docs(
+                    ctx,
+                    page,
+                    prev_links,
+                    channel_label=channel_label,
+                    batch_name=batch_name,
+                    run_tag=effective_tag,
+                    wait_sec=75,
+                )
+                print(f"Saved {len(saved_files)} {channel_label} doc(s):", [str(x) for x in saved_files])
+
+                # Refresh OMS KPI counts right after processing
+                try:
+                    scan_all_channel_counts(page)
+                except Exception:
+                    pass
+
+                ok_flag = bool(saved_files) and ("ready to ship" in post_status.lower() or "packed" in post_status.lower() or disp_cnt > 0)
+                _log_process_run(
+                    channel_label=channel_label,
+                    action=f"Packed & Dispatched {len(matched_ids)} order(s)",
+                    count=len(matched_ids),
+                    status="success" if ok_flag else "error",
+                    message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}. Saved {len(saved_files)} file(s) to {target_drive_dir}.",
+                    dry_run=False,
+                )
         finally:
             close_portal_context(
                 browser,
@@ -571,8 +568,15 @@ def process_channel_orders(
                 cloud_object_name=OMS_OBJECT_NAME,
                 domain_filter="omsguru",
                 profile_dir=profile_dir,
-                persist_cloud=True,
+                persist_cloud=not bool(recover_ids),
             )
+
+    if recover_ids:
+        rc_rec = 0
+        for idx, rid in enumerate(recover_ids):
+            rtag = effective_tag if idx == 0 else f"{effective_tag}_{idx + 1}"
+            rc_rec = process_batch_id(rid, channel_label=channel_label, dry_run=False, run_tag=rtag)
+        return rc_rec
 
     try:
         from notify_ntfy import send_ntfy_card

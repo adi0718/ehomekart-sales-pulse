@@ -396,6 +396,44 @@ def _is_portfolio_check_due(min_interval_minutes: int = 115) -> bool:
         return True
 
 
+def _scan_budgeted_portfolios(page: Page) -> list[dict[str, Any]]:
+    return page.evaluate(
+        """() => {
+            const inputs = Array.from(document.querySelectorAll('input[aria-label="enter amount in ₹"]'))
+                .filter(inp => inp.readOnly || (inp.id || '').includes('currency_renderer_input'));
+            const nameLinks = Array.from(document.querySelectorAll('a'))
+                .map(a => ({ text: (a.innerText || '').trim(), r: a.getBoundingClientRect() }))
+                .filter(x => x.text && x.r.width > 0 && x.r.left < 500 && x.r.top > 250);
+            const statusEls = Array.from(document.querySelectorAll('span, div'))
+                .map(el => ({ text: (el.innerText || '').trim(), r: el.getBoundingClientRect() }))
+                .filter(x => x.r.width > 0 && x.r.left >= 300 && x.r.left <= 650 && x.r.top > 250 && x.text && x.text.length < 60 && !x.text.includes('\\n'));
+
+            return inputs.map((inp, idx) => {
+                const ir = inp.getBoundingClientRect();
+                let bestName = `Portfolio #${idx + 1}`;
+                let bestDy = 999;
+                for (const nl of nameLinks) {
+                    const dy = Math.abs(nl.r.top - ir.top);
+                    if (dy < 22 && dy < bestDy) {
+                        bestDy = dy;
+                        bestName = nl.text;
+                    }
+                }
+                const rowStatuses = statusEls
+                    .filter(s => Math.abs(s.r.top - ir.top) < 22)
+                    .map(s => s.text);
+                return {
+                    index: idx,
+                    inputId: inp.id || '',
+                    name: bestName,
+                    statuses: rowStatuses,
+                    value: (inp.value || '').trim(),
+                };
+            });
+        }"""
+    )
+
+
 def _run_portfolio_check_on_page(
     page: Page,
     *,
@@ -403,7 +441,7 @@ def _run_portfolio_check_on_page(
     dry_run: bool,
     record_log: bool,
 ) -> int:
-    """Navigate to Amazon Ads Portfolios page and boost any Out-of-budget portfolio cap by +₹300."""
+    """Navigate to Amazon Ads Portfolios page and boost any Out-of-budget / Not-delivering portfolio cap by +₹300."""
     rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
     action_desc = f"Increase out-of-budget portfolios by ₹{int(portfolio_inc)}"
     updated_names: list[str] = []
@@ -421,42 +459,7 @@ def _run_portfolio_check_on_page(
 
         ensure_target_account(page, TARGET_ACCOUNT)
 
-        rows = page.evaluate(
-            """() => {
-                const inputs = Array.from(document.querySelectorAll('input[aria-label="enter amount in ₹"]'))
-                    .filter(inp => inp.readOnly || (inp.id || '').includes('currency_renderer_input'));
-                const nameLinks = Array.from(document.querySelectorAll('a'))
-                    .map(a => ({ text: (a.innerText || '').trim(), r: a.getBoundingClientRect() }))
-                    .filter(x => x.text && x.r.width > 0 && x.r.left < 500 && x.r.top > 250);
-                const statusEls = Array.from(document.querySelectorAll('span, div'))
-                    .map(el => ({ text: (el.innerText || '').trim(), r: el.getBoundingClientRect() }))
-                    .filter(x => x.r.width > 0 && x.r.left >= 300 && x.r.left <= 650 && x.r.top > 250 && x.text && x.text.length < 60 && !x.text.includes('\\n'));
-
-                return inputs.map((inp, idx) => {
-                    const ir = inp.getBoundingClientRect();
-                    let bestName = `Portfolio #${idx + 1}`;
-                    let bestDy = 999;
-                    for (const nl of nameLinks) {
-                        const dy = Math.abs(nl.r.top - ir.top);
-                        if (dy < 22 && dy < bestDy) {
-                            bestDy = dy;
-                            bestName = nl.text;
-                        }
-                    }
-                    const rowStatuses = statusEls
-                        .filter(s => Math.abs(s.r.top - ir.top) < 22)
-                        .map(s => s.text);
-                    return {
-                        index: idx,
-                        inputId: inp.id || '',
-                        name: bestName,
-                        statuses: rowStatuses,
-                        value: (inp.value || '').trim(),
-                    };
-                });
-            }"""
-        )
-
+        rows = _scan_budgeted_portfolios(page)
         oob_rows = [
             r
             for r in rows
@@ -472,24 +475,33 @@ def _run_portfolio_check_on_page(
         total_hint = f" (of {total_portfolios_txt} total)" if total_portfolios_txt else ""
         print(f"[portfolio] Scanned {len(rows)} budgeted portfolios{total_hint}; OOB/not-delivering={len(oob_rows)}")
 
-        for r in oob_rows:
-            raw_val = str(r.get("value") or "").replace(",", "").strip()
+        oob_names = [str(r["name"]) for r in oob_rows]
+        for loop_idx, target_name in enumerate(oob_names):
+            # Re-scan fresh before editing subsequent rows in case Amazon Ads re-sorted the table after Save
+            fresh_rows = rows if loop_idx == 0 else _scan_budgeted_portfolios(page)
+            matched_row = next((x for x in fresh_rows if x.get("name") == target_name), None)
+            if not matched_row:
+                print(f"Portfolio '{target_name}' no longer present after table refresh; skipping.")
+                continue
+
+            raw_val = str(matched_row.get("value") or "").replace(",", "").strip()
             try:
                 old_amt = float(raw_val)
             except ValueError:
-                print(f"Skipping '{r['name']}' with unparseable budget '{raw_val}'")
+                print(f"Skipping '{target_name}' with unparseable budget '{raw_val}'")
                 continue
 
             new_amt = int(round(old_amt + portfolio_inc))
-            inp_id = str(r.get("inputId") or "")
+            inp_id = str(matched_row.get("inputId") or "")
             cell_loc = (
                 page.locator(f'[id="{inp_id}"]')
                 if inp_id
-                else page.locator('input[aria-label="enter amount in ₹"][readonly]').nth(int(r["index"]))
+                else page.locator('input[aria-label="enter amount in ₹"][readonly]').nth(int(matched_row["index"]))
             )
             cell_loc.scroll_into_view_if_needed()
+            page.wait_for_timeout(300)
             cell_loc.click()
-            page.wait_for_timeout(500)
+            page.wait_for_timeout(600)
 
             edit_id = inp_id.replace("currency_renderer_input", "currency-renderer-editable-input") if inp_id else ""
             edit_loc = (
@@ -497,7 +509,14 @@ def _run_portfolio_check_on_page(
                 if edit_id and edit_id != inp_id
                 else page.locator('input[aria-label="enter amount in ₹"]:not([readonly])').first
             )
-            edit_loc.wait_for(state="visible", timeout=8000)
+            try:
+                edit_loc.wait_for(state="visible", timeout=4000)
+            except PlaywrightTimeoutError:
+                # Retry click once if AG Grid cell activation missed during redraw
+                cell_loc.click(force=True)
+                edit_loc = page.locator('input[aria-label="enter amount in ₹"]:not([readonly])').first
+                edit_loc.wait_for(state="visible", timeout=8000)
+
             edit_loc.fill("")
             edit_loc.fill(str(new_amt))
             page.wait_for_timeout(300)
@@ -514,17 +533,17 @@ def _run_portfolio_check_on_page(
                 except Exception:
                     page.keyboard.press("Escape")
                     page.wait_for_timeout(400)
-                print(f"DRY RUN [portfolio]: '{r['name']}' ₹{int(old_amt)} -> ₹{new_amt}")
-                updated_names.append(f"{r['name']} (₹{int(old_amt)}→₹{new_amt})")
+                print(f"DRY RUN [portfolio]: '{target_name}' ₹{int(old_amt)} -> ₹{new_amt}")
+                updated_names.append(f"{target_name} (₹{int(old_amt)}→₹{new_amt})")
                 continue
 
             save_btn = page.get_by_role("button", name=re.compile(r"^Save$", re.I)).first
             save_btn.wait_for(state="visible", timeout=8000)
             save_btn.click()
             save_btn.wait_for(state="hidden", timeout=15000)
-            page.wait_for_timeout(1200)
-            print(f"SUCCESS [portfolio]: '{r['name']}' ₹{int(old_amt)} -> ₹{new_amt}")
-            updated_names.append(f"{r['name']} (₹{int(old_amt)}→₹{new_amt})")
+            page.wait_for_timeout(1500)
+            print(f"SUCCESS [portfolio]: '{target_name}' ₹{int(old_amt)} -> ₹{new_amt}")
+            updated_names.append(f"{target_name} (₹{int(old_amt)}→₹{new_amt})")
 
         ist_hhmm = now_ist().strftime("%I:%M %p IST").lstrip("0")
         if not oob_rows:
