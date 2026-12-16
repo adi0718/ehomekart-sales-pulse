@@ -59,6 +59,7 @@ jobs:
           fi
 
       - name: Run Seller Flex Picklist Bot
+        shell: ${{ runner.os == 'Windows' && 'cmd' || 'bash' }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

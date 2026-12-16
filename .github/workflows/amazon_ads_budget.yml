@@ -70,6 +70,7 @@ jobs:
           fi
 
       - name: Run Amazon Ads Budget Bot
+        shell: ${{ runner.os == 'Windows' && 'cmd' || 'bash' }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
