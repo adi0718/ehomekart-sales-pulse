@@ -73,6 +73,121 @@ function datesToArg(d) {
   };
 }
 
+const WORKFLOW_META = {
+  'sellerflex_pick.yml': { label: 'Seller Flex Picklist', category: 'orders' },
+  'oms_order_process.yml': { label: 'OMSGuru Order Pack', category: 'orders' },
+  'oms_sync.yml': { label: 'Portals & Sales Sync', category: 'orders' },
+  'amazon_ads_budget.yml': { label: 'Amazon Ads Bot', category: 'ads' },
+  'amazon_relogin.yml': { label: 'Remote Portal Re-Login', category: 'relogin' },
+};
+
+async function ghJson(githubPat, path) {
+  const resp = await fetch(`https://api.github.com/repos/${GITHUB_REPO}${path}`, {
+    headers: {
+      Authorization: `Bearer ${githubPat}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    },
+  });
+  if (!resp.ok) return null;
+  return resp.json().catch(() => null);
+}
+
+async function fetchLiveWorkflowRuns(githubPat) {
+  if (!githubPat) return { runs: [], runners: [] };
+  try {
+    const [runsData, runnersData] = await Promise.all([
+      ghJson(githubPat, '/actions/runs?per_page=10'),
+      ghJson(githubPat, '/actions/runners'),
+    ]);
+
+    const runners = Array.isArray(runnersData?.runners)
+      ? runnersData.runners.map((rn) => ({
+          name: rn.name,
+          status: rn.status,
+          busy: Boolean(rn.busy),
+        }))
+      : [];
+
+    const nowMs = Date.now();
+    const rawRuns = Array.isArray(runsData?.workflow_runs) ? runsData.workflow_runs : [];
+    const relevant = [];
+    for (const r of rawRuns) {
+      const wfFile = String(r.path || '').split('/').pop() || '';
+      const meta = WORKFLOW_META[wfFile];
+      if (!meta) continue;
+      relevant.push({ r, wfFile, meta });
+      if (relevant.length >= 8) break;
+    }
+
+    const detailCandidates = relevant
+      .filter(
+        ({ r }) =>
+          r.status !== 'completed' || nowMs - new Date(r.updated_at || r.created_at).getTime() < 3 * 60 * 1000
+      )
+      .slice(0, 4);
+    const detailMap = new Map();
+    await Promise.all(
+      detailCandidates.map(async ({ r }) => {
+        const jobsData = await ghJson(githubPat, `/actions/runs/${r.id}/jobs`);
+        const job = Array.isArray(jobsData?.jobs) ? jobsData.jobs[0] : null;
+        if (!job) return;
+        const rawSteps = Array.isArray(job.steps) ? job.steps : [];
+        const userSteps = rawSteps
+          .filter((st) => {
+            const nm = String(st.name || '');
+            return nm !== 'Set up job' && nm !== 'Complete job' && !nm.startsWith('Post ');
+          })
+          .map((st) => ({
+            name: st.name,
+            status: st.status,
+            conclusion: st.conclusion || null,
+          }));
+        const runningStep = userSteps.find((st) => st.status === 'in_progress');
+        const completedCount = userSteps.filter((st) => st.status === 'completed').length;
+        detailMap.set(r.id, {
+          runner_name: job.runner_name || null,
+          steps: userSteps,
+          completed_steps: completedCount,
+          total_steps: userSteps.length,
+          current_step:
+            runningStep?.name ||
+            (userSteps.length && completedCount === userSteps.length
+              ? 'Finished'
+              : userSteps[completedCount]?.name || null),
+        });
+      })
+    );
+
+    const runs = relevant.map(({ r, wfFile, meta }) => {
+      const detail = detailMap.get(r.id) || null;
+      return {
+        id: r.id,
+        workflow: wfFile,
+        label: meta.label,
+        category: meta.category,
+        display_title: r.display_title || r.name || meta.label,
+        status: r.status,
+        conclusion: r.conclusion || null,
+        event: r.event,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+        run_started_at: r.run_started_at || r.created_at,
+        html_url: r.html_url,
+        runner_name: detail?.runner_name || null,
+        current_step: detail?.current_step || null,
+        completed_steps: detail?.completed_steps ?? 0,
+        total_steps: detail?.total_steps ?? 0,
+        steps: detail?.steps || [],
+      };
+    });
+
+    return { runs, runners };
+  } catch {
+    return { runs: [], runners: [] };
+  }
+}
+
 async function dispatchWorkflow(githubPat, workflowFile, inputs = {}) {
   const resp = await fetch(
     `https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/${workflowFile}/dispatches`,
@@ -117,6 +232,25 @@ export default async function handler(req, res) {
   }
 
   if (req.method === 'GET') {
+    const reqUrl = String(req.url || '');
+    const wantLiveRuns = req.query?.live_runs === '1' || reqUrl.includes('live_runs=1');
+    const runsOnly = req.query?.runs_only === '1' || reqUrl.includes('runs_only=1');
+    if (wantLiveRuns) {
+      const [live, stored] = await Promise.all([
+        fetchLiveWorkflowRuns(githubPat),
+        runsOnly ? Promise.resolve(null) : readBucketJson(supabaseUrl, serviceKey, CONFIG_OBJECT_NAME, null),
+      ]);
+      return res.status(200).json({
+        ok: true,
+        hasGithubPat: Boolean(githubPat),
+        hasServiceKey: Boolean(serviceKey),
+        bucket: BUCKET_NAME,
+        runs: live.runs,
+        runners: live.runners,
+        serverTime: new Date().toISOString(),
+        ...(runsOnly ? {} : { config: mergeConfig(stored) }),
+      });
+    }
     const stored = await readBucketJson(supabaseUrl, serviceKey, CONFIG_OBJECT_NAME, null);
     return res.status(200).json({
       ok: true,
@@ -188,6 +322,8 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       action,
+      workflow: 'sellerflex_pick.yml',
+      dispatchedAt: new Date().toISOString(),
       message: isDry
         ? 'Triggered Seller Flex Dry Run on Office PC (~20s).'
         : `Triggered Seller Flex Picklist Activation (${dates}) on Office PC (~25s).`,
@@ -212,6 +348,8 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       action,
+      workflow: 'oms_order_process.yml',
+      dispatchedAt: new Date().toISOString(),
       message: 'Refreshing Seller Flex & OMSGuru available order counts on Office PC (~30s)...',
     });
   }
@@ -239,6 +377,8 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       action,
+      workflow: 'oms_order_process.yml',
+      dispatchedAt: new Date().toISOString(),
       message: `${dryRun === 'true' ? 'Dry-run check' : 'Instant process'} triggered for ${chLabel} (${dates}) on Office PC (~30s).`,
     });
   }
@@ -254,6 +394,8 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       action,
+      workflow: 'oms_sync.yml',
+      dispatchedAt: new Date().toISOString(),
       message: 'Triggered OMSGuru + Flipkart + Amazon SC sync & KPI refresh on Office PC (~40s).',
     });
   }
@@ -279,6 +421,8 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       action,
+      workflow: 'amazon_ads_budget.yml',
+      dispatchedAt: new Date().toISOString(),
       message: `Instant override triggered: ${labels[mode]} on Office PC (~30–60s). Live log will update automatically.`,
     });
   }

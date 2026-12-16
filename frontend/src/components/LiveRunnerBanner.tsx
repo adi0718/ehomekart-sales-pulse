@@ -1,0 +1,470 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Cpu,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import type { AdsBudgetLog } from '../types';
+
+export interface ActiveTriggerHint {
+  key: string;
+  label: string;
+  workflow?: string;
+  startedAt: number;
+}
+
+interface WorkflowStep {
+  name: string;
+  status: string;
+  conclusion: string | null;
+}
+
+interface LiveWorkflowRun {
+  id: number;
+  workflow: string;
+  label: string;
+  category: string;
+  display_title: string;
+  status: string;
+  conclusion: string | null;
+  event: string;
+  created_at: string;
+  updated_at: string;
+  run_started_at: string;
+  html_url: string;
+  runner_name: string | null;
+  current_step: string | null;
+  completed_steps: number;
+  total_steps: number;
+  steps: WorkflowStep[];
+}
+
+interface LiveRunnerInfo {
+  name: string;
+  status: string;
+  busy: boolean;
+}
+
+interface LiveRunnerBannerProps {
+  session: Session | null;
+  isDemoMode: boolean;
+  category: 'orders' | 'ads';
+  activeTrigger: ActiveTriggerHint | null;
+  latestLog: AdsBudgetLog | null;
+  onRunSettled?: () => void;
+  onClearTrigger?: () => void;
+}
+
+function formatElapsed(secTotal: number): string {
+  const s = Math.max(0, Math.floor(secTotal));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m > 0 ? `${m}m ${String(r).padStart(2, '0')}s` : `${r}s`;
+}
+
+export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
+  session,
+  isDemoMode,
+  category,
+  activeTrigger,
+  latestLog,
+  onRunSettled,
+  onClearTrigger,
+}) => {
+  const [runs, setRuns] = useState<LiveWorkflowRun[]>([]);
+  const [runners, setRunners] = useState<LiveRunnerInfo[]>([]);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [dismissedRunId, setDismissedRunId] = useState<number | null>(null);
+  const [isChecking, setIsChecking] = useState<boolean>(false);
+
+  const prevActiveIdsRef = useRef<Set<number>>(new Set());
+  const settleCallbackRef = useRef(onRunSettled);
+  settleCallbackRef.current = onRunSettled;
+
+  const relevantRuns = useMemo(
+    () => runs.filter((r) => r.category === category || r.workflow === activeTrigger?.workflow),
+    [runs, category, activeTrigger]
+  );
+
+  const activeRuns = useMemo(
+    () => relevantRuns.filter((r) => r.status !== 'completed'),
+    [relevantRuns]
+  );
+
+  const recentCompletedRun = useMemo(() => {
+    if (activeRuns.length > 0) return null;
+    const candidate = relevantRuns.find((r) => r.status === 'completed');
+    if (!candidate) return null;
+    if (candidate.id === dismissedRunId) return null;
+    const finishedAt = new Date(candidate.updated_at || candidate.created_at).getTime();
+    const ageSec = (nowMs - finishedAt) / 1000;
+    const matchesTrigger =
+      activeTrigger &&
+      (!activeTrigger.workflow || candidate.workflow === activeTrigger.workflow) &&
+      new Date(candidate.created_at).getTime() >= activeTrigger.startedAt - 15000;
+    if (matchesTrigger || ageSec <= 75) return candidate;
+    return null;
+  }, [activeRuns.length, relevantRuns, dismissedRunId, nowMs, activeTrigger]);
+
+  const fetchLive = useCallback(async () => {
+    if (isDemoMode || !session?.access_token) return;
+    setIsChecking(true);
+    try {
+      const resp = await fetch('/api/order-actions?live_runs=1&runs_only=1', {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => null);
+      if (!data?.ok) return;
+      const nextRuns: LiveWorkflowRun[] = Array.isArray(data.runs) ? data.runs : [];
+      const nextRunners: LiveRunnerInfo[] = Array.isArray(data.runners) ? data.runners : [];
+
+      const stillActive = new Set(
+        nextRuns.filter((r) => r.status !== 'completed').map((r) => r.id)
+      );
+      let justCompleted = false;
+      for (const prevId of prevActiveIdsRef.current) {
+        if (!stillActive.has(prevId)) {
+          justCompleted = true;
+          break;
+        }
+      }
+      prevActiveIdsRef.current = stillActive;
+
+      setRuns(nextRuns);
+      setRunners(nextRunners);
+      if (justCompleted) {
+        settleCallbackRef.current?.();
+      }
+    } catch {
+      // ignore transient network blip
+    } finally {
+      setIsChecking(false);
+    }
+  }, [isDemoMode, session]);
+
+  // Immediate fetch when mounted or when a button trigger fires
+  useEffect(() => {
+    fetchLive();
+    if (!activeTrigger) return;
+    const t1 = setTimeout(fetchLive, 1500);
+    const t2 = setTimeout(fetchLive, 3500);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [fetchLive, activeTrigger]);
+
+  // Clear dismissed run when a new trigger starts
+  useEffect(() => {
+    if (activeTrigger) setDismissedRunId(null);
+  }, [activeTrigger]);
+
+  const isExpectingTriggerRun = Boolean(
+    activeTrigger &&
+      nowMs - activeTrigger.startedAt < 90000 &&
+      !relevantRuns.some(
+        (r) =>
+          (!activeTrigger.workflow || r.workflow === activeTrigger.workflow) &&
+          new Date(r.created_at).getTime() >= activeTrigger.startedAt - 15000 &&
+          r.status === 'completed'
+      )
+  );
+
+  const isFastPolling = activeRuns.length > 0 || isExpectingTriggerRun;
+
+  // Poll GitHub Actions status fast (2.5s) while busy, slow (20s) while idle
+  useEffect(() => {
+    if (isDemoMode || !session?.access_token) return;
+    const intervalMs = isFastPolling ? 2500 : 20000;
+    const timer = setInterval(fetchLive, intervalMs);
+    return () => clearInterval(timer);
+  }, [fetchLive, isDemoMode, session, isFastPolling]);
+
+  // 1s live elapsed clock tick while active or recently finished
+  useEffect(() => {
+    if (!isFastPolling && !recentCompletedRun) return;
+    const tick = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [isFastPolling, recentCompletedRun]);
+
+  if (isDemoMode || !session?.access_token) return null;
+
+  const onlineRunners = runners.filter((r) => r.status === 'online');
+  const waitingForInitialGithubRow =
+    isExpectingTriggerRun &&
+    activeRuns.length === 0 &&
+    !recentCompletedRun &&
+    activeTrigger;
+
+  const showExpandedCard =
+    activeRuns.length > 0 || Boolean(waitingForInitialGithubRow) || Boolean(recentCompletedRun);
+
+  return (
+    <div className="space-y-2">
+      {/* Compact Live Office PC Worker Strip (always shows runner status) */}
+      <div className="bg-slate-50/90 rounded-xl border border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+            <Cpu className="w-3.5 h-3.5 text-slate-500" />
+            Office PC Runners:
+          </span>
+          {runners.length === 0 ? (
+            <span className="text-slate-500">Checking status...</span>
+          ) : (
+            runners.map((rn) => (
+              <span
+                key={rn.name}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold font-mono-num border ${
+                  rn.status !== 'online'
+                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                    : rn.busy
+                    ? 'bg-amber-50 text-amber-800 border-amber-300'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    rn.status !== 'online'
+                      ? 'bg-rose-500'
+                      : rn.busy
+                      ? 'bg-amber-500 animate-ping'
+                      : 'bg-emerald-500'
+                  }`}
+                />
+                {rn.name}:{' '}
+                {rn.status !== 'online' ? 'Offline' : rn.busy ? 'Running Job' : 'Ready'}
+              </span>
+            ))
+          )}
+          {onlineRunners.length === 0 && runners.length > 0 && (
+            <span className="text-rose-700 font-semibold">
+              (Office PC appears offline — jobs will wait in queue until PC wakes)
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={fetchLive}
+          disabled={isChecking}
+          className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer disabled:opacity-50"
+          title="Check live GitHub Actions / Office PC queue right now"
+        >
+          <RefreshCw className={`w-3 h-3 ${isChecking ? 'animate-spin' : ''}`} />
+          <span>{isChecking ? 'Checking...' : 'Check Live Status'}</span>
+        </button>
+      </div>
+
+      {/* Live Job Progress Tracker Card (visible whenever triggered, running, or just completed) */}
+      {showExpandedCard && (
+        <div className="space-y-2">
+          {waitingForInitialGithubRow && activeTrigger && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/90 px-4 py-3 text-xs text-blue-950 shadow-2xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-bold">
+                  <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+                  <span>{activeTrigger.label}</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">
+                    Dispatching to Office PC...
+                  </span>
+                </div>
+                <span className="font-mono-num text-[11px] font-semibold text-blue-700">
+                  Elapsed: {formatElapsed((nowMs - activeTrigger.startedAt) / 1000)}
+                </span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-blue-100 overflow-hidden">
+                <div className="h-full w-1/3 bg-blue-500 rounded-full animate-pulse" />
+              </div>
+              <div className="text-[11px] text-blue-800">
+                Signal sent to GitHub Actions — waiting ~2–5s for Office PC runner pickup...
+              </div>
+            </div>
+          )}
+
+          {activeRuns.map((run) => {
+            const startedMs = new Date(run.run_started_at || run.created_at).getTime();
+            const elapsedSec = Math.max(0, (nowMs - startedMs) / 1000);
+            const isQueued = run.status === 'queued' || run.status === 'waiting';
+            const totalSteps = Math.max(run.total_steps || 0, 1);
+            const pct = isQueued
+              ? 12
+              : Math.min(95, Math.round(((run.completed_steps + 0.5) / totalSteps) * 100));
+
+            return (
+              <div
+                key={run.id}
+                className={`rounded-xl border px-4 py-3 text-xs shadow-2xs space-y-2 ${
+                  isQueued
+                    ? 'border-amber-200 bg-amber-50/90 text-amber-950'
+                    : 'border-blue-200 bg-blue-50/90 text-blue-950'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 font-bold">
+                    <Loader2
+                      className={`w-4 h-4 animate-spin shrink-0 ${
+                        isQueued ? 'text-amber-600' : 'text-blue-600'
+                      }`}
+                    />
+                    <span>{run.label}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        isQueued
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-blue-100 text-blue-800'
+                      }`}
+                    >
+                      {isQueued
+                        ? 'Queued · Waiting for Office PC...'
+                        : `Running on ${run.runner_name || 'Office PC'}`}
+                    </span>
+                    {!isQueued && run.total_steps > 0 && (
+                      <span className="font-mono-num text-[11px] font-semibold text-blue-700">
+                        Step {Math.min(run.completed_steps + 1, run.total_steps)}/{run.total_steps}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono-num text-[11px] font-bold">
+                      {formatElapsed(elapsedSec)}
+                    </span>
+                    <a
+                      href={run.html_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold underline opacity-80 hover:opacity-100"
+                    >
+                      Logs <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+
+                {/* Progress Bar */}
+                <div
+                  className={`w-full h-1.5 rounded-full overflow-hidden ${
+                    isQueued ? 'bg-amber-100' : 'bg-blue-100'
+                  }`}
+                >
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${
+                      isQueued ? 'bg-amber-500 animate-pulse' : 'bg-blue-600'
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+
+                {/* Live Step Chips */}
+                {run.steps.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    {run.steps.map((st, idx) => {
+                      const done = st.status === 'completed';
+                      const active = st.status === 'in_progress';
+                      return (
+                        <span
+                          key={`${st.name}-${idx}`}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium border ${
+                            done
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : active
+                              ? 'bg-white text-blue-900 border-blue-400 font-bold shadow-2xs'
+                              : 'bg-white/60 text-slate-500 border-slate-200'
+                          }`}
+                        >
+                          {done ? '✓' : active ? '⟳' : '○'} {st.name}
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-[11px] opacity-80">
+                    {isQueued
+                      ? 'Waiting for runner pickup on Office PC...'
+                      : 'Executing automation script on Office PC...'}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {recentCompletedRun && (() => {
+            const isOk = recentCompletedRun.conclusion === 'success';
+            const startedMs = new Date(
+              recentCompletedRun.run_started_at || recentCompletedRun.created_at
+            ).getTime();
+            const finishedMs = new Date(
+              recentCompletedRun.updated_at || recentCompletedRun.created_at
+            ).getTime();
+            const durSec = Math.max(1, (finishedMs - startedMs) / 1000);
+            const logMatchesRecent =
+              latestLog &&
+              new Date(latestLog.run_at).getTime() >=
+                new Date(recentCompletedRun.created_at).getTime() - 10000;
+
+            return (
+              <div
+                className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shadow-2xs ${
+                  isOk
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                    : 'border-rose-200 bg-rose-50 text-rose-900'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  {isOk ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  )}
+                  <span className="font-bold">{recentCompletedRun.label}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      isOk
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-rose-100 text-rose-800'
+                    }`}
+                  >
+                    {isOk ? 'Completed' : `Finished (${recentCompletedRun.conclusion || 'error'})`} on{' '}
+                    {recentCompletedRun.runner_name || 'Office PC'} in {formatElapsed(durSec)}
+                  </span>
+                  {logMatchesRecent && latestLog && (
+                    <span className="text-[11px] opacity-90">
+                      — {latestLog.budget_action}: {latestLog.message || latestLog.account_name}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <a
+                    href={recentCompletedRun.html_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold underline opacity-80 hover:opacity-100"
+                  >
+                    Run Log <ExternalLink className="w-3 h-3" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedRunId(recentCompletedRun.id);
+                      onClearTrigger?.();
+                    }}
+                    className="p-0.5 rounded hover:bg-black/5 cursor-pointer"
+                    title="Dismiss"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -517,10 +517,38 @@ def run_pick_bot(
                 except Exception as exc:
                     print(f"Warning activating {label}: {exc}")
 
-            # Refresh Active count
-            if activated_count > 0 and active_tab.count() > 0:
+            # Refresh post-activation Create counts for KPI snapshot + Active count
+            if activated_count > 0:
                 try:
                     page.wait_for_timeout(1500)
+                    post_cards = parse_all_date_cards(page).get("dateCards") or []
+                    if post_cards:
+                        p_today = sum(c["available"] for c in post_cards if c["kind"] == "today")
+                        p_tmr = sum(c["available"] for c in post_cards if c["kind"] == "tomorrow")
+                        p_fut = sum(c["available"] for c in post_cards if c["kind"] == "future")
+                        p_pre = max((c["available"] for c in post_cards if c["kind"] == "prepull"), default=0)
+                        update_order_kpi_snapshot(
+                            "sellerflex",
+                            {
+                                "updated_at": now_ist().isoformat(),
+                                "node": node_name,
+                                "today": p_today,
+                                "tomorrow": p_tmr,
+                                "future": max(p_fut, p_pre),
+                                "prepull": p_pre,
+                                "total": p_today + p_tmr + max(p_fut, p_pre),
+                                "future_dates": [
+                                    {"title": c["title"], "toBePicked": c["toBePicked"], "available": c["available"]}
+                                    for c in post_cards
+                                    if c["kind"] == "future"
+                                ],
+                            },
+                        )
+                except Exception:
+                    pass
+
+            if activated_count > 0 and active_tab.count() > 0:
+                try:
                     active_tab.click(timeout=5000)
                     page.wait_for_timeout(1200)
                     active_pick_summary = f"Active pick lists: {page.locator('table tbody tr').count()}"

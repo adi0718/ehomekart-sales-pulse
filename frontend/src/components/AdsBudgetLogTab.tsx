@@ -16,6 +16,7 @@ import {
   Briefcase,
 } from 'lucide-react';
 import type { AdsBudgetLog } from '../types';
+import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
 
 interface AdsBudgetLogTabProps {
   logs: AdsBudgetLog[];
@@ -69,6 +70,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const [pendingRunMode, setPendingRunMode] = useState<'boost' | 'portfolio' | 'reset' | null>(null);
   const [pendingBaselineId, setPendingBaselineId] = useState<number>(0);
   const [overrideMsg, setOverrideMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
@@ -105,8 +107,19 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       if (!confirmed) return;
     }
     const maxIdBefore = logs.reduce((m, l) => Math.max(m, l.id || 0), 0);
+    const labelMap = {
+      boost: 'Out-of-Budget Boost',
+      portfolio: 'Portfolio Check (+₹300)',
+      reset: 'Midnight Reset (₹100)',
+    };
     setBusyMode(mode);
     setOverrideMsg(null);
+    setActiveTrigger({
+      key: `ads_${mode}`,
+      label: labelMap[mode],
+      workflow: 'amazon_ads_budget.yml',
+      startedAt: Date.now(),
+    });
     try {
       const resp = await fetch('/api/order-actions', {
         method: 'POST',
@@ -118,6 +131,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
+        setActiveTrigger(null);
         setOverrideMsg({
           tone: 'err',
           text: data?.message || data?.error || `Failed (HTTP ${resp.status})`,
@@ -141,6 +155,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         }
       }, 5000);
     } catch (err: unknown) {
+      setActiveTrigger(null);
       setOverrideMsg({
         tone: 'err',
         text: err instanceof Error ? err.message : 'Network error triggering Ads Bot.',
@@ -515,6 +530,18 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             </button>
           </div>
         )}
+
+        <div className="mt-2.5">
+          <LiveRunnerBanner
+            session={session ?? null}
+            isDemoMode={isDemoMode}
+            category="ads"
+            activeTrigger={activeTrigger}
+            latestLog={latestLog}
+            onRunSettled={() => onRefreshLogs?.()}
+            onClearTrigger={() => setActiveTrigger(null)}
+          />
+        </div>
       </section>
 
       {/* Activity Log of the Day */}

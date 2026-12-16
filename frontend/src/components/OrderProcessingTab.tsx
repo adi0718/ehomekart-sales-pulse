@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   AlertTriangle,
@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AdsBudgetLog } from '../types';
+import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
 import {
   formatIstDateShort,
   formatIstTime,
@@ -181,8 +182,12 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   });
   const [hasGithubPat, setHasGithubPat] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [pendingBaselineId, setPendingBaselineId] = useState<number>(0);
   const [dirtySchedule, setDirtySchedule] = useState<boolean>(false);
   const [actionBanner, setActionBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const loadConfig = useCallback(async () => {
     if (isDemoMode || !session?.access_token) return;
@@ -204,6 +209,33 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     loadConfig();
   }, [loadConfig]);
 
+  const latestLogId = logs[0]?.id || 0;
+  useEffect(() => {
+    // Keep KPI cards synced whenever a new Realtime log row lands
+    if (latestLogId > 0) {
+      loadConfig();
+    }
+    if (!pendingAction) return;
+    const newer = logs.find((l) => l.id > pendingBaselineId);
+    if (newer) {
+      setPendingAction(null);
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      setActionBanner({
+        tone: newer.status === 'error' ? 'err' : 'ok',
+        text: `Completed: ${newer.account_name} — ${newer.message || newer.budget_action}`,
+      });
+    }
+  }, [latestLogId, logs, pendingAction, pendingBaselineId, loadConfig]);
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    };
+  }, []);
+
   const callOrderApi = async (
     actionKey: string,
     payload: Record<string, unknown>,
@@ -213,8 +245,32 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       setActionBanner({ tone: 'err', text: 'Sign in with live Supabase mode to trigger Office PC actions.' });
       return;
     }
+    const maxIdBefore = logs.reduce((m, l) => Math.max(m, l.id || 0), 0);
     setBusyAction(actionKey);
     if (!opts?.silentBanner) setActionBanner(null);
+
+    const guessWorkflow = (key: string) => {
+      if (key.startsWith('sellerflex')) return 'sellerflex_pick.yml';
+      if (key === 'oms_sync') return 'oms_sync.yml';
+      return 'oms_order_process.yml';
+    };
+    const friendlyLabel = (key: string, p: Record<string, unknown>) => {
+      if (key === 'sellerflex_activate') return 'Activate Seller Flex Picklist';
+      if (key === 'refresh_counts') return 'Refresh Available Counts';
+      if (key === 'oms_sync') return 'Sync Portals & Sales';
+      const ch = String(p.channel || '').toUpperCase();
+      return p.dry_run ? `Dry-Run Test (${ch})` : `Process ${ch} Orders`;
+    };
+    const startedNow = Date.now();
+    if (actionKey !== 'save_config') {
+      setActiveTrigger({
+        key: actionKey,
+        label: friendlyLabel(actionKey, payload),
+        workflow: guessWorkflow(actionKey),
+        startedAt: startedNow,
+      });
+    }
+
     try {
       const resp = await fetch('/api/order-actions', {
         method: 'POST',
@@ -226,26 +282,48 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
+        if (actionKey !== 'save_config') setActiveTrigger(null);
         setActionBanner({
           tone: 'err',
           text: data?.message || data?.error || `Request failed (HTTP ${resp.status})`,
         });
         return;
       }
+      if (actionKey !== 'save_config' && data?.workflow) {
+        setActiveTrigger({
+          key: actionKey,
+          label: friendlyLabel(actionKey, payload),
+          workflow: String(data.workflow),
+          startedAt: startedNow,
+        });
+      }
       if (data?.config) {
         setConfig(data.config);
         setDirtySchedule(false);
       }
-      if (!opts?.silentBanner) {
-        setActionBanner({ tone: 'ok', text: data?.message || 'Done.' });
+      if (!opts?.silentBanner && data?.message) {
+        setActionBanner({ tone: 'ok', text: data.message });
       }
       if (actionKey !== 'save_config') {
-        setTimeout(() => {
+        setPendingBaselineId(maxIdBefore);
+        setPendingAction(actionKey);
+        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+        let ticks = 0;
+        pollTimerRef.current = setInterval(() => {
+          ticks += 1;
           onRefreshLogs();
           loadConfig();
-        }, 3000);
+          if (ticks >= 32) {
+            if (pollTimerRef.current) {
+              clearInterval(pollTimerRef.current);
+              pollTimerRef.current = null;
+            }
+            setPendingAction(null);
+          }
+        }, 5000);
       }
     } catch (err: unknown) {
+      if (actionKey !== 'save_config') setActiveTrigger(null);
       setActionBanner({
         tone: 'err',
         text: err instanceof Error ? err.message : 'Network error.',
@@ -404,6 +482,19 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           </button>
         </div>
       </div>
+
+      <LiveRunnerBanner
+        session={session}
+        isDemoMode={isDemoMode}
+        category="orders"
+        activeTrigger={activeTrigger}
+        latestLog={logs[0] || null}
+        onRunSettled={() => {
+          onRefreshLogs();
+          loadConfig();
+        }}
+        onClearTrigger={() => setActiveTrigger(null)}
+      />
 
       {actionBanner && (
         <div
