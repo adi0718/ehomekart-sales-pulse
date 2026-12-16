@@ -40,10 +40,10 @@ from amazon_session_store import (
     update_order_kpi_snapshot,
 )
 from drive_docs import (
+    emit_delta_print_packet,
     get_channel_dir,
     is_cloud_drive_mounted,
     make_run_timestamp,
-    rebuild_daily_merged_pdfs,
     save_channel_doc,
 )
 from profile_lock import ProfileLock
@@ -267,8 +267,9 @@ def _audit_and_recover_docs(
     date_ist: str,
     target_drive_dir: Path,
     oms_new_shipment_ids: set[str] | None = None,
+    emit_packet: bool = True,
 ) -> dict[str, Any]:
-    """Verify saved label/invoice docs per Shipment ID against expected/picklist orders; fallback to Seller Flex & rebuild daily merged PDFs."""
+    """Verify saved label/invoice docs per Shipment ID, fallback to Seller Flex if short, and emit immutable TO_PRINT delta packets."""
     counts = count_saved_docs(saved_files)
     lbl_pg = counts["label_pages"]
     inv_pg = counts["invoice_pages"]
@@ -352,19 +353,29 @@ def _audit_and_recover_docs(
             )
         sf_errors = list(sf_res.get("errors") or [])
 
-    if not needs_sf_fallback and oms_short == 0 and lbl_pg >= max(1, final_expected):
-        batches_dir = target_drive_dir if target_drive_dir.name == "_batches" else (target_drive_dir / "_batches")
-        if batches_dir.exists():
-            for old_sf in batches_dir.glob(f"*{batch_name}_SellerFlex_*"):
-                try:
-                    old_sf.unlink()
-                except Exception:
-                    pass
-
-    try:
-        rebuild_daily_merged_pdfs(date_ist=date_ist)
-    except Exception as merge_exc:
-        print(f"Note: daily PDF merge skipped ({merge_exc})")
+    delta_info: dict[str, Any] = {}
+    delta_note = ""
+    if emit_packet:
+        try:
+            delta_info = emit_delta_print_packet(
+                channel_name=channel_label,
+                raw_paths=saved_files,
+                date_ist=date_ist,
+                run_tag=run_tag,
+            )
+            em_names = [p.name for p in (delta_info.get("emitted_files") or [])]
+            skip_n = int(delta_info.get("skipped_duplicate_pages") or 0)
+            if em_names:
+                delta_note = (
+                    f" TO_PRINT (+{delta_info.get('label_pages', 0)} lbl/+{delta_info.get('invoice_pages', 0)} inv"
+                    + (f", skipped {skip_n} dup" if skip_n else "")
+                    + f"): {', '.join(em_names)}."
+                )
+            else:
+                delta_note = f" TO_PRINT: 0 new docs (skipped {skip_n} already emitted)."
+            print(delta_note.strip())
+        except Exception as emit_exc:
+            print(f"Note: delta TO_PRINT packet skipped ({emit_exc})")
 
     drive_mounted = is_cloud_drive_mounted()
     drive_warn = "" if drive_mounted else " WARNING: Google Drive unmounted — saved locally only!"
@@ -389,10 +400,11 @@ def _audit_and_recover_docs(
         "expected": final_expected,
         "label_pages": lbl_pg,
         "invoice_pages": inv_pg,
-        "summary": audit_summary + sf_note + drive_warn,
+        "summary": audit_summary + sf_note + delta_note + drive_warn,
         "saved_files": saved_files,
         "target_drive_dir": target_drive_dir,
         "drive_mounted": drive_mounted,
+        "delta": delta_info,
     }
 
 
@@ -1128,6 +1140,7 @@ def process_batch_id(
     channel_label: str = "Amazon Flex",
     dry_run: bool = False,
     run_tag: str | None = None,
+    defer_emit_collector: list[Path] | None = None,
 ) -> int:
     run_dt = now_ist()
     day_str = run_dt.strftime("%Y-%m-%d")
@@ -1377,8 +1390,11 @@ def process_batch_id(
         date_ist=day_str,
         target_drive_dir=target_drive_dir,
         oms_new_shipment_ids=oms_new_shipment_ids,
+        emit_packet=(defer_emit_collector is None),
     )
     saved_files = audit_result["saved_files"]
+    if defer_emit_collector is not None and saved_files:
+        defer_emit_collector.extend(saved_files)
     processed_orders = audit_result["expected"]
     print(f"Saved {len(saved_files)} document(s) to Drive:", [str(p) for p in saved_files])
 
@@ -1571,10 +1587,29 @@ def main() -> None:
                         dry_run=args.dry_run,
                     )
                 else:
+                    collector: list[Path] | None = [] if len(batches) > 1 else None
                     for b in batches:
-                        rc = process_batch_id(b["batch_id"], channel_label="Amazon Flex", dry_run=args.dry_run, run_tag=batch_run_tag)
+                        rc = process_batch_id(
+                            b["batch_id"],
+                            channel_label="Amazon Flex",
+                            dry_run=args.dry_run,
+                            run_tag=batch_run_tag,
+                            defer_emit_collector=collector,
+                        )
                         if rc != 0:
                             overall_rc = rc
+                    if collector:
+                        delta = emit_delta_print_packet(
+                            channel_name="Amazon Flex",
+                            raw_paths=collector,
+                            date_ist=now_ist().strftime("%Y-%m-%d"),
+                            run_tag=batch_run_tag,
+                        )
+                        print(
+                            f"Consolidated {len(batches)} Flex batch(es) into TO_PRINT: "
+                            f"+{delta['label_pages']} lbl, +{delta['invoice_pages']} inv "
+                            f"(skipped {delta['skipped_duplicate_pages']} dup) -> {[p.name for p in delta['emitted_files']]}"
+                        )
             else:
                 rc = process_channel_orders(
                     ch_key,
