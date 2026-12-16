@@ -33,12 +33,12 @@ jobs:
           cache: 'pip'
           cache-dependency-path: 'scraper/cloud_relogin.py'
 
-      - name: Cache noVNC static UI
-        id: novnc-cache
+      - name: Cache noVNC and VNC debs
+        id: relogin-cache
         uses: actions/cache@v4
         with:
-          path: /tmp/novnc-release
-          key: novnc-v1.5.0
+          path: /tmp/relogin-cache
+          key: relogin-tools-${{ runner.os }}-v1
 
       - name: Fast install remote screen dependencies
         run: |
@@ -46,20 +46,29 @@ jobs:
           if [ ! -x /usr/bin/google-chrome ]; then
             playwright install chromium --with-deps
           fi
-          if [ ! -f /tmp/novnc-release/vnc.html ]; then
-            mkdir -p /tmp/novnc-release
+
+          mkdir -p /tmp/relogin-cache/novnc /tmp/relogin-cache/debs
+          if [ ! -f /tmp/relogin-cache/novnc/vnc.html ]; then
             curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.5.0.tar.gz -o /tmp/novnc.tgz
-            tar -xzf /tmp/novnc.tgz -C /tmp/novnc-release --strip-components=1
-          fi
-          MISSING_APT=""
-          command -v Xvfb >/dev/null 2>&1 || MISSING_APT="$MISSING_APT xvfb"
-          command -v x11vnc >/dev/null 2>&1 || MISSING_APT="$MISSING_APT x11vnc"
-          if [ -n "$MISSING_APT" ]; then
-            sudo apt-get update -qq -o Acquire::Languages=none
-            sudo apt-get install -y -qq --no-install-recommends $MISSING_APT
+            tar -xzf /tmp/novnc.tgz -C /tmp/relogin-cache/novnc --strip-components=1
           fi
 
-      - name: Start virtual display + multi-tunnel & wait for login
+          NEED_APT=0
+          command -v Xvfb >/dev/null 2>&1 || NEED_APT=1
+          command -v x11vnc >/dev/null 2>&1 || NEED_APT=1
+          if [ "$NEED_APT" = "1" ]; then
+            if ls /tmp/relogin-cache/debs/*.deb >/dev/null 2>&1; then
+              sudo dpkg -i /tmp/relogin-cache/debs/*.deb >/dev/null 2>&1 || true
+            fi
+            if ! command -v Xvfb >/dev/null 2>&1 || ! command -v x11vnc >/dev/null 2>&1; then
+              sudo apt-get update -qq -o Acquire::Languages=none
+              sudo apt-get install -y -qq --no-install-recommends -o Dir::Cache::archives=/tmp/relogin-cache/debs xvfb x11vnc
+              sudo apt-get clean || true
+              ls -1 /var/cache/apt/archives/*.deb >/dev/null 2>&1 || true
+            fi
+          fi
+
+      - name: Start virtual display + verified tunnel & wait for login
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -73,33 +82,48 @@ jobs:
 
           x11vnc -display :99 -passwd "$VNC_PASS" -forever -shared -rfbport 5900 -bg -o /tmp/x11vnc.log
           rm -rf /tmp/novnc_web
-          cp -r /tmp/novnc-release /tmp/novnc_web
+          cp -r /tmp/relogin-cache/novnc /tmp/novnc_web
           cp scraper/novnc_mobile.html /tmp/novnc_web/mobile.html
           websockify --web=/tmp/novnc_web 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
           WS_PID=$!
 
+          verify_tunnel() {
+            local url="$1"
+            for k in $(seq 1 4); do
+              local code
+              code=$(curl -sk -o /dev/null -w "%{http_code}" --max-time 4 "${url}/mobile.html" || true)
+              if [ "$code" = "200" ]; then
+                return 0
+              fi
+              sleep 1
+            done
+            return 1
+          }
+
           TUNNEL_URL=""
           TUNNEL_PID=""
 
-          # 1) Primary: pinggy.io SSH HTTPS+WSS tunnel (instant, no rate-limit 429)
-          ssh -T -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -o ServerAliveInterval=25 -R0:localhost:6080 qr@a.pinggy.io >/tmp/pinggy.log 2>&1 &
+          # 1) Primary: localhost.run SSH tunnel (instant, zero binary download, WebSocket supported)
+          script -q -c "ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -o ServerAliveInterval=25 -R 80:localhost:6080 nokey@localhost.run" /dev/null >/tmp/lhr.log 2>&1 &
           TUNNEL_PID=$!
-          for i in $(seq 1 12); do
-            TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.pinggy\.(link|io)' /tmp/pinggy.log | head -n 1 || true)
-            if [ -n "$TUNNEL_URL" ]; then
+          for i in $(seq 1 10); do
+            CANDIDATE=$(grep -oE 'https://[a-zA-Z0-9-]+\.lhr\.life' /tmp/lhr.log | head -n 1 || true)
+            if [ -n "$CANDIDATE" ] && verify_tunnel "$CANDIDATE"; then
+              TUNNEL_URL="$CANDIDATE"
               break
             fi
             sleep 1
           done
 
-          # 2) Fallback: localhost.run SSH HTTPS+WSS tunnel
+          # 2) Fallback: pinggy.io SSH tunnel (strictly *.pinggy.link, never dashboard.pinggy.io)
           if [ -z "$TUNNEL_URL" ]; then
             kill $TUNNEL_PID 2>/dev/null || true
-            ssh -T -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -o ServerAliveInterval=25 -R 80:localhost:6080 nokey@localhost.run >/tmp/lhr.log 2>&1 &
+            script -q -c "ssh -tt -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -o ServerAliveInterval=25 -R0:localhost:6080 qr@a.pinggy.io" /dev/null >/tmp/pinggy.log 2>&1 &
             TUNNEL_PID=$!
-            for i in $(seq 1 12); do
-              TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.lhr\.life' /tmp/lhr.log | head -n 1 || true)
-              if [ -n "$TUNNEL_URL" ]; then
+            for i in $(seq 1 10); do
+              CANDIDATE=$(grep -oE 'https://[a-zA-Z0-9.-]+\.pinggy\.link' /tmp/pinggy.log | grep -v "dashboard" | head -n 1 || true)
+              if [ -n "$CANDIDATE" ] && verify_tunnel "$CANDIDATE"; then
+                TUNNEL_URL="$CANDIDATE"
                 break
               fi
               sleep 1
@@ -113,9 +137,13 @@ jobs:
             chmod +x /tmp/cloudflared
             /tmp/cloudflared tunnel --url http://localhost:6080 --no-autoupdate >/tmp/cf.log 2>&1 &
             TUNNEL_PID=$!
-            for i in $(seq 1 20); do
-              TUNNEL_URL=$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -n 1 || true)
-              if [ -n "$TUNNEL_URL" ]; then
+            for i in $(seq 1 15); do
+              if grep -q "429" /tmp/cf.log 2>/dev/null; then
+                break
+              fi
+              CANDIDATE=$(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -n 1 || true)
+              if [ -n "$CANDIDATE" ] && verify_tunnel "$CANDIDATE"; then
+                TUNNEL_URL="$CANDIDATE"
                 break
               fi
               sleep 1
@@ -124,7 +152,7 @@ jobs:
 
           if [ -z "$TUNNEL_URL" ]; then
             echo "::error::All tunnel providers failed."
-            cat /tmp/pinggy.log /tmp/lhr.log /tmp/cf.log 2>/dev/null || true
+            cat /tmp/cf.log /tmp/lhr.log /tmp/pinggy.log 2>/dev/null || true
             python - << 'PY'
           import os
           from datetime import datetime, timedelta, timezone
@@ -140,7 +168,7 @@ jobs:
               'budget_action': 'Tunnel Unavailable',
               'campaigns_count': 0,
               'status': 'error',
-              'message': 'Remote tunnel providers rate-limited right now. Tap Retry or use Browser Cookie Paste.',
+              'message': 'Remote tunnel providers blocked/busy right now. Tap Retry or use Browser Cookie Paste.',
               'dry_run': False,
           }).execute()
           PY
@@ -148,7 +176,7 @@ jobs:
             exit 1
           fi
 
-          echo "Tunnel ready: $TUNNEL_URL"
+          echo "Verified live tunnel (HTTP 200): $TUNNEL_URL"
           export RELOGIN_TUNNEL_URL="$TUNNEL_URL"
           export RELOGIN_VNC_PASSWORD="$VNC_PASS"
           export RELOGIN_TIMEOUT_SEC="240"
