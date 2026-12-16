@@ -267,12 +267,64 @@ def process_batch_id(batch_id: str, *, channel_label: str = "Amazon Flex", dry_r
                 print("  *", r["txt"])
 
             if processed_orders == 0:
+                # Even if 0 New orders remain, check if any Packed orders still need Dispatch -> Ready to ship
+                pack_orders_url = f"{OMS_BASE}/orders/packOrders?filter=%7B%22invoice_pack_log%22%3A%7B%220%22%3A%22{batch_id}%22%7D%7D"
+                page.goto(pack_orders_url, wait_until="domcontentloaded", timeout=35000)
+                page.wait_for_timeout(1500)
+                packed_cbs = page.locator("input.orders_cb_select")
+                if packed_cbs.count() > 0:
+                    prev_links = {x["href"] for x in _get_notification_links(page)}
+                    page.goto(pack_orders_url, wait_until="domcontentloaded", timeout=35000)
+                    page.wait_for_timeout(1200)
+                    packed_cbs = page.locator("input.orders_cb_select")
+                    processed_orders = packed_cbs.count()
+                    for idx in range(processed_orders):
+                        if not packed_cbs.nth(idx).is_checked():
+                            packed_cbs.nth(idx).click(force=True)
+                    page.wait_for_timeout(400)
+                    page.locator('input.bulkordersSelectButton[value="Dispatch Orders"]').first.click(timeout=10000)
+                    page.wait_for_timeout(600)
+                    disp_confirm = page.locator("#ordersModel1 button#confirm").first
+                    disp_confirm.wait_for(state="visible", timeout=10000)
+                    disp_confirm.click(timeout=10000)
+                    print(f"Submitted 'Dispatch Orders' for {processed_orders} Packed order(s) in {batch_name}...")
+                    deadline_disp = time.time() + 30
+                    while time.time() < deadline_disp:
+                        page.wait_for_timeout(3000)
+                        page.goto(f"{OMS_BASE}/invoice_pack_logs/view/{batch_id}", wait_until="domcontentloaded", timeout=35000)
+                        page.wait_for_timeout(1000)
+                        post_status = page.evaluate(
+                            """() => {
+                              const t = (document.body?.innerText || '');
+                              const m = t.match(/(Ready to ship\\s*:\\s*\\d+|Packed\\s*:\\s*\\d+|New\\s*:\\s*\\d+|Failed\\s*:\\s*\\d+)/ig);
+                              return m ? m.join(', ') : '';
+                            }"""
+                        )
+                        if "ready to ship" in post_status.lower():
+                            break
+                    print("POST_DISPATCH_STATUS:", post_status)
+                    doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
+                    page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
+                    page.wait_for_timeout(1500)
+                    saved_files = _download_packing_docs(
+                        ctx, page, prev_links, channel_label=channel_label, batch_name=batch_name, wait_sec=45
+                    )
+                    _log_process_run(
+                        channel_label=channel_label,
+                        action=f"Dispatched {processed_orders} order(s)",
+                        count=processed_orders,
+                        status="success" if "ready to ship" in post_status.lower() else "error",
+                        message=f"Batch {batch_name}: {post_status}. Saved {len(saved_files)} file(s) to {get_channel_dir(channel_label)}.",
+                        dry_run=False,
+                    )
+                    return 0
+
                 _log_process_run(
                     channel_label=channel_label,
-                    action="0 New orders",
+                    action="0 New/Packed orders",
                     count=0,
                     status="no_action",
-                    message=f"Batch {batch_name} has 0 remaining New orders.",
+                    message=f"Batch {batch_name} has 0 remaining New/Packed orders.",
                     dry_run=dry_run,
                 )
                 return 0
@@ -324,6 +376,39 @@ def process_batch_id(batch_id: str, *, channel_label: str = "Amazon Flex", dry_r
                 if "packed" in post_status.lower() or "ready to ship" in post_status.lower():
                     break
             print("POST_PACK_STATUS:", post_status or "(checking notifications)")
+
+            # 3b) Also dispatch any Packed orders in this batch -> moves Packed to Ready to ship!
+            pack_orders_url = f"{OMS_BASE}/orders/packOrders?filter=%7B%22invoice_pack_log%22%3A%7B%220%22%3A%22{batch_id}%22%7D%7D"
+            page.goto(pack_orders_url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(1500)
+            packed_cbs = page.locator("input.orders_cb_select")
+            if packed_cbs.count() > 0:
+                for idx in range(packed_cbs.count()):
+                    if not packed_cbs.nth(idx).is_checked():
+                        packed_cbs.nth(idx).click(force=True)
+                page.wait_for_timeout(400)
+                disp_btn = page.locator('input.bulkordersSelectButton[value="Dispatch Orders"]').first
+                disp_btn.click(timeout=10000)
+                page.wait_for_timeout(600)
+                disp_confirm = page.locator("#ordersModel1 button#confirm").first
+                disp_confirm.wait_for(state="visible", timeout=10000)
+                disp_confirm.click(timeout=10000)
+                print(f"Submitted 'Dispatch Orders' for batch {batch_name}; polling Ready to ship...")
+                deadline_disp = time.time() + 30
+                while time.time() < deadline_disp:
+                    page.wait_for_timeout(3000)
+                    page.goto(f"{OMS_BASE}/invoice_pack_logs/view/{batch_id}", wait_until="domcontentloaded", timeout=35000)
+                    page.wait_for_timeout(1000)
+                    post_status = page.evaluate(
+                        """() => {
+                          const t = (document.body?.innerText || '');
+                          const m = t.match(/(Ready to ship\\s*:\\s*\\d+|Packed\\s*:\\s*\\d+|New\\s*:\\s*\\d+|Failed\\s*:\\s*\\d+)/ig);
+                          return m ? m.join(', ') : '';
+                        }"""
+                    )
+                    if "ready to ship" in post_status.lower():
+                        break
+                print("POST_DISPATCH_STATUS:", post_status)
 
             # 4) Queue Packing Document download directly from OMSGuru batch view
             doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"

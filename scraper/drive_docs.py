@@ -43,8 +43,16 @@ def get_daily_slips_root() -> Path:
         p = Path(env_dir)
         p.mkdir(parents=True, exist_ok=True)
         return p
+    # Prefer whichever mounted Google Drive already holds arktraders1@gmail.com's ORDERS/DAILY_PACKING_SLIPS or repo!
+    repo_marker_rel = Path(r"DOCUMENTS\LISTING - MASTER\MAPPING-BRAND WISE\COSTING_AGV\EHOMEKART_SALES_PULSE")
+    for drive in ("H:", "G:", "D:", "E:", "F:"):
+        my_drive = Path(f"{drive}\\My Drive")
+        if (my_drive / "ORDERS" / "DAILY_PACKING_SLIPS").exists() or (my_drive / repo_marker_rel).exists():
+            target = my_drive / "ORDERS" / "DAILY_PACKING_SLIPS"
+            target.mkdir(parents=True, exist_ok=True)
+            return target
     for cand in DEFAULT_CANDIDATES:
-        if cand.parent.parent.exists():  # e.g. G:\My Drive exists
+        if cand.parent.exists():  # only if ORDERS already exists
             cand.mkdir(parents=True, exist_ok=True)
             return cand
     fallback = Path(__file__).resolve().parent.parent / "Data_and_CSVs" / "DAILY_PACKING_SLIPS"
