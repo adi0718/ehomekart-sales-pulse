@@ -25,7 +25,7 @@ from drive_docs import save_channel_doc
 
 SCRAPER_DIR = Path(__file__).resolve().parent
 PICK_URL = "https://sellerflex.amazon.in/pick"
-LABELARY_PDF_URL = "https://api.labelary.com/v1/printers/8dpmm/labels/4x6/"
+LABELARY_PDF_URL = "https://api.labelary.com/v1/printers/12dpmm/labels/4x6/"
 
 
 def count_pdf_pages(pdf_bytes: bytes) -> int:
