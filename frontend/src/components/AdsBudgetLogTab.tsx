@@ -420,8 +420,6 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                             ? 'bg-indigo-50 text-indigo-700'
                             : log.mode === 'portfolio'
                             ? 'bg-purple-50 text-purple-700'
-                            : log.mode === 'sellerflex_pick'
-                            ? 'bg-teal-50 text-teal-700'
                             : log.rule_label.includes('10%')
                             ? 'bg-amber-50 text-amber-700'
                             : 'bg-orange-50 text-orange-700'
@@ -438,7 +436,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                       {log.status === 'waiting_login' ? 'Cloud Login Screen' : log.budget_action}
                     </span>
                     <span className="font-mono-num font-bold text-slate-900">
-                      {log.campaigns_count} {log.mode === 'sellerflex_pick' ? 'orders' : 'campaigns'}
+                      {log.campaigns_count} campaigns
                     </span>
                   </div>
 
@@ -480,8 +478,6 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                               ? 'bg-indigo-50 text-indigo-700'
                               : log.mode === 'portfolio'
                               ? 'bg-purple-50 text-purple-700'
-                              : log.mode === 'sellerflex_pick'
-                              ? 'bg-teal-50 text-teal-700'
                               : log.rule_label.includes('10%')
                               ? 'bg-amber-50 text-amber-700'
                               : 'bg-orange-50 text-orange-700'

@@ -36,6 +36,7 @@ def _cleanup_temp_files() -> None:
         SCRAPER_DIR / "_tmp_ads_session.json",
         SCRAPER_DIR / "_tmp_sc_session.json",
         SCRAPER_DIR / "_tmp_oms_session.json",
+        SCRAPER_DIR / "_tmp_oms_process_session.json",
         SCRAPER_DIR / "_tmp_flipkart_session.json",
         SCRAPER_DIR / "_tmp_sellerflex_session.json",
     ]
@@ -163,16 +164,85 @@ def job_oms() -> int:
         _cleanup_temp_files()
 
 
+def _get_auto_order_config() -> dict:
+    """Read order_automation_config.json from Supabase Storage."""
+    cfg = {"auto_enabled": True, "include_prepull": False}
+    try:
+        from amazon_session_store import BUCKET_NAME, _get_supabase_client
+
+        client = _get_supabase_client()
+        if not client:
+            return cfg
+        raw = client.storage.from_(BUCKET_NAME).download("order_automation_config.json")
+        if raw:
+            import json
+
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                if "auto_enabled" in parsed:
+                    cfg["auto_enabled"] = bool(parsed["auto_enabled"])
+                if "include_prepull" in parsed:
+                    cfg["include_prepull"] = bool(parsed["include_prepull"])
+    except Exception:
+        pass
+    return cfg
+
+
+def job_oms_process() -> int:
+    try:
+        ev_name = os.getenv("GITHUB_EVENT_NAME", "").strip()
+        auto_cfg = _get_auto_order_config()
+        if ev_name == "schedule" and not auto_cfg.get("auto_enabled", True):
+            print("Auto Order Processing is paused in Order Processing tab. Skipping scheduled run.")
+            return 0
+
+        dry_run = os.getenv("INPUT_DRY_RUN", "false").strip().lower() == "true"
+        activate_sf = os.getenv("INPUT_ACTIVATE_SELLERFLEX", "true").strip().lower() == "true"
+        include_prepull = (
+            auto_cfg.get("include_prepull", False)
+            if ev_name == "schedule"
+            else os.getenv("INPUT_INCLUDE_PREPULL", "false").strip().lower() == "true"
+        )
+        batch_id = os.getenv("INPUT_BATCH_ID", "").strip()
+        channel = os.getenv("INPUT_CHANNEL", "flex").strip() or "flex"
+
+        sf_rc = 0
+        if activate_sf and not batch_id:
+            sf_args: list[str] = []
+            if dry_run:
+                sf_args.append("--dry-run")
+            if include_prepull:
+                sf_args.append("--include-prepull")
+            sf_rc = _run_py("sellerflex_pick_bot.py", sf_args)
+
+        oms_args = ["--channel", channel if channel == "flex" else "flex"]
+        if batch_id:
+            oms_args.extend(["--batch-id", batch_id])
+        if dry_run:
+            oms_args.append("--dry-run")
+        elif activate_sf and sf_rc == 0 and not batch_id:
+            oms_args.extend(["--wait-seconds", "45"])
+
+        oms_rc = _run_py("oms_process_orders.py", oms_args)
+        if sf_rc == 2 and oms_rc == 0:
+            return 0
+        return oms_rc if oms_rc != 0 else sf_rc
+    finally:
+        _cleanup_temp_files()
+
+
 def main() -> None:
     load_office_env(ROOT_DIR / ".env")
-    if len(sys.argv) < 2 or sys.argv[1] not in ("sellerflex", "ads", "oms"):
-        print("Usage: python scraper/run_ci_job.py [sellerflex|ads|oms]")
+    if len(sys.argv) < 2 or sys.argv[1] not in ("sellerflex", "ads", "oms", "oms_process"):
+        print("Usage: python scraper/run_ci_job.py [sellerflex|ads|oms|oms_process]")
         sys.exit(2)
     job = sys.argv[1]
     if job == "sellerflex":
         sys.exit(job_sellerflex())
     if job == "ads":
         sys.exit(job_ads())
+    if job == "oms_process":
+        sys.exit(job_oms_process())
     sys.exit(job_oms())
 
 

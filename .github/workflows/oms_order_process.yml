@@ -1,0 +1,112 @@
+name: eHomeKart Order Processing Bot
+
+on:
+  schedule:
+    # Auto daytime order pipeline: Every 30 mins 9:30 AM – 8:00 PM IST (= 04:00 – 14:30 UTC)
+    - cron: '0,30 4-14 * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Channel to process (flex; df/firstcry coming soon)'
+        required: false
+        default: 'flex'
+        type: choice
+        options:
+          - flex
+          - df
+          - firstcry
+      batch_id:
+        description: 'Optional explicit OMSGuru invoice_pack_log ID (blank = scan pending)'
+        required: false
+        default: ''
+      activate_sellerflex:
+        description: 'Activate ready Seller Flex picklists before OMSGuru pack & dispatch'
+        required: false
+        default: true
+        type: boolean
+      include_prepull:
+        description: 'Also include Seller Flex Pre-pull tab picklists'
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: 'Inspect only (no Activate / Pack / Dispatch)'
+        required: false
+        default: false
+        type: boolean
+      use_cloud:
+        description: 'Run on GitHub Cloud (ubuntu-latest) instead of Office PC'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: oms-order-process
+  cancel-in-progress: false
+
+jobs:
+  process-orders:
+    runs-on: ${{ github.event.inputs.use_cloud == 'true' && 'ubuntu-latest' || 'office-pc' }}
+    timeout-minutes: 12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 (Cloud Linux only)
+        if: runner.os == 'Linux'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'scraper/requirements.txt'
+
+      - name: Cache Playwright browsers (Cloud Linux only)
+        if: runner.os == 'Linux'
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('scraper/requirements.txt') }}
+
+      - name: Install Python dependencies & Playwright (Cloud Linux only)
+        if: runner.os == 'Linux'
+        run: |
+          pip install -r scraper/requirements.txt
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium --with-deps
+          else
+            playwright install-deps chromium
+          fi
+
+      - name: Run Order Processing Pipeline (Office PC)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SELLERFLEX_SESSION_JSON: ${{ secrets.SELLERFLEX_SESSION_JSON }}
+          OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel || 'flex' }}
+          INPUT_BATCH_ID: ${{ github.event.inputs.batch_id || '' }}
+          INPUT_ACTIVATE_SELLERFLEX: ${{ github.event.inputs.activate_sellerflex != 'false' && 'true' || 'false' }}
+          INPUT_INCLUDE_PREPULL: ${{ github.event.inputs.include_prepull == 'true' && 'true' || 'false' }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && 'true' || 'false' }}
+        run: python scraper/run_ci_job.py oms_process
+
+      - name: Run Order Processing Pipeline (Cloud)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SELLERFLEX_SESSION_JSON: ${{ secrets.SELLERFLEX_SESSION_JSON }}
+          OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel || 'flex' }}
+          INPUT_BATCH_ID: ${{ github.event.inputs.batch_id || '' }}
+          INPUT_ACTIVATE_SELLERFLEX: ${{ github.event.inputs.activate_sellerflex != 'false' && 'true' || 'false' }}
+          INPUT_INCLUDE_PREPULL: ${{ github.event.inputs.include_prepull == 'true' && 'true' || 'false' }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && 'true' || 'false' }}
+        run: python scraper/run_ci_job.py oms_process

@@ -21,6 +21,8 @@ import { LatestOrdersFeed } from './components/LatestOrdersFeed';
 import { SkuTable } from './components/SkuTable';
 import { SkuModal } from './components/SkuModal';
 import { AdsBudgetLogTab } from './components/AdsBudgetLogTab';
+import { OrderProcessingTab } from './components/OrderProcessingTab';
+import { isOrderProcessingLog } from './lib/logFilters';
 import { AmazonSessionModal } from './components/AmazonSessionModal';
 import { AccessRequestsModal, type AccessRequestEntry } from './components/AccessRequestsModal';
 import type { PortalProfitsData } from './lib/portalProfit';
@@ -237,12 +239,22 @@ export function App() {
     );
   }, [adsLogs]);
 
+  const onlyAdsLogs = useMemo(
+    () => adsLogs.filter((l) => !isOrderProcessingLog(l)),
+    [adsLogs]
+  );
+
+  const orderProcessLogs = useMemo(
+    () => adsLogs.filter(isOrderProcessingLog),
+    [adsLogs]
+  );
+
   const amazonSessionNeedsRefresh = useMemo(() => {
-    const latest = adsLogs.find((l) => !l.dry_run);
+    const latest = onlyAdsLogs.find((l) => !l.dry_run);
     if (!latest || latest.status !== 'error') return false;
     const msg = (latest.message || '').toLowerCase();
     return msg.includes('expired') || msg.includes('sign in') || msg.includes('session');
-  }, [adsLogs]);
+  }, [onlyAdsLogs]);
 
   const omsSessionNeedsRefresh = useMemo(() => {
     const latestOmsAlert = adsLogs.find((l) => l.mode === 'oms_alert');
@@ -279,8 +291,13 @@ export function App() {
 
   const adsLogsTodayCount = useMemo(() => {
     const todayStr = getIstDateString(new Date());
-    return adsLogs.filter((l) => l.run_date_ist === todayStr && !l.dry_run && l.status === 'success').length;
-  }, [adsLogs]);
+    return onlyAdsLogs.filter((l) => l.run_date_ist === todayStr && !l.dry_run && l.status === 'success').length;
+  }, [onlyAdsLogs]);
+
+  const orderLogsTodayCount = useMemo(() => {
+    const todayStr = getIstDateString(new Date());
+    return orderProcessLogs.filter((l) => l.run_date_ist === todayStr && !l.dry_run && l.status === 'success').length;
+  }, [orderProcessLogs]);
 
   const channelOptions = useMemo(() => {
     const base =
@@ -451,6 +468,7 @@ export function App() {
       <TopHeader
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        orderLogsTodayCount={orderLogsTodayCount}
         adsLogsTodayCount={adsLogsTodayCount}
         lastSyncedAt={lastSyncedAt}
         datePreset={datePreset}
@@ -518,9 +536,18 @@ export function App() {
           </div>
         )}
 
-        {activeTab === 'ads' ? (
+        {activeTab === 'orders' ? (
+          <OrderProcessingTab
+            logs={orderProcessLogs}
+            isLoading={isLoading}
+            isDemoMode={demoMode}
+            session={session}
+            onOpenPhoneLogin={() => setPhoneLoginOpen(true)}
+            onRefreshLogs={refreshAdsLogsOnly}
+          />
+        ) : activeTab === 'ads' ? (
           <AdsBudgetLogTab
-            logs={adsLogs}
+            logs={onlyAdsLogs}
             isLoading={isLoading}
             onOpenPhoneLogin={() => setPhoneLoginOpen(true)}
           />

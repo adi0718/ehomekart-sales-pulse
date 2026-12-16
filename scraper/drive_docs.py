@@ -1,12 +1,12 @@
 """
 drive_docs.py - Per-channel daily Google Drive folder organizer for packing slips & invoices.
 
-Resolves the synced Google Drive directory (`G:\\My Drive\\ORDERS\\DAILY_PACKING_SLIPS` on Office PC)
-and organizes files cleanly into:
-  <ROOT>\\YYYY-MM-DD\\Amazon_Flex\\
-  <ROOT>\\YYYY-MM-DD\\Amazon_DF\\
-  <ROOT>\\YYYY-MM-DD\\FirstCry\\
-  <ROOT>\\YYYY-MM-DD\\Flipkart\\
+Resolves the synced Google Drive directory (`H:\\My Drive\\ORDERS\\DAILY_PACKING_SLIPS` on laptop or
+`G:\\My Drive\\ORDERS\\DAILY_PACKING_SLIPS` on Office PC) and organizes files cleanly into:
+  <ROOT>\\YYYY-MM-DD\\Amazon_Flex_HH-MM\\
+  <ROOT>\\YYYY-MM-DD\\Amazon_DF_HH-MM\\
+  <ROOT>\\YYYY-MM-DD\\FirstCry_HH-MM\\
+  <ROOT>\\YYYY-MM-DD\\Flipkart_HH-MM\\
 """
 
 from __future__ import annotations
@@ -60,9 +60,22 @@ def get_daily_slips_root() -> Path:
     return fallback
 
 
-def get_channel_dir(channel_name: str, date_ist: str | None = None) -> Path:
-    day = date_ist or datetime.now(IST).strftime("%Y-%m-%d")
-    folder = get_daily_slips_root() / day / normalize_channel_folder(channel_name)
+def make_run_timestamp(dt: datetime | None = None) -> str:
+    ts = dt or datetime.now(IST)
+    return ts.strftime("%H-%M")
+
+
+def get_channel_dir(
+    channel_name: str,
+    date_ist: str | None = None,
+    run_tag: str | None = None,
+) -> Path:
+    now = datetime.now(IST)
+    day = date_ist or now.strftime("%Y-%m-%d")
+    tag = re.sub(r"[^A-Za-z0-9_-]+", "-", (run_tag if run_tag is not None else make_run_timestamp(now)).strip()).strip("-")
+    base_name = normalize_channel_folder(channel_name)
+    folder_name = f"{base_name}_{tag}" if tag else base_name
+    folder = get_daily_slips_root() / day / folder_name
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -72,8 +85,9 @@ def save_channel_doc(
     filename: str,
     data: bytes,
     date_ist: str | None = None,
+    run_tag: str | None = None,
 ) -> Path:
     safe_name = re.sub(r'[<>:"/\\|?*]+', "_", filename.strip())
-    dest = get_channel_dir(channel_name, date_ist=date_ist) / safe_name
+    dest = get_channel_dir(channel_name, date_ist=date_ist, run_tag=run_tag) / safe_name
     dest.write_bytes(data)
     return dest

@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Palette,
   BarChart3,
+  PackageCheck,
   Zap,
   MoreHorizontal,
   ShieldCheck,
@@ -23,6 +24,7 @@ interface ChannelOption {
 interface TopHeaderProps {
   activeTab: DashboardTab;
   onTabChange: (tab: DashboardTab) => void;
+  orderLogsTodayCount?: number;
   adsLogsTodayCount?: number;
   lastSyncedAt: string | null;
   datePreset: DateRangePreset;
@@ -54,6 +56,7 @@ interface TopHeaderProps {
 export const TopHeader: React.FC<TopHeaderProps> = ({
   activeTab,
   onTabChange,
+  orderLogsTodayCount = 0,
   adsLogsTodayCount = 0,
   lastSyncedAt,
   datePreset,
@@ -134,8 +137,25 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => onTabChange('orders')}
+                className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                  activeTab === 'orders'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <PackageCheck className="w-3 h-3 text-teal-600" />
+                <span>Orders</span>
+                {orderLogsTodayCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-teal-100 text-teal-700 text-[9px] font-mono-num">
+                    {orderLogsTodayCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={() => onTabChange('ads')}
-                className={`inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
                   activeTab === 'ads'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'

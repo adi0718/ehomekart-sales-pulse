@@ -75,6 +75,6 @@ export interface AdsBudgetLog {
   dry_run: boolean;
 }
 
-export type DashboardTab = 'sales' | 'ads';
+export type DashboardTab = 'sales' | 'orders' | 'ads';
 export type DateRangePreset = 'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom';
 export type StatusFilterMode = 'active' | 'all';
