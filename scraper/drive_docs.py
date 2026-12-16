@@ -134,20 +134,24 @@ def _zpl_html_to_pdf_bytes(html_path: Path) -> bytes | None:
 
 def rebuild_daily_merged_pdfs(date_ist: str | None = None) -> dict[str, Path | int]:
     """
-    Merge all unique Shipping Labels into `<DATE>/ALL_ShippingLabels.pdf`
-    and all unique Invoices into `<DATE>/ALL_Invoices.pdf`.
+    Merge Shipping Labels and Invoices strictly PER PLATFORM CHANNEL (never mixing channels)
+    directly in `<DATE>/`, e.g.:
+      Amazon_Flex_ShippingLabels.pdf, Amazon_Flex_Invoices.pdf
+      Amazon_DF_ShippingLabels.pdf,   Amazon_DF_Invoices.pdf
+      FirstCry_ShippingLabels.pdf,    FirstCry_Invoices.pdf
+      Flipkart_ShippingLabels.pdf,    Flipkart_Invoices.pdf
     """
     from pypdf import PdfReader, PdfWriter  # type: ignore
 
     day_root = get_day_root(date_ist=date_ist, create=True)
+    for mixed_name in ("ALL_ShippingLabels.pdf", "ALL_Invoices.pdf"):
+        mixed_path = day_root / mixed_name
+        if mixed_path.exists():
+            mixed_path.unlink()
+
     batches_dir = day_root / "_batches"
     if not batches_dir.exists():
         return {"label_pages": 0, "invoice_pages": 0}
-
-    lbl_writer = PdfWriter()
-    inv_writer = PdfWriter()
-    lbl_pages = 0
-    inv_pages = 0
 
     for p in sorted(batches_dir.iterdir()):
         if not p.is_file():
@@ -163,6 +167,12 @@ def rebuild_daily_merged_pdfs(date_ist: str | None = None) -> dict[str, Path | i
                 except Exception as exc:
                     print(f"Note: ZPL HTML render failed for {p.name}: {exc}")
 
+    # Group strictly by channel prefix before '__'
+    writers: dict[str, dict[str, PdfWriter]] = {}
+    counts: dict[str, dict[str, int]] = {}
+    total_lbl = 0
+    total_inv = 0
+
     for p in sorted(batches_dir.iterdir()):
         if not p.is_file() or p.suffix.lower() != ".pdf":
             continue
@@ -171,29 +181,34 @@ def rebuild_daily_merged_pdfs(date_ist: str | None = None) -> dict[str, Path | i
         is_inv = "_invoices.pdf" in nm or "_invoice.pdf" in nm
         if not (is_lbl or is_inv):
             continue
+        ch_name = p.name.split("__", 1)[0] if "__" in p.name else normalize_channel_folder(p.name)
+        writers.setdefault(ch_name, {"labels": PdfWriter(), "invoices": PdfWriter()})
+        counts.setdefault(ch_name, {"labels": 0, "invoices": 0})
+        kind = "labels" if is_lbl else "invoices"
         try:
             rd = PdfReader(str(p))
             for pg in rd.pages:
+                writers[ch_name][kind].add_page(pg)
+                counts[ch_name][kind] += 1
                 if is_lbl:
-                    lbl_writer.add_page(pg)
-                    lbl_pages += 1
+                    total_lbl += 1
                 else:
-                    inv_writer.add_page(pg)
-                    inv_pages += 1
+                    total_inv += 1
         except Exception as exc:
             print(f"Note: skipping unreadable PDF {p.name}: {exc}")
 
-    out: dict[str, Path | int] = {"label_pages": lbl_pages, "invoice_pages": inv_pages}
-    if lbl_pages > 0:
-        lbl_dest = day_root / "ALL_ShippingLabels.pdf"
-        buf = io.BytesIO()
-        lbl_writer.write(buf)
-        lbl_dest.write_bytes(buf.getvalue())
-        out["labels_pdf"] = lbl_dest
-    if inv_pages > 0:
-        inv_dest = day_root / "ALL_Invoices.pdf"
-        buf = io.BytesIO()
-        inv_writer.write(buf)
-        inv_dest.write_bytes(buf.getvalue())
-        out["invoices_pdf"] = inv_dest
+    out: dict[str, Path | int] = {"label_pages": total_lbl, "invoice_pages": total_inv}
+    for ch_name, wrs in writers.items():
+        if counts[ch_name]["labels"] > 0:
+            dest = day_root / f"{ch_name}_ShippingLabels.pdf"
+            buf = io.BytesIO()
+            wrs["labels"].write(buf)
+            dest.write_bytes(buf.getvalue())
+            out[f"{ch_name}_labels_pdf"] = dest
+        if counts[ch_name]["invoices"] > 0:
+            dest = day_root / f"{ch_name}_Invoices.pdf"
+            buf = io.BytesIO()
+            wrs["invoices"].write(buf)
+            dest.write_bytes(buf.getvalue())
+            out[f"{ch_name}_invoices_pdf"] = dest
     return out
