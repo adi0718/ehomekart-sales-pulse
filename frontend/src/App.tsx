@@ -22,6 +22,8 @@ import { SkuTable } from './components/SkuTable';
 import { SkuModal } from './components/SkuModal';
 import { AdsBudgetLogTab } from './components/AdsBudgetLogTab';
 import { AmazonSessionModal } from './components/AmazonSessionModal';
+import { AccessRequestsModal, type AccessRequestEntry } from './components/AccessRequestsModal';
+import type { PortalProfitsData } from './lib/portalProfit';
 
 function getIstDateString(date: Date): string {
   const istMs = date.getTime() + 5.5 * 3600 * 1000;
@@ -56,6 +58,12 @@ export function App() {
   });
   const [editingSku, setEditingSku] = useState<SkuCatalogItem | null>(null);
   const [phoneLoginOpen, setPhoneLoginOpen] = useState(false);
+  const [accessModalOpen, setAccessModalOpen] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isOwner, setIsOwner] = useState(false);
+  const [accessRequests, setAccessRequests] = useState<AccessRequestEntry[]>([]);
+  const [allowedEmails, setAllowedEmails] = useState<string[]>([]);
+  const [portalProfits, setPortalProfits] = useState<PortalProfitsData | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -375,6 +383,49 @@ export function App() {
     return channelFilteredOrders.filter((o) => !isCancelledOrReturned(o.order_status));
   }, [channelFilteredOrders, statusMode]);
 
+  const fetchAccessAndProfits = useCallback(async (activeSession: Session | null) => {
+    if (!activeSession?.access_token) return;
+    const headers = { Authorization: `Bearer ${activeSession.access_token}` };
+    try {
+      const chk = await fetch('/api/access-request?action=check', { headers });
+      if (chk.ok) {
+        const chkData = await chk.json();
+        if (!chkData.allowed) {
+          setAuthError(`Access for ${chkData.email || 'this account'} is pending approval from adi0723@gmail.com.`);
+          await supabase?.auth.signOut();
+          return;
+        }
+        setAuthError(null);
+        setIsOwner(Boolean(chkData.isOwner));
+        if (chkData.isOwner) {
+          fetch('/api/access-request', { headers })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d) {
+                setAccessRequests(Array.isArray(d.requests) ? d.requests : []);
+                setAllowedEmails(Array.isArray(d.allowedEmails) ? d.allowedEmails : []);
+              }
+            })
+            .catch(() => {});
+        }
+      }
+      fetch('/api/portal-profits', { headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d && d.portals) setPortalProfits(d as PortalProfitsData);
+        })
+        .catch(() => {});
+    } catch {
+      // ignore network blips
+    }
+  }, []);
+
+  useEffect(() => {
+    if (session && !demoMode) {
+      fetchAccessAndProfits(session);
+    }
+  }, [session, demoMode, fetchAccessAndProfits]);
+
   if (!authChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center text-xs text-slate-500">
@@ -384,8 +435,10 @@ export function App() {
   }
 
   if (!demoMode && isSupabaseConfigured && !session) {
-    return <AuthGate onEnterDemoMode={() => setDemoMode(true)} />;
+    return <AuthGate onEnterDemoMode={() => setDemoMode(true)} externalError={authError} />;
   }
+
+  const pendingAccessCount = accessRequests.filter((r) => r.status === 'pending').length;
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -421,6 +474,8 @@ export function App() {
               }
             : undefined
         }
+        pendingAccessCount={pendingAccessCount}
+        onOpenAccessModal={isOwner ? () => setAccessModalOpen(true) : undefined}
         isLoading={isLoading}
       />
 
@@ -473,6 +528,8 @@ export function App() {
               selectedBrand={selectedBrand}
               onSelectChannel={setSelectedChannel}
               onSelectBrand={setSelectedBrand}
+              portalProfits={portalProfits}
+              skuCatalog={skuCatalog}
             />
 
             <KpiRow
@@ -480,6 +537,7 @@ export function App() {
               allDateChannelOrders={channelFilteredOrders}
               previousOrders={previousFilteredKpiOrders}
               skuCatalog={skuCatalog}
+              portalProfits={portalProfits}
             />
 
             <AnalyticsRow
@@ -499,6 +557,7 @@ export function App() {
             <SkuTable
               orders={finalOrders}
               skuCatalog={skuCatalog}
+              portalProfits={portalProfits}
               onEditSku={(sku) => setEditingSku(sku)}
               externalCategory={selectedCategory}
               onClearExternalCategory={() => setSelectedCategory('ALL')}
@@ -523,6 +582,16 @@ export function App() {
         activeWaitingLog={activeWaitingLoginLog}
         onSessionUpdated={refreshAdsLogsOnly}
       />
+
+      {isOwner && (
+        <AccessRequestsModal
+          open={accessModalOpen}
+          onClose={() => setAccessModalOpen(false)}
+          requests={accessRequests}
+          allowedEmails={allowedEmails}
+          onRefresh={() => fetchAccessAndProfits(session)}
+        />
+      )}
     </div>
   );
 }

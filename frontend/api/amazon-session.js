@@ -1,5 +1,6 @@
+import { BUCKET_NAME, getSupabaseEnv, verifyAuthorizedUser } from './_auth.js';
+
 const GITHUB_REPO = 'adi0718/ehomekart-sales-pulse';
-const BUCKET_NAME = 'bot-sessions';
 
 const SERVICE_CONFIG = {
   amazon: {
@@ -62,18 +63,6 @@ function getIstDateStr(date = new Date()) {
   return new Date(date.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
-async function verifySupabaseUser(supabaseUrl, anonOrServiceKey, authHeader) {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const resp = await fetch(`${supabaseUrl}/auth/v1/user`, {
-    headers: {
-      apikey: anonOrServiceKey,
-      Authorization: authHeader,
-    },
-  });
-  if (!resp.ok) return null;
-  return await resp.json();
-}
-
 async function triggerGithubWorkflow(githubPat, workflowFile, inputs = {}) {
   const resp = await fetch(
     `https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/${workflowFile}/dispatches`,
@@ -92,29 +81,22 @@ async function triggerGithubWorkflow(githubPat, workflowFile, inputs = {}) {
 }
 
 export default async function handler(req, res) {
-  if (req.method === 'OPTIONS') {
-    return res.status(204).end();
-  }
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  const githubPat = (process.env.GITHUB_PAT || '').trim();
-
+  const { supabaseUrl, serviceKey, githubPat } = getSupabaseEnv();
   if (!supabaseUrl || !serviceKey) {
     return res.status(503).json({
       error: 'MISSING_VERCEL_ENV',
-      message: 'Add SUPABASE_SERVICE_ROLE_KEY (and optionally GITHUB_PAT) in Vercel Project Settings -> Environment Variables.',
+      message: 'Add SUPABASE_SERVICE_ROLE_KEY (and optionally GITHUB_PAT) in Vercel Environment Variables.',
       hasServiceKey: Boolean(serviceKey),
       hasGithubPat: Boolean(githubPat),
     });
   }
 
-  const user = await verifySupabaseUser(supabaseUrl, serviceKey, req.headers.authorization || '');
-  if (!user) {
-    return res.status(401).json({ error: 'Unauthorized. Sign in to Sales Pulse first.' });
+  const auth = await verifyAuthorizedUser(req, supabaseUrl, serviceKey);
+  if (!auth.ok) {
+    return res.status(auth.status).json({ error: auth.error });
   }
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};

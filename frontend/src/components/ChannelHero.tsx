@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, TrendingUp, TrendingDown } from 'lucide-react';
-import type { OmsOrder } from '../types';
+import type { OmsOrder, SkuCatalogItem } from '../types';
 import { formatINR, getChannelColor, shortChannelLabel } from '../lib/formatters';
+import { resolveOrderLineProfit, type PortalProfitsData } from '../lib/portalProfit';
 
 interface ChannelHeroProps {
   /** Orders filtered by Date + Status (used in View by Brand & View by Channel share calculation) */
@@ -12,6 +13,8 @@ interface ChannelHeroProps {
   selectedBrand: string;
   onSelectChannel: (ch: string) => void;
   onSelectBrand: (brand: string) => void;
+  portalProfits?: PortalProfitsData | null;
+  skuCatalog?: Record<string, SkuCatalogItem>;
 }
 
 export function DeltaBadge({
@@ -87,6 +90,8 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
   selectedBrand,
   onSelectChannel,
   onSelectBrand,
+  portalProfits = null,
+  skuCatalog = {},
 }) => {
   const [viewBy, setViewBy] = useState<'channel' | 'brand'>('channel');
 
@@ -109,7 +114,7 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
 
     const chMap = new Map<
       string,
-      { name: string; label: string; sales: number; count: number; color: string }
+      { name: string; label: string; sales: number; profit: number; matchedProfitCnt: number; count: number; color: string }
     >();
     let chTotSales = 0;
     for (const o of chInput) {
@@ -118,10 +123,15 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
         name,
         label: shortChannelLabel(name),
         sales: 0,
+        profit: 0,
+        matchedProfitCnt: 0,
         count: 0,
         color: getChannelColor(name),
       };
       ex.sales += o.total || 0;
+      const { lineProfit, matchedSheet } = resolveOrderLineProfit(o, portalProfits, skuCatalog);
+      ex.profit += lineProfit;
+      if (matchedSheet) ex.matchedProfitCnt += 1;
       ex.count += 1;
       chTotSales += o.total || 0;
       chMap.set(name, ex);
@@ -237,7 +247,7 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
       totalPrevOrders: prevO,
       hasPrevData: isChView ? prevChAvail : prevBrAvail,
     };
-  }, [orders, previousOrders, selectedChannel, selectedBrand, viewBy]);
+  }, [orders, previousOrders, selectedChannel, selectedBrand, viewBy, portalProfits, skuCatalog]);
 
   const activeChStat =
     viewBy === 'channel' && selectedChannel !== 'ALL'
@@ -404,6 +414,15 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                         {ch.count} ord
                       </span>
                       <DeltaBadge current={ch.sales} previous={ch.prevSales} titlePrefix={comparisonLabel} />
+                    </div>
+
+                    <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono-num">
+                      <span className="text-emerald-700 font-bold truncate">
+                        Profit {formatINR(ch.profit)}
+                      </span>
+                      <span className="text-emerald-600/90 font-semibold shrink-0">
+                        {ch.sales > 0 ? `${Math.round((ch.profit / ch.sales) * 1000) / 10}%` : '–'}
+                      </span>
                     </div>
 
                     {hasPrevData && ch.prevSales !== null && (

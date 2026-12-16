@@ -19,6 +19,7 @@ import {
   isCancelledOrReturned,
   shortChannelLabel,
 } from '../lib/formatters';
+import { resolveOrderLineProfit, type PortalProfitsData } from '../lib/portalProfit';
 
 function SkuPlatformBreakdownDrawer({
   skuCode,
@@ -270,6 +271,7 @@ function VerticalChannelUnitsStack({ counts }: { counts: Record<string, number> 
 interface SkuTableProps {
   orders: OmsOrder[];
   skuCatalog: Record<string, SkuCatalogItem>;
+  portalProfits?: PortalProfitsData | null;
   onEditSku: (sku: SkuCatalogItem) => void;
   externalCategory?: string;
   onClearExternalCategory?: () => void;
@@ -277,7 +279,7 @@ interface SkuTableProps {
   onToggleUnmappedOnly: (val: boolean) => void;
 }
 
-type SortKey = 'sku' | 'brand' | 'units' | 'pieces' | 'cancelled' | 'sales';
+type SortKey = 'sku' | 'brand' | 'units' | 'pieces' | 'cancelled' | 'profit' | 'sales';
 
 interface AggregatedSkuRow {
   skuCode: string;
@@ -288,6 +290,7 @@ interface AggregatedSkuRow {
   unitsSold: number;
   basePiecesSold: number;
   cancelledUnits: number;
+  approxProfit: number;
   grossSales: number;
   channelCounts: Record<string, number>;
   rawSkus: string[];
@@ -297,6 +300,7 @@ interface AggregatedSkuRow {
 export const SkuTable: React.FC<SkuTableProps> = ({
   orders,
   skuCatalog,
+  portalProfits = null,
   onEditSku,
   externalCategory = 'ALL',
   onClearExternalCategory,
@@ -343,6 +347,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
           unitsSold: 0,
           basePiecesSold: 0,
           cancelledUnits: 0,
+          approxProfit: 0,
           grossSales: 0,
           channelCounts: {},
           rawSkus: [],
@@ -358,6 +363,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
       } else {
         entry.unitsSold += qty;
         entry.basePiecesSold += qty * pack;
+        entry.approxProfit += resolveOrderLineProfit(o, portalProfits, skuCatalog).lineProfit;
       }
       if (o.channel_sku_raw && !entry.rawSkus.includes(o.channel_sku_raw)) {
         entry.rawSkus.push(o.channel_sku_raw);
@@ -374,7 +380,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
       categories: Array.from(catSet).sort(),
       unmappedRowCount: unmappedCnt,
     };
-  }, [orders, skuCatalog]);
+  }, [orders, skuCatalog, portalProfits]);
 
   const filteredAndSorted = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -397,6 +403,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
       else if (sortKey === 'units') cmp = a.unitsSold - b.unitsSold;
       else if (sortKey === 'pieces') cmp = a.basePiecesSold - b.basePiecesSold;
       else if (sortKey === 'cancelled') cmp = a.cancelledUnits - b.cancelledUnits;
+      else if (sortKey === 'profit') cmp = a.approxProfit - b.approxProfit;
       else cmp = a.grossSales - b.grossSales;
       return sortAsc ? cmp : -cmp;
     });
@@ -564,6 +571,9 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5 text-[11px] font-mono-num">
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold">
+                            +{formatINR(row.approxProfit)}
+                          </span>
                           <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-bold">
                             {row.unitsSold} pk{row.unitsSold === 1 ? '' : 's'}
                             {isMultiPack ? ` (${row.basePiecesSold} pcs)` : ''}
@@ -641,6 +651,12 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                   <ArrowUpDown className="w-3 h-3" />
                 </button>
               </th>
+              <th className="py-2.5 px-2 text-right">
+                <button type="button" onClick={() => handleSort('profit')} className="inline-flex items-center gap-1 cursor-pointer">
+                  <span>Approx Profit</span>
+                  <ArrowUpDown className="w-3 h-3" />
+                </button>
+              </th>
               <th className="py-2.5 pl-2 pr-4 text-right">
                 <button type="button" onClick={() => handleSort('sales')} className="inline-flex items-center gap-1 cursor-pointer">
                   <span>Gross Sales</span>
@@ -653,7 +669,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
           <tbody className="divide-y divide-slate-100 text-xs">
             {filteredAndSorted.length === 0 ? (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-slate-400">
+                <td colSpan={8} className="py-10 text-center text-slate-400">
                   No SKUs found for the selected filters.
                 </td>
               </tr>
@@ -745,6 +761,15 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                         )}
                       </td>
 
+                      <td className="py-2.5 px-2 text-right font-mono-num tabular-nums">
+                        <div className={`font-bold ${row.approxProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                          {formatINR(row.approxProfit)}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {row.grossSales > 0 ? `${Math.round((row.approxProfit / row.grossSales) * 1000) / 10}%` : '–'}
+                        </div>
+                      </td>
+
                       <td className="py-2.5 pl-2 pr-4 text-right font-mono-num font-semibold text-slate-900 tabular-nums">
                         <div>{formatINR(row.grossSales)}</div>
                         <div className="w-20 h-1 bg-slate-100 rounded-full overflow-hidden ml-auto mt-1">
@@ -758,7 +783,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
 
                     {isExpanded && (
                       <tr className="bg-slate-50/70">
-                        <td colSpan={7} className="px-5 py-3">
+                        <td colSpan={8} className="px-5 py-3">
                           <SkuPlatformBreakdownDrawer
                             skuCode={row.skuCode}
                             orders={row.orders}

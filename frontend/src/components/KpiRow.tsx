@@ -1,6 +1,7 @@
 import React from 'react';
 import type { OmsOrder, SkuCatalogItem } from '../types';
 import { formatINR, isCancelledOrReturned, normalizePaymentType } from '../lib/formatters';
+import { resolveOrderLineProfit, type PortalProfitsData } from '../lib/portalProfit';
 import { DeltaBadge } from './ChannelHero';
 
 interface KpiRowProps {
@@ -8,36 +9,32 @@ interface KpiRowProps {
   allDateChannelOrders: OmsOrder[];
   previousOrders?: OmsOrder[];
   skuCatalog: Record<string, SkuCatalogItem>;
+  portalProfits?: PortalProfitsData | null;
 }
 
-function computeMarginStats(orders: OmsOrder[], skuCatalog: Record<string, SkuCatalogItem>) {
+function computeMarginStats(
+  orders: OmsOrder[],
+  skuCatalog: Record<string, SkuCatalogItem>,
+  portalProfits: PortalProfitsData | null
+) {
   const grossSales = orders.reduce((acc, o) => acc + (o.total || 0), 0);
   const totalTax = orders.reduce(
     (acc, o) => acc + (o.igst_amount || 0) + (o.cgst_amount || 0) + (o.sgst_amount || 0),
     0
   );
-  let totalCogs = 0;
-  let totalFees = 0;
-  let cogsSetCount = 0;
+  let totalProfit = 0;
+  let sheetMatchedCount = 0;
 
   for (const o of orders) {
-    const skuKey = o.product_sku_code || '';
-    const baseKey = skuKey.split(' | ')[0];
-    const cat = skuCatalog[skuKey] || skuCatalog[baseKey];
-    const unitCogs = cat?.unit_cogs || o.cost_of_goods || 0;
-    const pieces = (o.qty || 0) * (o.pack_qty || 1);
-    if (unitCogs > 0) {
-      totalCogs += unitCogs * pieces;
-      cogsSetCount += 1;
-    }
-    totalFees += o.total_channel_fees || 0;
+    const { lineProfit, matchedSheet } = resolveOrderLineProfit(o, portalProfits, skuCatalog);
+    totalProfit += lineProfit;
+    if (matchedSheet) sheetMatchedCount += 1;
   }
 
-  const estMargin =
-    cogsSetCount > 0 ? grossSales - totalCogs - totalTax - totalFees : grossSales * 0.22;
+  const estMargin = totalProfit;
   const marginPct = grossSales > 0 ? Math.round((estMargin / grossSales) * 1000) / 10 : 0;
 
-  return { grossSales, totalTax, totalFees, cogsSetCount, estMargin, marginPct };
+  return { grossSales, totalTax, sheetMatchedCount, estMargin, marginPct };
 }
 
 export const KpiRow: React.FC<KpiRowProps> = ({
@@ -45,6 +42,7 @@ export const KpiRow: React.FC<KpiRowProps> = ({
   allDateChannelOrders,
   previousOrders = [],
   skuCatalog,
+  portalProfits = null,
 }) => {
   const cancelledOrders = allDateChannelOrders.filter((o) => isCancelledOrReturned(o.order_status));
   const totalUnits = filteredOrders.reduce((acc, o) => acc + (o.qty || 0), 0);
@@ -52,9 +50,9 @@ export const KpiRow: React.FC<KpiRowProps> = ({
   const prepaidCount = filteredOrders.filter((o) => normalizePaymentType(o.order_type) !== 'COD').length;
   const codCount = filteredOrders.length - prepaidCount;
 
-  const currentMargin = computeMarginStats(filteredOrders, skuCatalog);
+  const currentMargin = computeMarginStats(filteredOrders, skuCatalog, portalProfits);
   const prevMargin =
-    previousOrders.length > 0 ? computeMarginStats(previousOrders, skuCatalog).estMargin : null;
+    previousOrders.length > 0 ? computeMarginStats(previousOrders, skuCatalog, portalProfits).estMargin : null;
 
   const cancelValue = cancelledOrders.reduce((acc, o) => acc + (o.total || 0), 0);
   const cancelRate =
@@ -70,7 +68,7 @@ export const KpiRow: React.FC<KpiRowProps> = ({
       <div className="col-span-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 sm:p-4 shadow-2xs flex flex-col justify-between">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-            Est. Net Margin
+            Approx Portal Net Profit
           </span>
           <DeltaBadge
             current={currentMargin.estMargin}
@@ -96,8 +94,9 @@ export const KpiRow: React.FC<KpiRowProps> = ({
         </div>
 
         <p className="mt-2 text-xs text-slate-600 truncate">
-          COGS set {currentMargin.cogsSetCount}/{filteredOrders.length} orders ·{' '}
-          {currentMargin.totalFees > 0 ? 'Post-fees & tax' : 'Excl. commission'}
+          {currentMargin.sheetMatchedCount > 0
+            ? `Calculator matched ${currentMargin.sheetMatchedCount}/${filteredOrders.length} orders · Post-cost & portal fees`
+            : 'Using fallback COGS estimate until portal profits load'}
         </p>
       </div>
 
