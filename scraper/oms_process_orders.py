@@ -575,18 +575,77 @@ def _read_batch_status(page: Page, batch_id: str) -> str:
     )
 
 
-def _click_bulk_action_and_confirm(page: Page, action_value: str) -> None:
+def _click_bulk_action_and_confirm(page: Page, action_value: str, wait_ajax_sec: int = 45) -> str:
+    """Click a bulk action button, confirm its NiftyModal, and wait cleanly for OMSGuru's AJAX/rwtYet completion."""
     btn = page.locator(f'input.bulkordersSelectButton[value="{action_value}"]').first
     modal_id = (btn.get_attribute("data-modal") or "ordersModel1").strip()
+    btn.scroll_into_view_if_needed()
     btn.click(timeout=10000)
-    page.wait_for_timeout(700)
+    page.wait_for_timeout(800)
+
     confirm_btn = page.locator(f"#{modal_id} button#confirm").first
     if confirm_btn.count() > 0:
+        clicked_confirm = False
         try:
-            confirm_btn.wait_for(state="visible", timeout=3500)
+            confirm_btn.wait_for(state="visible", timeout=4000)
             confirm_btn.click(timeout=10000)
-        except Exception:
-            pass
+            clicked_confirm = True
+        except Exception as exc:
+            print(f"[WARN] Normal click on #{modal_id} button#confirm failed ({exc}); retrying force click...")
+            try:
+                confirm_btn.click(force=True, timeout=5000)
+                clicked_confirm = True
+            except Exception as exc2:
+                print(f"[ERROR] Force click on #{modal_id} button#confirm also failed ({exc2})")
+        if not clicked_confirm:
+            return "ERROR: could not click modal confirm button"
+
+        # Wait for OMSGuru's ShowProgress $.post + rwtYet polling (or location.reload()) so goto never aborts it
+        has_progress = page.locator(f"input#ShowProgress{modal_id}").count() > 0
+        if has_progress and wait_ajax_sec > 0:
+            modal_msg = ""
+            start_url = page.url
+            ajax_deadline = time.time() + wait_ajax_sec
+            saw_processing = False
+            while time.time() < ajax_deadline:
+                page.wait_for_timeout(1200)
+                try:
+                    st = page.evaluate(
+                        """(mid) => {
+                          const m = document.getElementById(mid);
+                          if (!m) return { gone: true };
+                          const cls = m.className || '';
+                          const title = (m.querySelector('h4.modal-title')?.innerText || '').trim();
+                          const body = (m.querySelector('div.modal-body')?.innerText || '').replace(/\\s+/g, ' ').trim();
+                          const closeTxt = (m.querySelector('button.md-close')?.innerText || '').trim();
+                          return { gone: false, shown: cls.includes('md-show'), title, body, closeTxt };
+                        }""",
+                        modal_id,
+                    )
+                except Exception:
+                    print(f"[OMSGuru] {action_value} triggered page reload (completed).")
+                    return "reloaded"
+                if st.get("gone"):
+                    return "reloaded"
+                body_l = (st.get("body") or "").lower()
+                if "please wait" in body_l or "processing your request" in body_l:
+                    saw_processing = True
+                    continue
+                if saw_processing and (not st.get("shown") or st.get("closeTxt", "").lower() == "close" or body_l):
+                    modal_msg = f"{st.get('title', '')}: {st.get('body', '')}".strip(": ")
+                    print(f"[OMSGuru {action_value} modal]: {modal_msg[:220]}")
+                    close_btn = page.locator(f"#{modal_id} button.md-close").first
+                    if st.get("shown") and close_btn.count() > 0:
+                        try:
+                            close_btn.click(timeout=3000)
+                        except Exception:
+                            pass
+                    return modal_msg
+                if page.url != start_url:
+                    return "navigated"
+            if modal_msg:
+                return modal_msg
+    return ""
 
 
 def _select_rows_and_bulk_action(page: Page, action_value: str) -> int:
@@ -1060,7 +1119,7 @@ def process_channel_orders(
     except Exception as exc:
         print(f"Note: ntfy card skipped ({exc})")
 
-    return 0
+    return 0 if ok_flag else 1
 
 
 def _find_pending_flex_batches(
@@ -1448,7 +1507,7 @@ def process_batch_id(
     except Exception as exc:
         print(f"Note: ntfy card skipped ({exc})")
 
-    return 0 if audit_result.get("ok") else 1
+    return 0 if ok_flag else 1 if audit_result.get("ok") else 1
 
 
 def main() -> None:
