@@ -48,7 +48,7 @@ from drive_docs import (
     make_run_timestamp,
     save_channel_doc,
 )
-from ops_journal import OpsRunJournal, finish_run, heartbeat, record_attention, start_run, step
+from ops_journal import OpsRunJournal, finish_run, heartbeat, record_attention, resolve_attention, start_run, step
 from profile_lock import ProfileLock
 from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
@@ -1420,7 +1420,8 @@ def _process_channel_orders_impl(
             target_drive_dir=target_drive_dir,
         )
         saved_files = audit["saved_files"]
-        ok_flag = audit["ok"] and ch_ready_ok
+        docs_saved_ok = bool(audit["ok"])
+        ok_flag = docs_saved_ok and ch_ready_ok
         emitted_names = [p.name for p in (audit.get("delta", {}).get("emitted_files") or [])]
         step(
             jr,
@@ -1443,16 +1444,25 @@ def _process_channel_orders_impl(
         skip_note = f" Skipped {len(skipped_ch_orders)} bad order(s): {', '.join(skipped_ch_orders[:3])}." if skipped_ch_orders else ""
         _log_process_run(
             channel_label=channel_label,
-            action=f"Packed & Dispatched {audit['expected']} order(s)" if ok_flag else f"Label Mismatch: {audit['label_pages']}/{audit['expected']}",
+            action=f"Packed & Dispatched {audit['expected']} order(s)" if ok_flag else (f"Dispatch Pending ({audit['label_pages']}/{audit['expected']} docs saved)" if docs_saved_ok else f"Label Mismatch: {audit['label_pages']}/{audit['expected']}"),
             count=audit["expected"],
             status="success" if ok_flag else "error",
             message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}.{skip_note} {audit['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
             dry_run=False,
         )
         ch_status = ("partial" if skipped_ch_orders else "ok") if ok_flag else "error"
-        if not ok_flag:
+        if ok_flag:
+            resolve_attention(
+                channel=channel_key,
+                kinds=("label_mismatch", "dispatch_pending", "missed_slot", "worker_error"),
+                resolved_by="auto_resolved",
+            )
+            resolve_attention(channel="omsguru", kinds=("session_expired",), resolved_by="auto_resolved")
+        else:
+            if docs_saved_ok:
+                resolve_attention(channel=channel_key, kinds=("label_mismatch",), resolved_by="auto_resolved")
             record_attention(
-                "label_mismatch",
+                "dispatch_pending" if docs_saved_ok else "label_mismatch",
                 channel=channel_key,
                 batch_id=batch_name,
                 summary=f"{channel_label} {batch_name}: {audit['summary']}"[:450],
@@ -1963,13 +1973,22 @@ def _process_batch_id_impl(
         },
     )
 
-    ok_batch = audit_result["ok"] and batch_ready_ok
+    docs_batch_ok = bool(audit_result["ok"])
+    ok_batch = docs_batch_ok and batch_ready_ok
     has_partial = bool(oms_new_shipment_ids) or bool(locals().get("skipped_batch_orders"))
     batch_run_status = ("partial" if has_partial else "ok") if ok_batch else "error"
-    if not ok_batch:
-        att_ch = "flex" if "flex" in channel_label.lower() else channel_label
+    att_ch = "flex" if "flex" in channel_label.lower() else channel_label
+    if ok_batch:
+        resolve_kinds = ("label_mismatch", "dispatch_pending", "missed_slot", "worker_error")
+        if not has_partial:
+            resolve_kinds = resolve_kinds + ("stuck_new",)
+        resolve_attention(channel=att_ch, kinds=resolve_kinds, resolved_by="auto_resolved")
+        resolve_attention(channel="omsguru", kinds=("session_expired",), resolved_by="auto_resolved")
+    else:
+        if docs_batch_ok:
+            resolve_attention(channel=att_ch, kinds=("label_mismatch",), resolved_by="auto_resolved")
         record_attention(
-            "label_mismatch",
+            "dispatch_pending" if docs_batch_ok else "label_mismatch",
             channel=att_ch,
             batch_id=batch_name,
             summary=f"{batch_name}: {audit_result.get('summary', 'Label mismatch')}"[:450],

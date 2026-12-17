@@ -35,7 +35,7 @@ ROOT_DIR = SCRAPER_DIR.parent
 sys.path.insert(0, str(SCRAPER_DIR))
 
 from amazon_session_store import load_office_env
-from ops_journal import _get_client, _sanitize_text, prune_old_ops_runs, record_attention
+from ops_journal import _get_client, _sanitize_text, prune_old_ops_runs, record_attention, resolve_attention
 from profile_lock import LOCKS_DIR
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -477,13 +477,24 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         )
     finally:
         params = job.get("params") if isinstance(job.get("params"), dict) else {}
+        jtype = str(job.get("type") or "")
+        jch = str(job.get("channel") or "").strip().lower()
         job_update: dict[str, Any] = {
             "status": final_job_status,
             "finished_at": _now_iso(),
         }
 
+        if final_job_status == "ok" and jtype in ("pick", "process", "scan") and not params.get("dry_run"):
+            res_kinds: tuple[str, ...] = ("label_mismatch", "dispatch_pending", "missed_slot", "worker_error")
+            if jtype == "pick" and jch == "sellerflex":
+                res_kinds = res_kinds + ("session_expired",)
+                pj = (locals().get("run_row") or {}).get("progress_json") or {}
+                if int(pj.get("activated_picklists") or 0) > 0:
+                    res_kinds = res_kinds + ("hazmat_unavailable",)
+            resolve_attention(channel=jch, kinds=res_kinds, resolved_by=f"auto_resolved:job_{job_id}")
+
         # Defer 5-min Flex PENDING_SYNC (rc == 3) retries to _planner_tick() so we don't spin every 4s
-        if last_rc == 3 and str(job.get("type") or "") == "process" and str(job.get("channel") or "").lower() == "flex":
+        if last_rc == 3 and jtype == "process" and jch == "flex":
             now_epoch = time.time()
             anchor_ts = params.get("retry_until_ts")
             if anchor_ts is None:
@@ -509,6 +520,36 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 f"armed planner 5m retry #{attempt_no} until {datetime.fromtimestamp(retry_until_ts, tz=IST).strftime('%H:%M IST')}.",
                 flush=True,
             )
+        elif final_job_status == "error" and jtype == "process" and not params.get("dry_run"):
+            prev_auto = int(params.get("auto_retry_count") or 0)
+            rr = locals().get("run_row") or {}
+            err_blob = f"{rr.get('error_summary') or ''} {(locals().get('tail_str') or '')[-1000:]}"
+            non_retryable = any(
+                tok in err_blob
+                for tok in (
+                    "SESSION_EXPIRED",
+                    "captcha_required",
+                    "otp_required",
+                    "MISSING_DIMENSIONS:",
+                    "SKIPPED_ALL_MISSING_DIMS:",
+                )
+            )
+            if prev_auto < 1 and not non_retryable:
+                pj = rr.get("progress_json") if isinstance(rr.get("progress_json"), dict) else {}
+                raw_slot = str(job.get("slot_key") or f"job_{job_id}")
+                base_slot = str(params.get("base_slot") or raw_slot.split("|autoretry|")[0])
+                updated_params = dict(params)
+                updated_params["auto_retry_pending"] = True
+                updated_params["auto_retry_count"] = prev_auto + 1
+                updated_params["base_slot"] = base_slot
+                if pj.get("batch_id") and not updated_params.get("batch_id"):
+                    updated_params["batch_id"] = str(pj["batch_id"])
+                job_update["params"] = updated_params
+                print(
+                    f"[ops_worker:{host}] Process job #{job_id} ({jch}) failed cleanly; "
+                    f"armed 1x automatic retry in 90s.",
+                    flush=True,
+                )
 
         try:
             client.table("ops_jobs").update(job_update).eq("id", job_id).execute()
@@ -841,6 +882,62 @@ def _planner_tick(client: Any, host: str) -> None:
     except Exception as exc:
         if "23505" not in str(exc):
             print(f"[planner:{host}] flex retry check skipped ({exc})", flush=True)
+
+    # 6) Bounded 1x automatic retry (90s after failure) for transient process errors (Label Mismatch / Pack lag)
+    try:
+        err_jobs_res = (
+            client.table("ops_jobs")
+            .select("id,channel,status,params,slot_key,source,requested_by,finished_at")
+            .eq("type", "process")
+            .eq("status", "error")
+            .order("id", desc=True)
+            .limit(8)
+            .execute()
+        )
+        now_epoch = time.time()
+        for ej in err_jobs_res.data or []:
+            ep = ej.get("params") if isinstance(ej.get("params"), dict) else {}
+            if not ep.get("auto_retry_pending") or not ej.get("finished_at"):
+                continue
+            fin_dt = datetime.fromisoformat(str(ej["finished_at"]).replace("Z", "+00:00"))
+            age_sec = now_epoch - fin_dt.timestamp()
+            if age_sec < 90.0:
+                continue
+            cleared_ep = {**ep, "auto_retry_pending": False}
+            client.table("ops_jobs").update({"params": cleared_ep}).eq("id", ej["id"]).execute()
+            if age_sec > 1800.0:
+                continue
+            ech = str(ej.get("channel") or "flex").strip().lower()
+            base_slot = str(ep.get("base_slot") or str(ej.get("slot_key") or f"job_{ej['id']}").split("|autoretry|")[0])
+            auto_slot_key = f"{base_slot}|autoretry|{ej['id']}"
+            retry_p = {
+                "dates": str(ep.get("dates") or "today"),
+                "future_date": str(ep.get("future_date") or ""),
+                "batch_id": str(ep.get("batch_id") or ""),
+                "auto_retry_count": int(ep.get("auto_retry_count") or 1),
+                "parent_job_id": ej["id"],
+            }
+            inserted_auto = _try_insert_slot_job(
+                client,
+                {
+                    "type": "process",
+                    "channel": ech,
+                    "params": retry_p,
+                    "source": str(ej.get("source") or "schedule"),
+                    "priority": 90,
+                    "status": "queued",
+                    "slot_key": auto_slot_key,
+                    "requested_by": f"auto-retry:{host}",
+                },
+            )
+            if inserted_auto:
+                print(
+                    f"[planner:{host}] Scheduled 1x auto-retry for failed {ech} job #{ej['id']} ({auto_slot_key})",
+                    flush=True,
+                )
+    except Exception as exc:
+        if "23505" not in str(exc):
+            print(f"[planner:{host}] auto-retry check skipped ({exc})", flush=True)
 
 
 def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, enable_planner: bool = True) -> int:

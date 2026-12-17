@@ -471,3 +471,80 @@ def record_attention(
             return False
         _warn_db_error("attention", exc)
         return False
+
+
+_ATTN_CHANNEL_ALIASES: dict[str, set[str]] = {
+    "fc": {"fc", "firstcry", "first cry"},
+    "firstcry": {"fc", "firstcry", "first cry"},
+    "first cry": {"fc", "firstcry", "first cry"},
+    "df": {"df", "amazon df", "amazon direct fulfillment", "direct fulfillment"},
+    "amazon df": {"df", "amazon df", "amazon direct fulfillment", "direct fulfillment"},
+    "amazon direct fulfillment": {"df", "amazon df", "amazon direct fulfillment", "direct fulfillment"},
+    "direct fulfillment": {"df", "amazon df", "amazon direct fulfillment", "direct fulfillment"},
+    "flex": {"flex", "amazon flex"},
+    "amazon flex": {"flex", "amazon flex"},
+    "flipkart": {"flipkart", "fk"},
+    "fk": {"flipkart", "fk"},
+    "sellerflex": {"sellerflex", "seller flex", "seller_flex"},
+    "seller flex": {"sellerflex", "seller flex", "seller_flex"},
+    "omsguru": {"omsguru"},
+}
+
+
+def resolve_attention(
+    *,
+    channel: str = "",
+    kinds: tuple[str, ...] | None = None,
+    batch_id: str = "",
+    resolved_by: str = "auto_resolved",
+) -> int:
+    """Auto-resolve matching open `public.ops_attention` cards once a subsequent run succeeds."""
+    client = _get_client()
+    if client is None:
+        return 0
+    try:
+        res = (
+            client.table("ops_attention")
+            .select("id,kind,channel,batch_id")
+            .eq("status", "open")
+            .limit(100)
+            .execute()
+        )
+        rows = res.data or []
+        if not rows:
+            return 0
+
+        ch_norm = (channel or "").strip().lower()
+        ch_variants = _ATTN_CHANNEL_ALIASES.get(ch_norm, {ch_norm}) if ch_norm else set()
+        batch_norm = (batch_id or "").strip().lower()
+        kind_set = {k.strip().lower() for k in kinds} if kinds else None
+
+        match_ids: list[int] = []
+        for r in rows:
+            rk = str(r.get("kind") or "").strip().lower()
+            rc = str(r.get("channel") or "").strip().lower()
+            rb = str(r.get("batch_id") or "").strip().lower()
+            if kind_set is not None and rk not in kind_set:
+                continue
+            if ch_variants and rc not in ch_variants:
+                continue
+            if batch_norm and rb != batch_norm:
+                continue
+            if r.get("id"):
+                match_ids.append(int(r["id"]))
+
+        if not match_ids:
+            return 0
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        client.table("ops_attention").update(
+            {
+                "status": "handled",
+                "handled_at": now_iso,
+                "handled_by": (resolved_by or "auto_resolved")[:120],
+            }
+        ).in_("id", match_ids).execute()
+        return len(match_ids)
+    except Exception as exc:
+        _warn_db_error("resolve_attention", exc)
+        return 0
