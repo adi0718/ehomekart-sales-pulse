@@ -37,8 +37,10 @@ from amazon_session_store import (
     mark_batch_cooldown,
     open_portal_context,
     read_stuck_batches,
+    save_cloud_session,
     update_order_kpi_snapshot,
 )
+from auto_relogin import try_auto_relogin
 from drive_docs import (
     emit_delta_print_packet,
     get_channel_dir,
@@ -1093,6 +1095,10 @@ def _process_channel_orders_impl(
         try:
             rows = _scan_channel_rows(page, "newOrders", channel_id)
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
+                relogin_ok, _ = try_auto_relogin(page, "omsguru")
+                if relogin_ok:
+                    rows = _scan_channel_rows(page, "newOrders", channel_id)
+            if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
                 logged_in_ok = False
                 _log_process_run(
                     channel_label=channel_label,
@@ -1614,6 +1620,11 @@ def _process_batch_id_impl(
             page.goto(f"{OMS_BASE}/invoice_pack_logs/view/{batch_id}", wait_until="domcontentloaded", timeout=35000)
             page.wait_for_timeout(1500)
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
+                relogin_ok, _ = try_auto_relogin(page, "omsguru")
+                if relogin_ok:
+                    page.goto(f"{OMS_BASE}/invoice_pack_logs/view/{batch_id}", wait_until="domcontentloaded", timeout=35000)
+                    page.wait_for_timeout(1500)
+            if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
                 logged_in_ok = False
                 print("SESSION_EXPIRED: OMSGuru redirected to login.")
                 _log_process_run(
@@ -2022,7 +2033,16 @@ def main() -> None:
                     )
                     try:
                         pg = ctx.pages[0] if ctx.pages else ctx.new_page()
-                        if "login" in pg.url.lower():
+                        pg.goto(f"{OMS_BASE}/orders/newOrders", wait_until="domcontentloaded", timeout=35000)
+                        pg.wait_for_timeout(1200)
+                        if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
+                            relogin_ok, _ = try_auto_relogin(pg, "omsguru")
+                            if relogin_ok:
+                                try:
+                                    save_cloud_session(OMS_OBJECT_NAME, ctx.storage_state(), domain_filter="omsguru", source="runner_sync")
+                                except Exception:
+                                    pass
+                        if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
                             raise RuntimeError("OMSGuru session expired during KPI scan.")
                         step(jr_scan, "opened OMSGuru")
                         counts = scan_all_channel_counts(pg)
@@ -2102,6 +2122,15 @@ def main() -> None:
 
                             cooled_skipped.clear()
                             batches = _find_pending_flex_batches(pg, skipped_out=cooled_skipped)
+                            if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
+                                relogin_ok, _ = try_auto_relogin(pg, "omsguru")
+                                if relogin_ok:
+                                    try:
+                                        save_cloud_session(OMS_OBJECT_NAME, ctx.storage_state(), domain_filter="omsguru", source="runner_sync")
+                                    except Exception:
+                                        pass
+                                    cooled_skipped.clear()
+                                    batches = _find_pending_flex_batches(pg, skipped_out=cooled_skipped)
                             if "login" in pg.url.lower() or pg.locator("input[type='password']").count() > 0:
                                 _log_process_run(
                                     channel_label="Amazon Flex",

@@ -162,7 +162,12 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: cfg.errorMsg });
     }
 
-    const payloadText = JSON.stringify({ cookies, origins: [] });
+    const payloadText = JSON.stringify({
+      cookies,
+      origins: [],
+      source: 'manual_relogin',
+      manual_relogin_ts: Math.floor(Date.now() / 1000),
+    });
 
     await fetch(`${supabaseUrl}/storage/v1/bucket`, {
       method: 'POST',

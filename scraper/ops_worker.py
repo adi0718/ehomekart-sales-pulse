@@ -109,12 +109,27 @@ def _is_lock_busy(lock_path: Path) -> bool:
                 pass
 
 
+def _blocked_profiles_from_env() -> list[str]:
+    raw = os.getenv("BLOCKED_PROFILES", "").strip()
+    if not raw:
+        return []
+    out: list[str] = []
+    for part in raw.split(","):
+        p = part.strip().lower()
+        if p and p not in out:
+            out.append(p)
+    return out
+
+
 def probe_busy_profiles() -> list[str]:
-    """Return profile names whose local ProfileLock is held (checks both profile_<p>.lock and <p>.lock)."""
+    """Return profile names whose local ProfileLock is held OR blocked via BLOCKED_PROFILES."""
     busy: list[str] = []
     for prof in KNOWN_PROFILES:
         if _is_lock_busy(LOCKS_DIR / f"profile_{prof}.lock") or _is_lock_busy(LOCKS_DIR / f"{prof}.lock"):
             busy.append(prof)
+    for blocked in _blocked_profiles_from_env():
+        if blocked not in busy:
+            busy.append(blocked)
     return busy
 
 
@@ -449,17 +464,14 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             },
         )
     finally:
-        try:
-            client.table("ops_jobs").update(
-                {"status": final_job_status, "finished_at": _now_iso()}
-            ).eq("id", job_id).execute()
-        except Exception as exc:
-            print(f"[ops_worker:{host}] failed updating ops_jobs #{job_id}: {exc}", flush=True)
-        _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=probe_busy_profiles())
+        params = job.get("params") if isinstance(job.get("params"), dict) else {}
+        job_update: dict[str, Any] = {
+            "status": final_job_status,
+            "finished_at": _now_iso(),
+        }
 
-        # Bounded 90-min catch-up for Flex process jobs hitting PENDING_SYNC (rc == 3)
+        # Defer 5-min Flex PENDING_SYNC (rc == 3) retries to _planner_tick() so we don't spin every 4s
         if last_rc == 3 and str(job.get("type") or "") == "process" and str(job.get("channel") or "").lower() == "flex":
-            params = job.get("params") if isinstance(job.get("params"), dict) else {}
             now_epoch = time.time()
             anchor_ts = params.get("retry_until_ts")
             if anchor_ts is None:
@@ -471,66 +483,26 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 retry_until_ts = int(c_epoch + 90 * 60)
             else:
                 retry_until_ts = int(anchor_ts)
-
             raw_slot = str(job.get("slot_key") or f"manual_flex_{job_id}")
-            base_slot = raw_slot.split("|retry|")[0]
+            base_slot = str(params.get("base_slot") or raw_slot.split("|retry|")[0])
             attempt_no = int(params.get("retry_attempt") or 0) + 1
-            if now_epoch <= retry_until_ts:
-                bucket_5m = int(now_epoch // 300)
-                retry_slot_key = f"{base_slot}|retry|{bucket_5m}"
-                retry_params = {
-                    "dates": str(params.get("dates") or "today,tomorrow"),
-                    "future_date": str(params.get("future_date") or ""),
-                    "wait_seconds": 0,
-                    "refresh_sf": True,
-                    "expect_batches": True,
-                    "retry_until_ts": retry_until_ts,
-                    "retry_attempt": attempt_no,
-                }
-                try:
-                    inserted_retry = _try_insert_slot_job(
-                        client,
-                        {
-                            "type": "process",
-                            "channel": "flex",
-                            "params": retry_params,
-                            "source": str(job.get("source") or "schedule"),
-                            "priority": 75,
-                            "status": "queued",
-                            "slot_key": retry_slot_key,
-                            "requested_by": str(job.get("requested_by") or f"retry:{host}"),
-                        },
-                    )
-                    if inserted_retry:
-                        print(f"[ops_worker:{host}] Scheduled 5m Flex catch-up retry #{attempt_no} ({retry_slot_key})", flush=True)
-                except Exception as r_exc:
-                    print(f"[ops_worker:{host}] Flex retry enqueue note: {r_exc}", flush=True)
-            else:
-                summary = f"Flex picklist never appeared in OMSGuru within 90m ({base_slot})."
-                print(f"[ops_worker:{host}] {summary}", flush=True)
-                record_attention(
-                    "worker_error",
-                    channel="flex",
-                    slot_key=base_slot,
-                    summary=summary,
-                    details={"job_id": job_id, "reason": "flex_90m_sync_timeout"},
-                    run_id=run_id,
-                )
-                try:
-                    from notify_ntfy import send_ntfy_card
+            updated_params = dict(params)
+            updated_params["pending_sync"] = True
+            updated_params["retry_until_ts"] = retry_until_ts
+            updated_params["base_slot"] = base_slot
+            updated_params["retry_attempt"] = attempt_no
+            job_update["params"] = updated_params
+            print(
+                f"[ops_worker:{host}] Flex job #{job_id} returned PENDING_SYNC (rc=3); "
+                f"armed planner 5m retry #{attempt_no} until {datetime.fromtimestamp(retry_until_ts, tz=IST).strftime('%H:%M IST')}.",
+                flush=True,
+            )
 
-                    send_ntfy_card(
-                        title="Flex Picklist Sync Timeout (90m)",
-                        subtitle=f"Slot {base_slot}",
-                        status="error",
-                        metrics=[("Channel", "Amazon Flex"), ("Retries", str(attempt_no))],
-                        rows=[("Issue", "OMSGuru", "Activated picklist never synced within 90m")],
-                        footer="Logged to Needs Attention in Sales Pulse",
-                        click_url="https://ehomekart-sales-pulse.vercel.app/",
-                        priority="high",
-                    )
-                except Exception:
-                    pass
+        try:
+            client.table("ops_jobs").update(job_update).eq("id", job_id).execute()
+        except Exception as exc:
+            print(f"[ops_worker:{host}] failed updating ops_jobs #{job_id}: {exc}", flush=True)
+        _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=probe_busy_profiles())
 
 
 def _dates_dict_to_arg(dates_dict: dict[str, Any] | None) -> tuple[str, str]:
@@ -736,6 +708,95 @@ def _planner_tick(client: Any, host: str) -> None:
         except Exception as exc:
             if "23505" not in str(exc):
                 print(f"[planner:{host}] periodic sync ({sync_ch}) skipped ({exc})", flush=True)
+
+    # 5) 5-minute Flex PENDING_SYNC (rc == 3) retry check up to 90 minutes
+    try:
+        latest_flex_res = (
+            client.table("ops_jobs")
+            .select("id,status,params,slot_key,source,requested_by,finished_at")
+            .eq("type", "process")
+            .eq("channel", "flex")
+            .order("id", desc=True)
+            .limit(1)
+            .execute()
+        )
+        flex_rows = latest_flex_res.data or []
+        if flex_rows:
+            fj = flex_rows[0]
+            f_params = fj.get("params") if isinstance(fj.get("params"), dict) else {}
+            if fj.get("status") == "partial" and f_params.get("pending_sync") and fj.get("finished_at"):
+                fin_dt = datetime.fromisoformat(str(fj["finished_at"]).replace("Z", "+00:00"))
+                now_epoch = time.time()
+                if now_epoch - fin_dt.timestamp() >= 300.0:
+                    retry_until_ts = int(f_params.get("retry_until_ts") or (fin_dt.timestamp() + 90 * 60))
+                    base_slot = str(
+                        f_params.get("base_slot")
+                        or str(fj.get("slot_key") or f"manual_flex_{fj['id']}").split("|retry|")[0]
+                    )
+                    attempt_no = int(f_params.get("retry_attempt") or 1)
+                    cleared_params = {**f_params, "pending_sync": False}
+
+                    if now_epoch <= retry_until_ts:
+                        bucket_5m = int(now_epoch // 300)
+                        retry_slot_key = f"{base_slot}|retry|{bucket_5m}"
+                        retry_params = {
+                            "dates": str(f_params.get("dates") or "today,tomorrow"),
+                            "future_date": str(f_params.get("future_date") or ""),
+                            "wait_seconds": 0,
+                            "refresh_sf": True,
+                            "expect_batches": True,
+                            "base_slot": base_slot,
+                            "retry_until_ts": retry_until_ts,
+                            "retry_attempt": attempt_no,
+                        }
+                        inserted_retry = _try_insert_slot_job(
+                            client,
+                            {
+                                "type": "process",
+                                "channel": "flex",
+                                "params": retry_params,
+                                "source": str(fj.get("source") or "schedule"),
+                                "priority": 75,
+                                "status": "queued",
+                                "slot_key": retry_slot_key,
+                                "requested_by": str(fj.get("requested_by") or f"retry:{host}"),
+                            },
+                        )
+                        client.table("ops_jobs").update({"params": cleared_params}).eq("id", fj["id"]).execute()
+                        if inserted_retry:
+                            print(
+                                f"[planner:{host}] Scheduled 5m Flex catch-up retry #{attempt_no} ({retry_slot_key})",
+                                flush=True,
+                            )
+                    else:
+                        client.table("ops_jobs").update({"params": cleared_params}).eq("id", fj["id"]).execute()
+                        summary = f"Flex picklist never appeared in OMSGuru within 90m ({base_slot})."
+                        print(f"[planner:{host}] {summary}", flush=True)
+                        record_attention(
+                            "worker_error",
+                            channel="flex",
+                            slot_key=base_slot,
+                            summary=summary,
+                            details={"job_id": fj["id"], "reason": "flex_90m_sync_timeout"},
+                        )
+                        try:
+                            from notify_ntfy import send_ntfy_card
+
+                            send_ntfy_card(
+                                title="Flex Picklist Sync Timeout (90m)",
+                                subtitle=f"Slot {base_slot}",
+                                status="error",
+                                metrics=[("Channel", "Amazon Flex"), ("Retries", str(attempt_no))],
+                                rows=[("Issue", "OMSGuru", "Activated picklist never synced within 90m")],
+                                footer="Logged to Needs Attention in Sales Pulse",
+                                click_url="https://ehomekart-sales-pulse.vercel.app/",
+                                priority="high",
+                            )
+                        except Exception:
+                            pass
+    except Exception as exc:
+        if "23505" not in str(exc):
+            print(f"[planner:{host}] flex retry check skipped ({exc})", flush=True)
 
 
 def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, enable_planner: bool = True) -> int:

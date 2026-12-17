@@ -29,6 +29,7 @@ from amazon_session_store import (
     load_office_env,
     open_portal_context,
 )
+from auto_relogin import try_auto_relogin
 from ops_journal import finish_run, start_run, step
 
 SCRAPER_DIR = Path(__file__).resolve().parent
@@ -599,6 +600,15 @@ def _run_portfolio_check_on_page(
     page.wait_for_timeout(2500)
 
     if _is_signin_url(page.url) or page.locator("input[type='password']").count() > 0:
+        relogin_ok, _ = try_auto_relogin(page, "amazon")
+        if relogin_ok:
+            page.goto(PORTFOLIOS_URL, wait_until="domcontentloaded", timeout=60000)
+            try:
+                page.wait_for_load_state("networkidle", timeout=20000)
+            except PlaywrightTimeoutError:
+                pass
+            page.wait_for_timeout(2000)
+    if _is_signin_url(page.url) or page.locator("input[type='password']").count() > 0:
         raise RuntimeError("Amazon Ads session expired (redirected to Sign In) on Portfolios page.")
 
     ensure_target_account(page, TARGET_ACCOUNT)
@@ -886,6 +896,15 @@ def run(
                 except PlaywrightTimeoutError:
                     pass
 
+                if _is_signin_url(page.url) or page.locator("input[type='password']").count() > 0:
+                    relogin_ok, _ = try_auto_relogin(page, "amazon")
+                    if relogin_ok:
+                        page.goto(DEFAULT_URL, wait_until="domcontentloaded", timeout=60000)
+                        try:
+                            page.wait_for_load_state("networkidle", timeout=25000)
+                        except PlaywrightTimeoutError:
+                            pass
+                        page.wait_for_timeout(1500)
                 if _is_signin_url(page.url) or page.locator("input[type='password']").count() > 0:
                     raise RuntimeError(
                         "Amazon Ads session expired (redirected to Sign In). Use Portal Re-Login -> Amazon Ads / Seller Central."

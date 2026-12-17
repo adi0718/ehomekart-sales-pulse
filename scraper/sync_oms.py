@@ -29,6 +29,7 @@ import pandas as pd
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
 from amazon_session_store import OMS_OBJECT_NAME, close_portal_context, load_office_env, open_portal_context
+from auto_relogin import try_auto_relogin
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "oms_session.json"
@@ -351,6 +352,13 @@ def fetch_omsguru_exports(
 
             current_url = page.url.lower()
             login_visible = page.locator("input[type='password']").count() > 0
+            if "login" in current_url or "signin" in current_url or login_visible:
+                relogin_ok, _ = try_auto_relogin(page, "omsguru")
+                if relogin_ok:
+                    page.goto(OMSGURU_ORDERS_URL, wait_until="domcontentloaded", timeout=60000)
+                    page.wait_for_timeout(2000)
+                    current_url = page.url.lower()
+                    login_visible = page.locator("input[type='password']").count() > 0
             if "login" in current_url or "signin" in current_url or login_visible:
                 print(
                     "SESSION_EXPIRED: OMSGuru redirected to login screen. "

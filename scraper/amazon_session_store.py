@@ -149,6 +149,8 @@ def save_cloud_session(
     object_name: str,
     state_or_path: dict[str, Any] | Path,
     domain_filter: str = "amazon.",
+    *,
+    source: str = "runner_sync",
 ) -> int:
     """Slim and upload refreshed cookies to private Supabase Storage bucket."""
     if isinstance(state_or_path, Path):
@@ -159,6 +161,9 @@ def save_cloud_session(
     slim = slim_storage_state(raw, domain_filter=domain_filter)
     if not slim["cookies"]:
         raise ValueError(f"No '{domain_filter}' cookies present to save.")
+    slim["source"] = source
+    if source == "manual_relogin":
+        slim["manual_relogin_ts"] = int(time.time())
     payload = json.dumps(slim, separators=(",", ":")).encode("utf-8")
 
     client = _get_supabase_client()
@@ -452,21 +457,28 @@ def open_portal_context(
             marker = profile_dir / ".last_cloud_sync_ts"
             local_ts = float(marker.read_text(encoding="utf-8").strip()) if marker.exists() else 0.0
             client = _get_supabase_client()
+            cloud_ts = 0.0
             if client is not None and cloud_object_name:
                 cloud_ts = _get_cloud_object_updated_ts(client, cloud_object_name)
                 if cloud_ts > local_ts + 2:
                     try:
                         raw_bytes = client.storage.from_(BUCKET_NAME).download(cloud_object_name)
                         parsed = json.loads(raw_bytes.decode("utf-8"))
-                        cookies = parsed.get("cookies") if isinstance(parsed, dict) else []
-                        if cookies:
-                            context.add_cookies(cookies)
-                            print(f"Injected newer Phone/Web session cookies from {cloud_object_name} into {profile_name}.")
-                            marker.write_text(str(time.time()), encoding="utf-8")
+                        if isinstance(parsed, dict):
+                            src_tag = str(parsed.get("source") or "")
+                            manual_ts = float(parsed.get("manual_relogin_ts") or 0.0)
+                            cookies = parsed.get("cookies") or []
+                            if src_tag == "manual_relogin" and manual_ts > local_ts + 2 and cookies:
+                                context.add_cookies(cookies)
+                                print(f"Injected newer manual_relogin cookies from {cloud_object_name} into {profile_name}.")
+                                marker.write_text(str(max(time.time(), manual_ts, cloud_ts)), encoding="utf-8")
+                            else:
+                                # Skip routine runner_sync cookies from the other PC to preserve localStorage & refresh tokens
+                                marker.write_text(str(max(local_ts, cloud_ts)), encoding="utf-8")
                     except Exception as exc:
                         print(f"Note: could not sync newer cloud cookies into {profile_name}: {exc}")
             try:
-                setattr(context, "_ehk_cloud_loaded_ts", float(cloud_ts) if client is not None and cloud_object_name else 0.0)
+                setattr(context, "_ehk_cloud_loaded_ts", float(cloud_ts))
             except Exception:
                 pass
             return None, context, f"office-profile:{profile_name}", profile_dir

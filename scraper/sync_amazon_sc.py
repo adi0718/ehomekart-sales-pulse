@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from sku_mapper import SkuMapper
 from amazon_session_store import OBJECT_NAME, close_portal_context, load_office_env, open_portal_context
+from auto_relogin import try_auto_relogin
 
 IST = ZoneInfo("Asia/Kolkata")
 SCRAPER_DIR = Path(__file__).resolve().parent
@@ -86,6 +87,32 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 500) -> tu
                     print(f"Note: account-switcher auto-select failed ({exc})")
 
             cur = page.url.lower()
+            if "ap/signin" in cur or "signin" in cur or page.locator("input[type='password']").count() > 0:
+                relogin_ok, _ = try_auto_relogin(page, "amazon")
+                if relogin_ok:
+                    page.goto(
+                        "https://sellercentral.amazon.in/orders-v3/fba/pending?sort=order_date_desc&page=1",
+                        wait_until="domcontentloaded",
+                        timeout=60000,
+                    )
+                    page.wait_for_timeout(3500)
+                    if "account-switcher" in page.url.lower():
+                        try:
+                            ehk_btn = page.get_by_role("button", name="eHomeKart").first
+                            if ehk_btn.count() > 0:
+                                ehk_btn.click()
+                                page.wait_for_timeout(400)
+                            ind_btn = page.get_by_role("button", name="India").first
+                            if ind_btn.count() > 0:
+                                ind_btn.click()
+                                page.wait_for_timeout(400)
+                            sel_btn = page.get_by_role("button", name="Select account").first
+                            if sel_btn.count() > 0:
+                                sel_btn.click()
+                                page.wait_for_timeout(4000)
+                        except Exception as exc:
+                            print(f"Note: account-switcher auto-select failed ({exc})")
+                    cur = page.url.lower()
             if "ap/signin" in cur or "signin" in cur or page.locator("input[type='password']").count() > 0:
                 logged_in_ok = False
                 print(

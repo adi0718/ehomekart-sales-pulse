@@ -23,6 +23,7 @@ from amazon_session_store import (
     load_office_env,
     open_portal_context,
 )
+from auto_relogin import try_auto_relogin
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "flipkart_session.json"
@@ -127,6 +128,32 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                             pass
                         page.wait_for_timeout(1200)
 
+                if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
+                    relogin_ok, _ = try_auto_relogin(page, "flipkart")
+                    if relogin_ok:
+                        try:
+                            with page.expect_response(
+                                lambda r: "orchestrator/graphql" in r.url
+                                and "GetShipmentListByOrderId" in (r.request.post_data or ""),
+                                timeout=14000,
+                            ):
+                                page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                        except Exception:
+                            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                        page.wait_for_timeout(1500)
+                        if tile_key in {"pendingToAccept", "pendingToPack"}:
+                            order_id_btn = page.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')").last
+                            if order_id_btn.count() > 0 and order_id_btn.is_visible():
+                                try:
+                                    with page.expect_response(
+                                        lambda r: "orchestrator/graphql" in r.url
+                                        and "GetShipmentListByOrderId" in (r.request.post_data or ""),
+                                        timeout=10000,
+                                    ):
+                                        order_id_btn.click(force=True)
+                                except Exception:
+                                    pass
+                                page.wait_for_timeout(1200)
                 if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
                     logged_in_ok = False
                     print(

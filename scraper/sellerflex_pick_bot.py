@@ -30,6 +30,7 @@ from amazon_session_store import (
     save_cloud_session,
     update_order_kpi_snapshot,
 )
+from auto_relogin import try_auto_relogin
 from ops_journal import finish_run, heartbeat, record_attention, start_run, step
 
 SCRAPER_DIR = Path(__file__).resolve().parent
@@ -373,6 +374,17 @@ def run_pick_bot(
             except Exception:
                 page.wait_for_timeout(4500)
 
+            if _is_signin_url(page.url) or page.locator("input[type='password']").count() > 0:
+                relogin_ok, relogin_reason = try_auto_relogin(page, "sellerflex")
+                if relogin_ok:
+                    page.goto(PICK_URL, wait_until="domcontentloaded", timeout=45000)
+                    try:
+                        page.locator("input[type='password'], .create-picklist-card, text=/No pick lists/i").first.wait_for(
+                            state="visible", timeout=20000
+                        )
+                        page.wait_for_timeout(1500)
+                    except Exception:
+                        page.wait_for_timeout(3500)
             if _is_signin_url(page.url) or page.locator("input[type='password']").count() > 0:
                 err_msg = "Seller Flex session expired or signed out. Tap Portal Re-Login -> Seller Flex (QNMP)."
                 print(f"AUTH_REQUIRED: {err_msg} (url={page.url})")

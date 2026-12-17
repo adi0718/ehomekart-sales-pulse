@@ -205,7 +205,12 @@ def main() -> None:
                 except Exception as exc:
                     print(f"Note: Seller Central warm visit skipped ({exc})")
 
-            saved_bytes = save_cloud_session(obj_name, context.storage_state(), domain_filter=dom_filter)
+            saved_bytes = save_cloud_session(
+                obj_name,
+                context.storage_state(),
+                domain_filter=dom_filter,
+                source="manual_relogin",
+            )
             browser.close()
 
             if not saved_bytes:

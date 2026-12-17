@@ -1,0 +1,386 @@
+"""
+auto_relogin.py - Self-healing headless portal auto-relogin helper.
+
+Reads optional local-only credentials from `C:\\ehomekart-runner\\.env`
+(already loaded via `amazon_session_store.load_office_env()`):
+  - OMSGURU_EMAIL, OMSGURU_PASSWORD
+  - AMZ_BOT_EMAIL, AMZ_BOT_PASSWORD, AMZ_BOT_TOTP_SECRET
+  - SELLERFLEX_EMAIL, SELLERFLEX_PASSWORD, SELLERFLEX_TOTP_SECRET
+  - FLIPKART_EMAIL, FLIPKART_PASSWORD
+
+Never prints passwords, TOTP secrets, or generated OTP codes.
+Attempts at most once per portal per process run.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Any
+
+from amazon_session_store import load_office_env
+
+_ATTEMPTED_PORTALS: set[str] = set()
+
+_SIGNIN_TOKENS = (
+    "/ap/signin",
+    "/ap/mfa",
+    "/ap/cvf",
+    "/ap/challenge",
+    "signin",
+    "login",
+    "/users/sign_in",
+)
+
+
+def _is_auth_url(url: str) -> bool:
+    u = (url or "").lower()
+    return any(tok in u for tok in _SIGNIN_TOKENS)
+
+
+def _has_amazon_captcha(page: Any) -> bool:
+    u = (page.url or "").lower()
+    if any(tok in u for tok in ("/ap/cvf", "captcha", "opfcaptcha")):
+        return True
+    selectors = (
+        "#auth-captcha-image",
+        "img[src*='captcha' i]",
+        "input[name='cvf_captcha_input']",
+        "form[action*='validateCaptcha' i]",
+        "#captchacharacters",
+    )
+    for sel in selectors:
+        try:
+            if page.locator(sel).count() > 0 and page.locator(sel).first.is_visible():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _fill_first_visible(page: Any, selectors: tuple[str, ...], value: str) -> bool:
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible():
+                loc.fill(value, timeout=6000)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _click_first_visible(page: Any, selectors: tuple[str, ...]) -> bool:
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible():
+                loc.click(timeout=8000)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _check_box_if_visible(page: Any, selectors: tuple[str, ...]) -> None:
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible() and not loc.is_checked():
+                loc.check(timeout=4000)
+                return
+        except Exception:
+            continue
+
+
+def _wait_off_auth(page: Any, timeout_ms: int = 16000) -> bool:
+    elapsed = 0
+    step_ms = 600
+    while elapsed < timeout_ms:
+        try:
+            if _has_amazon_captcha(page):
+                return False
+            pwd_count = page.locator("input[type='password']").count()
+            if not _is_auth_url(page.url) and pwd_count == 0:
+                return True
+        except Exception:
+            pass
+        page.wait_for_timeout(step_ms)
+        elapsed += step_ms
+    return False
+
+
+def _relogin_omsguru(page: Any) -> tuple[bool, str]:
+    email = os.getenv("OMSGURU_EMAIL", "").strip()
+    password = os.getenv("OMSGURU_PASSWORD", "").strip()
+    if not email or not password:
+        return False, "missing_credentials"
+
+    filled_email = _fill_first_visible(
+        page,
+        (
+            "input#user_email",
+            "input[type='email']",
+            "input[name*='email' i]",
+            "input[name*='user' i]",
+            "input[type='text']",
+        ),
+        email,
+    )
+    filled_pwd = _fill_first_visible(
+        page,
+        ("input#user_password", "input[type='password']", "input[name*='pass' i]"),
+        password,
+    )
+    if not (filled_email and filled_pwd):
+        return False, "login_form_not_found"
+
+    clicked = _click_first_visible(
+        page,
+        (
+            "button[type='submit']",
+            "input[type='submit']",
+            "button:has-text('Sign in')",
+            "button:has-text('Login')",
+            "button:has-text('Log in')",
+        ),
+    )
+    if not clicked:
+        try:
+            page.locator("input[type='password']").first.press("Enter")
+        except Exception:
+            return False, "submit_failed"
+
+    if _wait_off_auth(page, timeout_ms=18000):
+        page.wait_for_timeout(1200)
+        return True, "ok"
+    return False, "login_failed"
+
+
+def _relogin_amazon_like(page: Any, portal: str) -> tuple[bool, str]:
+    if portal == "sellerflex":
+        email = (os.getenv("SELLERFLEX_EMAIL") or os.getenv("AMZ_BOT_EMAIL") or "").strip()
+        password = (os.getenv("SELLERFLEX_PASSWORD") or os.getenv("AMZ_BOT_PASSWORD") or "").strip()
+        totp_secret = (os.getenv("SELLERFLEX_TOTP_SECRET") or os.getenv("AMZ_BOT_TOTP_SECRET") or "").strip()
+    else:
+        email = os.getenv("AMZ_BOT_EMAIL", "").strip()
+        password = os.getenv("AMZ_BOT_PASSWORD", "").strip()
+        totp_secret = os.getenv("AMZ_BOT_TOTP_SECRET", "").strip()
+
+    if not email or not password:
+        return False, "missing_credentials"
+
+    if _has_amazon_captcha(page):
+        return False, "captcha_required"
+
+    # Step 1: Email step (Amazon commonly splits email -> Continue -> password)
+    email_selectors = (
+        "input#ap_email",
+        "input#ap_email_login",
+        "input[name='email']",
+        "input[type='email']",
+    )
+    pwd_selectors = (
+        "input#ap_password",
+        "input[name='password']",
+        "input[type='password']",
+    )
+    has_pwd_now = False
+    try:
+        has_pwd_now = page.locator("input#ap_password, input[type='password']").count() > 0 and page.locator(
+            "input#ap_password, input[type='password']"
+        ).first.is_visible()
+    except Exception:
+        pass
+
+    if _fill_first_visible(page, email_selectors, email) and not has_pwd_now:
+        _click_first_visible(
+            page,
+            ("input#continue", "button#continue", "button[type='submit']", "input[type='submit']"),
+        )
+        page.wait_for_timeout(2000)
+
+    if _has_amazon_captcha(page):
+        return False, "captcha_required"
+
+    # Wait briefly for password field if page is transitioning
+    try:
+        page.locator("input#ap_password, input[type='password']").first.wait_for(state="visible", timeout=8000)
+    except Exception:
+        pass
+
+    if _has_amazon_captcha(page):
+        return False, "captcha_required"
+
+    if not _fill_first_visible(page, pwd_selectors, password):
+        # Could already be past password directly to MFA? Check before failing
+        otp_visible = False
+        try:
+            otp_visible = page.locator("input#auth-mfa-otpcode, input[name='otpCode']").count() > 0
+        except Exception:
+            pass
+        if not otp_visible:
+            return False, "password_field_not_found"
+    else:
+        _check_box_if_visible(page, ("input[name='rememberMe']",))
+        _click_first_visible(
+            page,
+            ("input#signInSubmit", "button#signInSubmit", "button[type='submit']", "input[type='submit']"),
+        )
+        page.wait_for_timeout(2500)
+
+    if _has_amazon_captcha(page):
+        return False, "captcha_required"
+
+    # Step 3: 2SV / TOTP challenge if requested
+    otp_selectors = ("input#auth-mfa-otpcode", "input[name='otpCode']", "input[name*='otp' i]")
+    otp_present = False
+    for sel in otp_selectors:
+        try:
+            if page.locator(sel).count() > 0 and page.locator(sel).first.is_visible():
+                otp_present = True
+                break
+        except Exception:
+            continue
+
+    if otp_present or "/ap/mfa" in (page.url or "").lower():
+        if not totp_secret:
+            return False, "totp_secret_missing"
+        try:
+            import pyotp
+        except ImportError:
+            print(f"[auto_relogin] pyotp is not installed; skipping 2SV auto-relogin for {portal}.")
+            return False, "pyotp_not_installed"
+
+        clean_secret = re.sub(r"\s+", "", totp_secret).upper()
+        try:
+            otp_code = pyotp.TOTP(clean_secret).now()
+        except Exception:
+            return False, "invalid_totp_secret"
+
+        if not _fill_first_visible(page, otp_selectors, otp_code):
+            return False, "otp_field_not_found"
+        _check_box_if_visible(
+            page,
+            ("input#auth-mfa-remember-device", "input[name='rememberDevice']", "input[type='checkbox']"),
+        )
+        _click_first_visible(
+            page,
+            ("input#auth-signin-button", "button#auth-signin-button", "button[type='submit']", "input[type='submit']"),
+        )
+        page.wait_for_timeout(2500)
+
+    if _has_amazon_captcha(page):
+        return False, "captcha_required"
+
+    if _wait_off_auth(page, timeout_ms=20000):
+        page.wait_for_timeout(1500)
+        return True, "ok"
+    return False, "login_failed"
+
+
+def _has_flipkart_otp_prompt(page: Any) -> bool:
+    selectors = (
+        "input[name*='otp' i]",
+        "input[placeholder*='OTP' i]",
+    )
+    for sel in selectors:
+        try:
+            if page.locator(sel).count() > 0 and page.locator(sel).first.is_visible():
+                return True
+        except Exception:
+            continue
+    try:
+        if page.locator("text=/enter otp|one time password|verification code/i").count() > 0:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _relogin_flipkart(page: Any) -> tuple[bool, str]:
+    email = os.getenv("FLIPKART_EMAIL", "").strip()
+    password = os.getenv("FLIPKART_PASSWORD", "").strip()
+    if not email or not password:
+        return False, "missing_credentials"
+
+    _fill_first_visible(
+        page,
+        (
+            "input[name='email']",
+            "input[type='email']",
+            "input[name='username']",
+            "input[placeholder*='Email' i]",
+            "input[placeholder*='Mobile' i]",
+        ),
+        email,
+    )
+    pwd_vis = False
+    try:
+        pwd_vis = page.locator("input[type='password']").count() > 0 and page.locator("input[type='password']").first.is_visible()
+    except Exception:
+        pass
+    if not pwd_vis:
+        _click_first_visible(
+            page,
+            ("button:has-text('Next')", "button:has-text('Continue')", "button[type='submit']"),
+        )
+        page.wait_for_timeout(1800)
+
+    if _has_flipkart_otp_prompt(page) and page.locator("input[type='password']").count() == 0:
+        return False, "otp_required"
+
+    if not _fill_first_visible(page, ("input[type='password']", "input[name='password']"), password):
+        if _has_flipkart_otp_prompt(page):
+            return False, "otp_required"
+        return False, "password_field_not_found"
+
+    _click_first_visible(
+        page,
+        (
+            "button[type='submit']",
+            "button:has-text('Login')",
+            "button:has-text('Log in')",
+            "button:has-text('Sign in')",
+        ),
+    )
+    page.wait_for_timeout(3000)
+
+    if _has_flipkart_otp_prompt(page):
+        return False, "otp_required"
+
+    if _wait_off_auth(page, timeout_ms=16000):
+        page.wait_for_timeout(1200)
+        return True, "ok"
+    return False, "login_failed"
+
+
+def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
+    """
+    Attempt automated sign-in at most once per portal per process run.
+    Returns (True, "ok") on success or (False, reason_code) on failure.
+    """
+    load_office_env()
+    key = (portal or "").strip().lower()
+    if key in _ATTEMPTED_PORTALS:
+        return False, "already_attempted"
+    _ATTEMPTED_PORTALS.add(key)
+
+    try:
+        if key == "omsguru":
+            ok, reason = _relogin_omsguru(page)
+        elif key in ("amazon", "sellerflex"):
+            ok, reason = _relogin_amazon_like(page, key)
+        elif key == "flipkart":
+            ok, reason = _relogin_flipkart(page)
+        else:
+            return False, f"unknown_portal:{key}"
+    except Exception as exc:
+        print(f"[auto_relogin] Auto-relogin error for {key}: {type(exc).__name__}")
+        return False, f"exception:{type(exc).__name__}"
+
+    if ok:
+        print(f"Auto-relogin succeeded for {key}.")
+    else:
+        print(f"[auto_relogin] Auto-relogin failed for {key}: {reason}")
+    return ok, reason
