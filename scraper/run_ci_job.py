@@ -446,13 +446,14 @@ def job_oms_process() -> int:
     try:
         ev_name = os.getenv("GITHUB_EVENT_NAME", "").strip()
         scan_only = os.getenv("INPUT_SCAN_ONLY", "false").strip().lower() == "true"
+        run_scheduler = os.getenv("INPUT_RUN_SCHEDULER", "false").strip().lower() == "true"
 
         if scan_only:
             sf_rc = _run_py("sellerflex_pick_bot.py", ["--dry-run", "--dates", "today,tomorrow,future"])
             oms_rc = _run_py("oms_process_orders.py", ["--scan-counts"])
             return oms_rc if oms_rc != 0 else sf_rc
 
-        if ev_name == "schedule":
+        if ev_name == "schedule" or run_scheduler:
             ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
             cfg = read_order_config()
             prepick_due = _find_due_prepick_slots(cfg, ist)

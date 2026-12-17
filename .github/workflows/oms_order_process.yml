@@ -36,6 +36,11 @@ on:
         required: false
         default: false
         type: boolean
+      run_scheduler:
+        description: 'Run IST time-slot scheduler (for external cron dispatch)'
+        required: false
+        default: false
+        type: boolean
       use_cloud:
         description: 'Run on GitHub Cloud (ubuntu-latest) instead of Office PC'
         required: false
@@ -45,7 +50,7 @@ on:
 concurrency:
   group: >-
     oms-process-${{
-      github.event_name == 'schedule'
+      (github.event_name == 'schedule' || inputs.run_scheduler == true)
       && 'schedule'
       || format('manual-{0}-{1}', inputs.channel || 'flex', inputs.scan_only == true && 'scan' || 'run')
     }}
@@ -101,6 +106,7 @@ jobs:
           INPUT_BATCH_ID: ${{ github.event.inputs.batch_id || '' }}
           INPUT_SCAN_ONLY: ${{ github.event.inputs.scan_only == 'true' && 'true' || 'false' }}
           INPUT_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && 'true' || 'false' }}
+          INPUT_RUN_SCHEDULER: ${{ github.event.inputs.run_scheduler == 'true' && 'true' || 'false' }}
         run: python scraper/run_ci_job.py oms_process
 
       - name: Run Order Processing Pipeline (Cloud)
@@ -118,4 +124,5 @@ jobs:
           INPUT_BATCH_ID: ${{ github.event.inputs.batch_id || '' }}
           INPUT_SCAN_ONLY: ${{ github.event.inputs.scan_only == 'true' && 'true' || 'false' }}
           INPUT_DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && 'true' || 'false' }}
+          INPUT_RUN_SCHEDULER: ${{ github.event.inputs.run_scheduler == 'true' && 'true' || 'false' }}
         run: python scraper/run_ci_job.py oms_process
