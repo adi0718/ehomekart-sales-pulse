@@ -262,7 +262,7 @@ def _build_commands_for_job(job: dict[str, Any]) -> list[tuple[str, list[str], i
             return [("sync_flipkart.py", [], 300)]
         if channel == "amazon_sc":
             days = str(params.get("days") or "3")
-            return [("sync_amazon_sc.py", ["--days", days, "--max-orders", "500"], 300)]
+            return [("sync_amazon_sc.py", ["--days", days, "--max-orders", "1200"], 300)]
         days = str(params.get("days") or "1")
         args = ["--days", days]
         if params.get("scan_counts", True):

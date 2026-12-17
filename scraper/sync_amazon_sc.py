@@ -28,11 +28,13 @@ DEFAULT_FULL_SESSION_PATH = SCRAPER_DIR / "amazon_session.json"
 _STD_AMZ_OID_RE = re.compile(r"^\d{3}-\d{7}-\d{7}$")
 
 
-def fetch_seller_central_orders(session_path: Path, max_orders: int = 800) -> tuple[list[dict[str, Any]], bool]:
-    """Fetch Pending + All recent orders via Seller Central's /orders-api/search endpoint.
+def fetch_seller_central_orders(
+    session_path: Path, max_orders: int = 1200, days: int = 3
+) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch Pending + recent All orders via Seller Central's /orders-api/search endpoint.
 
-    Returns (orders, fetch_complete). If any API request fails or the offset cap is hit before
-    exhausting total results, fetch_complete is False so stale Pending cleanup won't wipe rows.
+    Returns (orders, fetch_complete). Stops early on `all` once pages pass the `days` lookback
+    window so lifetime totals (60k+) never falsely mark the run partial and block Pending cleanup.
     """
     from playwright.sync_api import sync_playwright
 
@@ -128,6 +130,7 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 800) -> tu
                 )
                 sys.exit(2)
 
+            cutoff_epoch = (datetime.now(timezone.utc) - timedelta(days=max(days, 1) + 1)).timestamp()
             for order_status_filter in ("pending", "all"):
                 offset = 0
                 while offset < max_orders:
@@ -155,16 +158,24 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 800) -> tu
                         fetch_complete = False
                         break
                     batch = data.get("orders") or []
+                    batch_epochs: list[float] = []
                     for o in batch:
                         oid = o.get("amazonOrderId")
                         if oid and oid not in captured_orders:
                             captured_orders[oid] = o
+                        if o.get("orderDate") is not None:
+                            try:
+                                batch_epochs.append(float(o["orderDate"]))
+                            except Exception:
+                                pass
                     total = int(data.get("total") or 0)
                     offset += len(batch)
                     if not batch or offset >= total:
                         break
+                    if order_status_filter != "pending" and batch_epochs and min(batch_epochs) < cutoff_epoch:
+                        break
                 else:
-                    # Hit offset >= max_orders while more orders may still remain
+                    # Hit offset >= max_orders while more recent orders may still remain
                     if total > offset:
                         print(f"[WARN] Seller Central {order_status_filter} hit max_orders cap ({offset}/{total}); marking partial.")
                         fetch_complete = False
@@ -292,7 +303,7 @@ def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int, fetch_compl
         f"(Pending={sc_pending_cnt}, ₹{sc_total_val:,.2f})"
     )
 
-    cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=max(days, 1) + 2)).isoformat()
     existing_amzsc_res = (
         client.table("oms_orders")
         .select("channel_sub_order_id, channel_order_id, order_status")
@@ -391,12 +402,14 @@ def main() -> None:
     load_office_env(SCRAPER_DIR.parent / ".env")
     parser = argparse.ArgumentParser(description="Sync Amazon Seller Central orders to Supabase.")
     parser.add_argument("--days", type=int, default=3, help="Lookback days (default: 3)")
-    parser.add_argument("--max-orders", type=int, default=800, help="Max orders per query (default: 800)")
+    parser.add_argument("--max-orders", type=int, default=1200, help="Max orders per query (default: 1200)")
     parser.add_argument("--session", type=str, default=str(DEFAULT_SESSION_PATH))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    raw, fetch_complete = fetch_seller_central_orders(Path(args.session), max_orders=args.max_orders)
+    raw, fetch_complete = fetch_seller_central_orders(
+        Path(args.session), max_orders=args.max_orders, days=args.days
+    )
     if args.dry_run:
         records, _ = transform_sc_orders(raw, days=args.days, mapper=SkuMapper([]))
         total_val = sum(r["total"] for r in records)
