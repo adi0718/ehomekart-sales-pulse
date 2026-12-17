@@ -294,12 +294,16 @@ def _bulk_submit_until_settled(
         print(f"Submitted '{action_value}' for {cnt} order(s) in batch {batch_name} (pass {_pass + 1}); polling...")
 
         deadline = time.time() + max_wait_sec
+        proc_deadline = time.time() + max(max_wait_sec, 180)
         settled = False
-        while time.time() < deadline:
-            page.wait_for_timeout(2500)
+        while time.time() < proc_deadline:
+            page.wait_for_timeout(3000)
             latest_status = _read_batch_status(page, batch_id)
             if not re.search(stop_no_pending_regex, latest_status, re.I):
                 settled = True
+                break
+            is_actively_processing = bool(re.search(r"\b(?:Processing|In Progress)\s*:\s*[1-9]", latest_status, re.I))
+            if not is_actively_processing and time.time() >= deadline:
                 break
         if not settled:
             # Avoid burning minutes retrying orders that OMSGuru cannot move on pass 1
@@ -1136,6 +1140,10 @@ def _process_channel_orders_impl(
                     today_labels = {
                         today_dt.strftime("%B %d, %Y").replace(" 0", " "),
                         today_dt.strftime("%B %d, %Y"),
+                        today_dt.strftime("%b %d, %Y").replace(" 0", " "),
+                        today_dt.strftime("%b %d, %Y"),
+                        today_dt.strftime("%d %b %Y"),
+                        today_dt.strftime("%Y-%m-%d"),
                     }
                     packed_today = page.evaluate(
                         """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 12).map(tr => {
@@ -1224,7 +1232,8 @@ def _process_channel_orders_impl(
 
                 new_batch_id = ""
                 pack_done = False
-                deadline = time.time() + 75
+                last_hb_ts = time.time()
+                deadline = time.time() + 240
                 while time.time() < deadline:
                     page.wait_for_timeout(4000)
                     if not new_batch_id:
@@ -1248,11 +1257,15 @@ def _process_channel_orders_impl(
 
                     if new_batch_id:
                         bstat = _read_batch_status(page, new_batch_id)
-                        print(f"Batch {batch_name} ({new_batch_id}) pack poll: {bstat}")
-                        if ("packed" in bstat.lower() or "ready to ship" in bstat.lower()) and not re.search(
-                            r"\b(?:New|Processing|In Progress)\s*:\s*[1-9]", bstat, re.I
-                        ):
+                        if bstat:
                             post_status = bstat
+                        print(f"Batch {batch_name} ({new_batch_id}) pack poll: {bstat}")
+                        if time.time() - last_hb_ts >= 20:
+                            last_hb_ts = time.time()
+                            step(jr, "waiting pack sync", {"batch_name": batch_name, "status": bstat[:80]})
+                        if (
+                            "packed" in bstat.lower() or "ready to ship" in bstat.lower() or "failed" in bstat.lower()
+                        ) and not re.search(r"\b(?:New|Processing|In Progress)\s*:\s*[1-9]", bstat, re.I):
                             pack_done = True
                             break
 
@@ -1272,15 +1285,25 @@ def _process_channel_orders_impl(
                     page, target_set, "Dispatch Orders", modal_msg_out=disp_msgs
                 )
                 disp_err = next((m for m in disp_msgs if m.startswith(("MISSING_DIMENSIONS:", "ERROR:"))), "")
+                if disp_cnt == 0 and not disp_err and re.search(r"\bPacked\s*:\s*[1-9]", post_status, re.I):
+                    page.wait_for_timeout(3000)
+                    page.goto(pack_url, wait_until="domcontentloaded", timeout=35000)
+                    page.wait_for_timeout(1200)
+                    disp_cnt = _select_specific_ids_and_submit(
+                        page, target_set, "Dispatch Orders", modal_msg_out=disp_msgs
+                    )
+                    disp_err = next((m for m in disp_msgs if m.startswith(("MISSING_DIMENSIONS:", "ERROR:"))), "")
                 if disp_err:
                     print(f"[FAST_FAIL] {channel_label} Dispatch Orders error: {disp_err}")
                 if disp_cnt > 0 and not disp_err:
                     print(f"Submitted Dispatch Orders for {disp_cnt} {channel_label} order(s) (pack_done={pack_done})...")
-                    deadline_d = time.time() + 45
+                    deadline_d = time.time() + 75
                     while time.time() < deadline_d:
                         page.wait_for_timeout(3000)
                         if new_batch_id:
-                            post_status = _read_batch_status(page, new_batch_id)
+                            dstat = _read_batch_status(page, new_batch_id)
+                            if dstat:
+                                post_status = dstat
                             if "ready to ship" in post_status.lower() and not re.search(
                                 r"\bPacked\s*:\s*[1-9]", post_status, re.I
                             ):
@@ -1304,6 +1327,10 @@ def _process_channel_orders_impl(
                 try:
                     prev_links = {x["href"] for x in _get_notification_links(page)}
                     if new_batch_id:
+                        if not re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I):
+                            refreshed = _read_batch_status(page, new_batch_id)
+                            if refreshed:
+                                post_status = refreshed
                         doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() or disp_cnt > 0 else "Packed"
                         page.goto(
                             f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{new_batch_id}/{doc_stage}",
@@ -1335,7 +1362,7 @@ def _process_channel_orders_impl(
                         channel_label=channel_label,
                         batch_name=batch_name,
                         run_tag=effective_tag,
-                        wait_sec=75,
+                        wait_sec=90,
                         channel_keywords=cfg["keywords"],
                         sids=sorted(oms_sids) if oms_sids else None,
                     )
@@ -1343,6 +1370,14 @@ def _process_channel_orders_impl(
                     doc_lock.release()
                 print(f"Saved {len(saved_files)} {channel_label} doc(s):", [str(x) for x in saved_files])
                 step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
+
+                if new_batch_id and not re.search(r"\bReady to ship\s*:\s*[1-9]", post_status, re.I):
+                    try:
+                        refreshed_post = _read_batch_status(page, new_batch_id)
+                        if refreshed_post:
+                            post_status = refreshed_post
+                    except Exception:
+                        pass
 
                 # Refresh OMS KPI counts right after processing
                 try:
@@ -1422,6 +1457,7 @@ def _process_channel_orders_impl(
                 batch_id=batch_name,
                 summary=f"{channel_label} {batch_name}: {audit['summary']}"[:450],
                 details={
+                    "oms_batch_id": new_batch_id,
                     "expected": audit["expected"],
                     "label_pages": audit["label_pages"],
                     "invoice_pages": audit["invoice_pages"],
@@ -1740,11 +1776,15 @@ def _process_batch_id_impl(
                         channel_label=channel_label,
                         batch_name=batch_name,
                         run_tag=effective_tag,
-                        wait_sec=45,
+                        wait_sec=75,
                         channel_keywords=[channel_label],
                         sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
                     )
                     step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
+                    if not re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I):
+                        refreshed_b = _read_batch_status(page, batch_id)
+                        if refreshed_b:
+                            post_status = refreshed_b
                 finally:
                     doc_lock.release()
                 try:
@@ -1826,11 +1866,15 @@ def _process_batch_id_impl(
                         channel_label=channel_label,
                         batch_name=batch_name,
                         run_tag=effective_tag,
-                        wait_sec=45,
+                        wait_sec=75,
                         channel_keywords=[channel_label],
                         sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
                     )
                     step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
+                    if not re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I):
+                        refreshed_b = _read_batch_status(page, batch_id)
+                        if refreshed_b:
+                            post_status = refreshed_b
                 finally:
                     doc_lock.release()
 
@@ -2055,9 +2099,11 @@ def main() -> None:
                 raise
             return
 
-        if args.batch_id:
+        if args.batch_id and str(args.batch_id).strip().isdigit():
             ch_lbl = OMSGURU_CHANNELS.get(ch_list[0], {}).get("label", "Amazon Flex") if ch_list else "Amazon Flex"
-            sys.exit(process_batch_id(args.batch_id, channel_label=ch_lbl, dry_run=args.dry_run, run_tag=batch_run_tag))
+            sys.exit(process_batch_id(args.batch_id.strip(), channel_label=ch_lbl, dry_run=args.dry_run, run_tag=batch_run_tag))
+        elif args.batch_id:
+            print(f"[INFO] Non-numeric batch label '{args.batch_id}' passed; falling back to channel recovery scan...")
 
         for ch_key in ch_list:
             if ch_key not in OMSGURU_CHANNELS:

@@ -31,6 +31,7 @@ from amazon_session_store import (
     update_order_kpi_snapshot,
 )
 from auto_relogin import try_auto_relogin
+from oms_picklist_push import push_active_picklists_to_oms
 from ops_journal import finish_run, heartbeat, record_attention, start_run, step
 
 SCRAPER_DIR = Path(__file__).resolve().parent
@@ -321,6 +322,7 @@ def run_pick_bot(
     total_avail = 0
     ready_orders = 0
     activated_count = 0
+    oms_picklists_pushed = 0
     slot_summaries: list[str] = []
     node_name = target_node
     jr = start_run(
@@ -665,6 +667,13 @@ def run_pick_bot(
                     except Exception:
                         pass
 
+                if activated_count > 0:
+                    try:
+                        push_res = push_active_picklists_to_oms(ctx)
+                        oms_picklists_pushed = int(push_res.get("pushed") or 0)
+                    except Exception as push_exc:
+                        print(f"Warning: OMSGuru picklist push failed (non-blocking): {push_exc}")
+
                 if activated_count == 0 and targets_to_click:
                     try:
                         st_disabled = parse_pick_page_state(page)
@@ -712,7 +721,7 @@ def run_pick_bot(
                 step(
                     jr,
                     "activated picklist" if activated_count > 0 else ("hazmat unavailable" if hazmat_blocked else "0 picklists ready"),
-                    {"ready": ready_orders, "activated_picklists": activated_count},
+                    {"ready": ready_orders, "activated_picklists": activated_count, "oms_picklists_pushed": oms_picklists_pushed},
                 )
             finish_run(
                 jr,
@@ -721,6 +730,7 @@ def run_pick_bot(
                 progress={
                     "ready": total_avail if dry_run else ready_orders,
                     "activated_picklists": activated_count,
+                    "oms_picklists_pushed": oms_picklists_pushed,
                 },
                 error_summary=detail_msg if hazmat_blocked else "",
             )
