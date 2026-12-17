@@ -46,6 +46,7 @@ from drive_docs import (
     make_run_timestamp,
     save_channel_doc,
 )
+from ops_journal import OpsRunJournal, finish_run, heartbeat, start_run, step
 from profile_lock import ProfileLock
 from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
@@ -1030,6 +1031,33 @@ def process_channel_orders(
     run_tag: str | None = None,
 ) -> int:
     cfg = OMSGURU_CHANNELS[channel_key]
+    dates_set = set(selected_dates or {"today", "tomorrow"})
+    with start_run(
+        "scan" if dry_run else "process",
+        channel=cfg["label"],
+        initial_step="queued",
+        progress={"dry_run": dry_run, "dates": sorted(dates_set)},
+    ) as jr:
+        return _process_channel_orders_impl(
+            channel_key,
+            selected_dates=selected_dates,
+            future_date=future_date,
+            dry_run=dry_run,
+            run_tag=run_tag,
+            jr=jr,
+        )
+
+
+def _process_channel_orders_impl(
+    channel_key: str,
+    *,
+    selected_dates: set[str] | None = None,
+    future_date: str = "",
+    dry_run: bool = False,
+    run_tag: str | None = None,
+    jr: OpsRunJournal | None = None,
+) -> int:
+    cfg = OMSGURU_CHANNELS[channel_key]
     channel_label = cfg["label"]
     channel_id = cfg["id"]
     dates_set = set(selected_dates or {"today", "tomorrow"})
@@ -1074,12 +1102,14 @@ def process_channel_orders(
                     message=f"OMSGuru session expired before {channel_label} check.",
                     dry_run=dry_run,
                 )
+                finish_run(jr, status="error", current_step="session expired", error_summary=f"OMSGuru session expired before {channel_label} check.")
                 return 2
 
             matched_rows = [
                 r for r in rows if _matches_date_selection(r.get("slaCell", ""), dates_set, future_date=future_date)
             ]
             matched_ids = [r["cb"] for r in matched_rows if r.get("cb")]
+            step(jr, "opened OMSGuru", {"new": len(matched_ids), "scanned_total": len(rows)})
             dates_desc = "+".join(sorted(dates_set)) + (f" ({future_date})" if future_date else "")
             print(f"{channel_label}: {len(matched_ids)} of {len(rows)} New order(s) match [{dates_desc}]")
             for r in matched_rows[:10]:
@@ -1119,6 +1149,7 @@ def process_channel_orders(
                         message=f"{channel_label}: {len(rows)} New total, 0 matching [{dates_desc}].",
                         dry_run=dry_run,
                     )
+                    finish_run(jr, status="ok", current_step="0 orders due", progress={"new": 0})
                     return 0
 
             if recover_ids:
@@ -1132,6 +1163,7 @@ def process_channel_orders(
                     message=f"Would pack & dispatch {len(matched_ids)} {channel_label} order(s) [{dates_desc}] -> {target_drive_dir}.",
                     dry_run=True,
                 )
+                finish_run(jr, status="ok", current_step="dry run done", progress={"ready": len(matched_ids)})
                 return 0
             else:
                 # Snapshot existing Pack Logs + Notifications so we capture the auto-created batch + ZIP cleanly
@@ -1174,6 +1206,7 @@ def process_channel_orders(
                         message=f"{channel_label} [{dates_desc}]: {err_detail}"[:450],
                         dry_run=dry_run,
                     )
+                    finish_run(jr, status="error", current_step="pack failed", error_summary=err_detail[:400])
                     return 1
                 print(f"Submitted Pack Orders for {packed_cnt} {channel_label} order(s); waiting for Pack/Batch sync...")
 
@@ -1210,6 +1243,8 @@ def process_channel_orders(
                             post_status = bstat
                             pack_done = True
                             break
+
+                step(jr, "packed", {"packed": packed_cnt, "batch_id": new_batch_id, "batch_name": batch_name})
 
                 # 2) Dispatch ONLY this batch/matched IDs in packOrders -> moves Packed -> Ready to ship
                 pack_filter_qs = (
@@ -1251,6 +1286,7 @@ def process_channel_orders(
                                 break
 
                 # 3) Queue bulk ZIP download & capture notification atomically across concurrent channel runs
+                step(jr, "dispatched", {"ready": disp_cnt})
                 doc_lock = ProfileLock("omsguru_docs", timeout_sec=60.0)
                 doc_lock.acquire()
                 try:
@@ -1294,6 +1330,7 @@ def process_channel_orders(
                 finally:
                     doc_lock.release()
                 print(f"Saved {len(saved_files)} {channel_label} doc(s):", [str(x) for x in saved_files])
+                step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
 
                 # Refresh OMS KPI counts right after processing
                 try:
@@ -1315,6 +1352,7 @@ def process_channel_orders(
             )
 
     if recover_ids:
+        finish_run(jr, status="ok", current_step="handing off packed batch", progress={"recover_ids": recover_ids})
         rc_rec = 0
         for idx, rid in enumerate(recover_ids):
             rtag = effective_tag if idx == 0 else f"{effective_tag}_{idx + 1}"
@@ -1336,6 +1374,25 @@ def process_channel_orders(
         )
         saved_files = audit["saved_files"]
         ok_flag = audit["ok"] and ch_ready_ok
+        emitted_names = [p.name for p in (audit.get("delta", {}).get("emitted_files") or [])]
+        step(
+            jr,
+            "audited",
+            {
+                "expected": audit["expected"],
+                "label_pages": audit["label_pages"],
+                "invoice_pages": audit["invoice_pages"],
+            },
+        )
+        step(
+            jr,
+            "saved to Drive",
+            {
+                "drive_folder": str(target_drive_dir),
+                "files": [p.name for p in saved_files],
+                "emitted_files": emitted_names,
+            },
+        )
         skip_note = f" Skipped {len(skipped_ch_orders)} bad order(s): {', '.join(skipped_ch_orders[:3])}." if skipped_ch_orders else ""
         _log_process_run(
             channel_label=channel_label,
@@ -1344,6 +1401,13 @@ def process_channel_orders(
             status="success" if ok_flag else "error",
             message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}.{skip_note} {audit['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
             dry_run=False,
+        )
+        ch_status = ("partial" if skipped_ch_orders else "ok") if ok_flag else "error"
+        finish_run(
+            jr,
+            status=ch_status,
+            current_step="saved to Drive" if ok_flag else "label mismatch",
+            error_summary="" if ok_flag else audit["summary"][:400],
         )
 
     try:
@@ -1465,6 +1529,31 @@ def process_batch_id(
     run_tag: str | None = None,
     defer_emit_collector: list[Path] | None = None,
 ) -> int:
+    with start_run(
+        "scan" if dry_run else "process",
+        channel=channel_label,
+        initial_step="queued",
+        progress={"batch_id": batch_id, "dry_run": dry_run},
+    ) as jr:
+        return _process_batch_id_impl(
+            batch_id,
+            channel_label=channel_label,
+            dry_run=dry_run,
+            run_tag=run_tag,
+            defer_emit_collector=defer_emit_collector,
+            jr=jr,
+        )
+
+
+def _process_batch_id_impl(
+    batch_id: str,
+    *,
+    channel_label: str = "Amazon Flex",
+    dry_run: bool = False,
+    run_tag: str | None = None,
+    defer_emit_collector: list[Path] | None = None,
+    jr: OpsRunJournal | None = None,
+) -> int:
     run_dt = now_ist()
     day_str = run_dt.strftime("%Y-%m-%d")
     effective_tag = run_tag or make_run_timestamp(run_dt)
@@ -1516,6 +1605,7 @@ def process_batch_id(
                     message="OMSGuru session expired before packing.",
                     dry_run=dry_run,
                 )
+                finish_run(jr, status="error", current_step="session expired", error_summary="OMSGuru session expired before packing.")
                 return 2
 
             _ensure_warehouse_and_reload(page)
@@ -1527,6 +1617,16 @@ def process_batch_id(
             oms_new_shipment_ids: set[str] = set(batch_meta.get("newShipmentIds") or [])
             oms_sid_to_order_id: dict[str, str] = dict(batch_meta.get("sidToOrderId") or {})
             audit_result: dict[str, Any] = {"ok": False, "expected": 0, "label_pages": 0, "invoice_pages": 0, "summary": ""}
+            step(
+                jr,
+                "opened OMSGuru",
+                {
+                    "batch_name": batch_name,
+                    "ready": max(0, len(oms_shipment_ids) - len(oms_new_shipment_ids)),
+                    "new": len(oms_new_shipment_ids),
+                    "short": oms_short,
+                },
+            )
 
             # 2) Check New Orders & Packed Orders filtered by this batch
             filter_url = f"{OMS_BASE}/orders/newOrders?filter=%7B%22invoice_pack_log%22%3A%7B%220%22%3A%22{batch_id}%22%7D%7D"
@@ -1561,6 +1661,7 @@ def process_batch_id(
                         message=f"Batch {batch_name} has 0 remaining New/Packed orders.",
                         dry_run=dry_run,
                     )
+                    finish_run(jr, status="ok", current_step="0 orders remaining")
                     return 0
 
                 if dry_run:
@@ -1572,6 +1673,7 @@ def process_batch_id(
                         message=f"Would dispatch {packed_visible} packed order(s) in {batch_name} to {target_drive_dir}.",
                         dry_run=True,
                     )
+                    finish_run(jr, status="ok", current_step="dry run done", progress={"packed": packed_visible})
                     return 0
 
                 doc_lock = ProfileLock("omsguru_docs", timeout_sec=60.0)
@@ -1589,6 +1691,7 @@ def process_batch_id(
                     )
                     processed_orders = _extract_status_count(post_status, packed_visible)
                     print("POST_DISPATCH_STATUS:", post_status)
+                    step(jr, "dispatched", {"ready": processed_orders, "packed": packed_visible})
                     doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
                     page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
                     page.wait_for_timeout(1500)
@@ -1603,6 +1706,7 @@ def process_batch_id(
                         channel_keywords=[channel_label],
                         sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
                     )
+                    step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
                 finally:
                     doc_lock.release()
                 try:
@@ -1622,6 +1726,7 @@ def process_batch_id(
                         message=f"Would pack & dispatch {new_visible}+ order(s) in {batch_name} -> {target_drive_dir}.",
                         dry_run=True,
                     )
+                    finish_run(jr, status="ok", current_step="dry run done", progress={"new": new_visible})
                     return 0
 
                 # 3) Run Pack -> Dispatch -> Bulk ZIP Download (document handshake protected across parallel runners)
@@ -1642,6 +1747,7 @@ def process_batch_id(
                         skipped_out=skipped_batch_orders,
                     )
                     print("POST_PACK_STATUS:", post_status or "(checking notifications)")
+                    step(jr, "packed", {"packed": packed_orders})
 
                     dispatched_orders, post_status = _bulk_submit_until_settled(
                         page,
@@ -1656,6 +1762,7 @@ def process_batch_id(
                     print("POST_DISPATCH_STATUS:", post_status)
 
                     processed_orders = _extract_status_count(post_status, max(new_visible, len(oms_shipment_ids)))
+                    step(jr, "dispatched", {"ready": processed_orders, "packed": packed_orders})
                     if skipped_batch_orders:
                         post_status = f"{post_status} | Skipped {len(skipped_batch_orders)} bad: {', '.join(skipped_batch_orders[:3])}"
 
@@ -1685,6 +1792,7 @@ def process_batch_id(
                         channel_keywords=[channel_label],
                         sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
                     )
+                    step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
                 finally:
                     doc_lock.release()
 
@@ -1710,6 +1818,7 @@ def process_batch_id(
             )
 
     if not should_audit_batch:
+        finish_run(jr, status="ok", current_step="finished")
         return 0
 
     audit_result = _audit_and_recover_docs(
@@ -1732,7 +1841,37 @@ def process_batch_id(
     processed_orders = audit_result["expected"]
     print(f"Saved {len(saved_files)} document(s) to Drive:", [str(p) for p in saved_files])
 
+    emitted_names = [p.name for p in (audit_result.get("delta", {}).get("emitted_files") or [])]
+    step(
+        jr,
+        "audited",
+        {
+            "expected": processed_orders,
+            "label_pages": audit_result.get("label_pages", 0),
+            "invoice_pages": audit_result.get("invoice_pages", 0),
+            "short": oms_short,
+            "new": len(oms_new_shipment_ids),
+        },
+    )
+    step(
+        jr,
+        "saved to Drive",
+        {
+            "drive_folder": str(target_drive_dir),
+            "files": [p.name for p in saved_files],
+            "emitted_files": emitted_names,
+        },
+    )
+
     ok_batch = audit_result["ok"] and batch_ready_ok
+    has_partial = bool(oms_new_shipment_ids) or bool(locals().get("skipped_batch_orders"))
+    batch_run_status = ("partial" if has_partial else "ok") if ok_batch else "error"
+    finish_run(
+        jr,
+        status=batch_run_status,
+        current_step="saved to Drive" if ok_batch else "label mismatch",
+        error_summary="" if ok_batch else audit_result.get("summary", "")[:400],
+    )
     verb = "Dispatched" if is_dispatch_only else "Packed & Dispatched"
     _log_process_run(
         channel_label=channel_label,
@@ -1807,26 +1946,33 @@ def main() -> None:
     overall_rc = 0
     try:
         if args.scan_counts:
-            with sync_playwright() as p:
-                browser, ctx, _, profile_dir = open_portal_context(
-                    p,
-                    profile_name="omsguru",
-                    cloud_object_name=OMS_OBJECT_NAME,
-                    env_keys=("OMS_SESSION_JSON",),
-                    local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
-                    tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
-                    domain_filter="omsguru",
-                    headless=True,
-                    ephemeral=True,
-                )
-                try:
-                    pg = ctx.pages[0] if ctx.pages else ctx.new_page()
-                    if "login" in pg.url.lower():
-                        raise RuntimeError("OMSGuru session expired during KPI scan.")
-                    counts = scan_all_channel_counts(pg)
-                    print("OMS_CHANNEL_COUNTS:", json.dumps(counts, indent=2))
-                finally:
-                    close_portal_context(browser, ctx, profile_dir=profile_dir, persist_cloud=False)
+            jr_scan = start_run("scan", channel="OMSGuru", initial_step="queued")
+            try:
+                with sync_playwright() as p:
+                    browser, ctx, _, profile_dir = open_portal_context(
+                        p,
+                        profile_name="omsguru",
+                        cloud_object_name=OMS_OBJECT_NAME,
+                        env_keys=("OMS_SESSION_JSON",),
+                        local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
+                        tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+                        domain_filter="omsguru",
+                        headless=True,
+                        ephemeral=True,
+                    )
+                    try:
+                        pg = ctx.pages[0] if ctx.pages else ctx.new_page()
+                        if "login" in pg.url.lower():
+                            raise RuntimeError("OMSGuru session expired during KPI scan.")
+                        step(jr_scan, "opened OMSGuru")
+                        counts = scan_all_channel_counts(pg)
+                        print("OMS_CHANNEL_COUNTS:", json.dumps(counts, indent=2))
+                        finish_run(jr_scan, status="ok", current_step="scanned counts", progress={"counts": counts})
+                    finally:
+                        close_portal_context(browser, ctx, profile_dir=profile_dir, persist_cloud=False)
+            except Exception as scan_exc:
+                finish_run(jr_scan, status="error", current_step="scan failed", error_summary=str(scan_exc)[:400])
+                raise
             return
 
         if args.batch_id:
@@ -1845,6 +1991,11 @@ def main() -> None:
                 auth_failed = False
                 last_sf_refresh = 0.0
 
+                jr_wait = (
+                    start_run("scan", channel="Amazon Flex", initial_step="queued")
+                    if int(args.wait_seconds or 0) > 0
+                    else None
+                )
                 with sync_playwright() as p:
                     browser, ctx, _, profile_dir = open_portal_context(
                         p,
@@ -1859,8 +2010,10 @@ def main() -> None:
                     )
                     try:
                         pg = ctx.pages[0] if ctx.pages else ctx.new_page()
+                        step(jr_wait, "waiting for Flex batch in OMSGuru")
                         while True:
                             attempt += 1
+                            heartbeat(jr_wait, {"wait_attempt": attempt})
                             if args.refresh_sf and args.wait_seconds > 0 and (time.time() - last_sf_refresh) >= 60.0:
                                 last_sf_refresh = time.time()
                                 try:
@@ -1898,6 +2051,7 @@ def main() -> None:
                                     message="OMSGuru session expired while scanning Order Pack Logs. Open Portal Re-Login -> OMSGuru.",
                                     dry_run=args.dry_run,
                                 )
+                                finish_run(jr_wait, status="error", current_step="session expired", error_summary="OMSGuru session expired while scanning Order Pack Logs.")
                                 auth_failed = True
                                 overall_rc = 2
                                 break
@@ -1933,6 +2087,7 @@ def main() -> None:
                             message="Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found yet (retrying bounded check).",
                             dry_run=args.dry_run,
                         )
+                        finish_run(jr_wait, status="partial", current_step="pending OMSGuru sync")
                         overall_rc = 3
                     else:
                         _log_process_run(
@@ -1943,7 +2098,9 @@ def main() -> None:
                             message=f"Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found.{skip_note}",
                             dry_run=args.dry_run,
                         )
+                        finish_run(jr_wait, status="ok", current_step="0 pending batches")
                 else:
+                    finish_run(jr_wait, status="ok", current_step=f"found {len(batches)} Flex batch(es)", progress={"batches": len(batches)})
                     collector: list[Path] | None = [] if len(batches) > 1 else None
                     for b in batches:
                         rc = process_batch_id(

@@ -29,6 +29,7 @@ from amazon_session_store import (
     load_office_env,
     open_portal_context,
 )
+from ops_journal import finish_run, start_run, step
 
 SCRAPER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRAPER_DIR.parent
@@ -822,12 +823,20 @@ def run(
                     dry_run=False,
                 )
             if not (with_portfolio_if_due and _is_portfolio_check_due()):
+                jr_cool = start_run("ads", channel="Amazon Ads", initial_step="boost cooldown skipped", progress={"cooldown_age_min": cool_age})
+                finish_run(jr_cool, status="ok", current_step="boost cooldown skipped")
                 return
             mode = "portfolio"
             rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
 
     print(f"[{now_ist_str()}] Amazon Ads Bot | mode={mode} | rule='{rule_label}' | dry_run={dry_run}")
 
+    jr = start_run(
+        "ads",
+        channel="Amazon Ads",
+        initial_step="queued",
+        progress={"mode": mode, "rule": rule_label, "dry_run": dry_run},
+    )
     total_updated = 0
     logged_in_ok = False
     action_desc = (
@@ -860,13 +869,15 @@ def run(
             page = context.pages[0] if context.pages else context.new_page()
             try:
                 if mode == "portfolio":
-                    _run_portfolio_check_on_page(
+                    step(jr, "checking portfolios")
+                    p_cnt = _run_portfolio_check_on_page(
                         page,
                         portfolio_inc=portfolio_inc,
                         dry_run=dry_run,
                         record_log=record_log,
                     )
                     logged_in_ok = True
+                    finish_run(jr, status="ok", current_step="checked portfolios", progress={"campaigns": p_cnt})
                     return
 
                 page.goto(DEFAULT_URL, wait_until="domcontentloaded", timeout=60000)
@@ -882,6 +893,7 @@ def run(
 
                 ensure_target_account(page, TARGET_ACCOUNT)
                 logged_in_ok = True
+                step(jr, "opened Amazon Ads")
                 apply_active_enabled_filter(page)
                 set_out_of_budget_filter(page, enable=(mode == "boost"))
                 page.wait_for_timeout(1500)
@@ -889,6 +901,7 @@ def run(
                 ensure_300_results_per_page(page)
                 total = count_visible_rows(page)
                 print(f"[{mode}] Matching campaigns visible: {total}")
+                step(jr, "scanned campaigns", {"campaigns": total})
 
                 if total == 0:
                     msg = "0 out-of-budget campaigns; no adjustment needed."
@@ -907,12 +920,14 @@ def run(
                         mode = "portfolio"
                         rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
                         action_desc = f"Increase out-of-budget portfolios by ₹{int(portfolio_inc)}"
-                        _run_portfolio_check_on_page(
+                        step(jr, "checking portfolios")
+                        total_updated = _run_portfolio_check_on_page(
                             page,
                             portfolio_inc=portfolio_inc,
                             dry_run=dry_run,
                             record_log=record_log,
                         )
+                    finish_run(jr, status="ok", current_step="finished", progress={"campaigns": total_updated})
                     return
 
                 page_num = 1
@@ -938,6 +953,7 @@ def run(
                     if mode == "reset"
                     else f"{rule_label} applied at {ist_hhmm} — boosted {total_updated} out-of-budget campaigns by +{int(boost_pct)}%."
                 )
+                step(jr, "applied budget changes", {"campaigns": total_updated})
                 if not dry_run or record_log:
                     log_to_supabase(
                         mode=mode,
@@ -952,12 +968,14 @@ def run(
                     mode = "portfolio"
                     rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
                     action_desc = f"Increase out-of-budget portfolios by ₹{int(portfolio_inc)}"
+                    step(jr, "checking portfolios")
                     _run_portfolio_check_on_page(
                         page,
                         portfolio_inc=portfolio_inc,
                         dry_run=dry_run,
                         record_log=record_log,
                     )
+                finish_run(jr, status="ok", current_step="finished", progress={"campaigns": total_updated})
             finally:
                 close_portal_context(
                     browser,
@@ -978,6 +996,7 @@ def run(
                 message=str(exc)[:400],
                 dry_run=dry_run,
             )
+        finish_run(jr, status="error", current_step="failed", error_summary=str(exc)[:400])
         raise
 
 

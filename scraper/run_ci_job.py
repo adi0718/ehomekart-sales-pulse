@@ -21,6 +21,7 @@ ROOT_DIR = SCRAPER_DIR.parent
 sys.path.insert(0, str(SCRAPER_DIR))
 
 from amazon_session_store import load_office_env, read_order_config, update_last_ran_slot
+from ops_journal import finish_run, start_run, step
 from profile_lock import ProfileLock
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -390,6 +391,7 @@ def job_ads() -> int:
 
 
 def job_oms() -> int:
+    jr = start_run("sync", channel="OMSGuru + Flipkart", initial_step="queued")
     try:
         input_days = os.getenv("INPUT_DAYS", "").strip()
         schedule_expr = os.getenv("GITHUB_SCHEDULE", "").strip()
@@ -407,17 +409,21 @@ def job_oms() -> int:
         if not input_days:
             sched_rc = _run_scheduled_order_cycle(quiet_if_none=True)
 
+        step(jr, "syncing OMSGuru", {"days": days})
         oms_rc = _run_py("sync_oms.py", ["--days", days, "--scan-counts"])
         if oms_rc != 0:
             print(f"[WARN] OMSGuru sync failed (exit {oms_rc}); Flipkart sync will still run.")
             if oms_rc == 2:
                 _log_oms_expiry_throttled()
 
+        sc_rc = 0
         if ev_name == "workflow_dispatch":
+            step(jr, "syncing Seller Central")
             sc_rc = _run_py("sync_amazon_sc.py", ["--days", "3", "--max-orders", "500"])
             if sc_rc != 0:
                 print(f"[WARN] Manual Seller Central sync exited with {sc_rc}")
 
+        step(jr, "syncing Flipkart", {"oms_rc": oms_rc, "sc_rc": sc_rc})
         fk_rc = _run_py("sync_flipkart.py", [])
         if fk_rc != 0:
             print(f"[WARN] Flipkart sync exited with {fk_rc}")
@@ -428,9 +434,15 @@ def job_oms() -> int:
         if fk_rc != 0:
             failed_parts.append(f"Flipkart (exit {fk_rc})")
         if failed_parts:
-            _log_sync_failure_throttled(f"Sync failed for: {', '.join(failed_parts)}")
+            summary = f"Sync failed for: {', '.join(failed_parts)}"
+            _log_sync_failure_throttled(summary)
+            finish_run(jr, status="error", current_step="sync failed", error_summary=summary)
             return 1
+        finish_run(jr, status="ok" if sched_rc == 0 else "partial", current_step="synced portals")
         return sched_rc
+    except Exception as exc:
+        finish_run(jr, status="error", current_step="sync crashed", error_summary=str(exc)[:400])
+        raise
     finally:
         _cleanup_temp_files()
 

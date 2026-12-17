@@ -75,6 +75,47 @@ export interface AdsBudgetLog {
   dry_run: boolean;
 }
 
+export interface OpsRunStepEntry {
+  step: string;
+  ts: string;
+}
+
+export interface OpsRunProgress {
+  steps?: OpsRunStepEntry[];
+  ready?: number;
+  packed?: number;
+  new?: number;
+  short?: number;
+  expected?: number;
+  label_pages?: number;
+  invoice_pages?: number;
+  files?: string[];
+  emitted_files?: string[];
+  drive_folder?: string;
+  batch_id?: string;
+  batch_name?: string;
+  counts?: Record<string, unknown>;
+  campaigns?: number;
+  oob?: number;
+  [key: string]: unknown;
+}
+
+export interface OpsRun {
+  id: number;
+  job_id: number | null;
+  job_type: string;
+  channel: string;
+  runner_host: string;
+  status: 'queued' | 'running' | 'ok' | 'partial' | 'error' | 'cancelled' | string;
+  current_step: string;
+  progress_json: OpsRunProgress;
+  error_summary: string;
+  log_tail: string;
+  started_at: string;
+  heartbeat_at: string;
+  finished_at: string | null;
+}
+
 export type DashboardTab = 'sales' | 'orders' | 'ads';
 export type DateRangePreset = 'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom';
 export type StatusFilterMode = 'active' | 'all';

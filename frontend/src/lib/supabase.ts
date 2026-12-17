@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import type { AdsBudgetLog, OmsOrder, SkuCatalogItem } from '../types';
+import type { AdsBudgetLog, OmsOrder, OpsRun, SkuCatalogItem } from '../types';
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
@@ -88,4 +88,19 @@ export async function fetchAdsBudgetLogsFromSupabase(): Promise<AdsBudgetLog[]> 
     return [];
   }
   return (data as AdsBudgetLog[]) || [];
+}
+
+export async function fetchOpsRunsFromSupabase(limit = 40): Promise<OpsRun[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('ops_runs')
+    .select('*')
+    .order('started_at', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    console.warn('Could not load ops_runs:', error.message);
+    return [];
+  }
+  return (data as OpsRun[]) || [];
 }

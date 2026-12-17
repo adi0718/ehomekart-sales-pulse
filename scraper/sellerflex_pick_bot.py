@@ -30,6 +30,7 @@ from amazon_session_store import (
     save_cloud_session,
     update_order_kpi_snapshot,
 )
+from ops_journal import finish_run, heartbeat, start_run, step
 
 SCRAPER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRAPER_DIR.parent
@@ -321,6 +322,12 @@ def run_pick_bot(
     activated_count = 0
     slot_summaries: list[str] = []
     node_name = target_node
+    jr = start_run(
+        "scan" if dry_run else "pick",
+        channel="Seller Flex",
+        initial_step="queued",
+        progress={"dry_run": dry_run, "dates": sorted(selected_dates)},
+    )
 
     with sync_playwright() as p:
         browser = None
@@ -353,6 +360,7 @@ def run_pick_bot(
                     message="No Seller Flex session saved yet. Open Portal Re-Login -> Seller Flex to sign in once.",
                     dry_run=dry_run,
                 )
+                finish_run(jr, status="error", current_step="session missing", error_summary=msg[:400])
                 return 2
 
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -377,9 +385,11 @@ def run_pick_bot(
                     message=err_msg,
                     dry_run=dry_run,
                 )
+                finish_run(jr, status="error", current_step="session expired", error_summary=err_msg)
                 return 2
 
             logged_in_ok = True
+            step(jr, "opened Seller Flex")
             node_name = ensure_node_selected(page, target_node)
 
             create_tab = page.locator("button, a, [role='tab']").filter(has_text=re.compile(r"^Create$", re.I)).first
@@ -425,6 +435,16 @@ def run_pick_bot(
                         {"title": c["title"], "toBePicked": c["toBePicked"], "available": c["available"]}
                         for c in future_cards
                     ],
+                },
+            )
+            step(
+                jr,
+                "scanned tile counts",
+                {
+                    "ready": total_avail,
+                    "today": today_avail,
+                    "tomorrow": tomorrow_avail,
+                    "future": max(future_avail, prepull_avail),
                 },
             )
 
@@ -647,6 +667,20 @@ def run_pick_bot(
                     message=detail_msg,
                     dry_run=False,
                 )
+                step(
+                    jr,
+                    "activated picklist" if activated_count > 0 else "0 picklists ready",
+                    {"ready": ready_orders, "activated_picklists": activated_count},
+                )
+            finish_run(
+                jr,
+                status="ok",
+                current_step="dry run done" if dry_run else ("activated picklist" if activated_count > 0 else "0 picklists ready"),
+                progress={
+                    "ready": total_avail if dry_run else ready_orders,
+                    "activated_picklists": activated_count,
+                },
+            )
         except Exception as exc:
             err_msg = f"Seller Flex run failed: {exc}"
             print(f"ERROR: {err_msg}")
@@ -659,6 +693,7 @@ def run_pick_bot(
                 message=err_msg[:450],
                 dry_run=dry_run,
             )
+            finish_run(jr, status="error", current_step="failed", error_summary=err_msg[:450])
             return 1
         finally:
             if ctx is not None or browser is not None:

@@ -16,8 +16,10 @@ import {
   Truck,
   X,
 } from 'lucide-react';
-import type { AdsBudgetLog } from '../types';
+import type { AdsBudgetLog, OpsRun } from '../types';
+import { fetchOpsRunsFromSupabase, supabase } from '../lib/supabase';
 import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
+import { LiveRunPanel } from './LiveRunPanel';
 import {
   formatIstDateShort,
   formatIstTime,
@@ -189,6 +191,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [dirtySchedule, setDirtySchedule] = useState<boolean>(false);
   const [actionBanner, setActionBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
+  const [opsRuns, setOpsRuns] = useState<OpsRun[]>([]);
+  const [selectedOpsRunId, setSelectedOpsRunId] = useState<number | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const configRevRef = useRef<number>(0);
   const saveInFlightRef = useRef<number>(0);
@@ -218,6 +222,39 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   useEffect(() => {
     loadConfig();
   }, [loadConfig]);
+
+  useEffect(() => {
+    if (isDemoMode || !session || !supabase) return;
+    let mounted = true;
+    fetchOpsRunsFromSupabase(40).then((rows) => {
+      if (mounted) setOpsRuns(rows);
+    });
+    const channel = supabase
+      .channel('live-ops-runs-orders')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ops_runs' },
+        (payload) => {
+          const row = payload.new as OpsRun | undefined;
+          if (!row?.id) return;
+          setOpsRuns((prev) => {
+            const rest = prev.filter((r) => r.id !== row.id);
+            return [row, ...rest]
+              .sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime())
+              .slice(0, 40);
+          });
+          if (row.status === 'ok' || row.status === 'partial' || row.status === 'error') {
+            if (saveInFlightRef.current === 0) loadConfig();
+            onRefreshLogs();
+          }
+        }
+      )
+      .subscribe();
+    return () => {
+      mounted = false;
+      supabase?.removeChannel(channel);
+    };
+  }, [isDemoMode, session, loadConfig, onRefreshLogs]);
 
   const latestLogId = logs[0]?.id || 0;
   useEffect(() => {
@@ -579,6 +616,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         category="orders"
         activeTrigger={activeTrigger}
         latestLog={logs[0] || null}
+        opsRuns={opsRuns}
+        onSelectOpsRun={(r) => setSelectedOpsRunId(r.id)}
         onRunSettled={() => {
           onRefreshLogs();
           loadConfig();
@@ -1148,8 +1187,21 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           <>
             {/* Mobile Cards */}
             <div className="md:hidden divide-y divide-slate-100">
-              {filteredLogs.map((log) => (
-                <div key={log.id} className="p-3 space-y-1.5">
+              {filteredLogs.map((log) => {
+                const logMs = new Date(log.run_at).getTime();
+                const matchedRun = opsRuns.find((r) => {
+                  const rMs = new Date(r.finished_at || r.started_at).getTime();
+                  if (Math.abs(rMs - logMs) > 180000) return false;
+                  const acct = log.account_name.toLowerCase();
+                  const ch = (r.channel || '').toLowerCase();
+                  return !ch || acct.includes(ch) || ch.includes('oms') && acct.includes('oms');
+                });
+                return (
+                <div
+                  key={log.id}
+                  onClick={() => matchedRun && setSelectedOpsRunId(matchedRun.id)}
+                  className={`p-3 space-y-1.5 ${matchedRun ? 'cursor-pointer active:bg-slate-50' : ''}`}
+                >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
                       <span className="font-mono-num font-bold text-xs text-slate-900">
@@ -1172,7 +1224,14 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                         {log.account_name}
                       </span>
                     </div>
-                    {renderStatusBadge(log.status, log.dry_run)}
+                    <div className="flex items-center gap-1.5">
+                      {matchedRun && (
+                        <span className="text-[10px] font-semibold text-blue-700 underline">
+                          Timeline
+                        </span>
+                      )}
+                      {renderStatusBadge(log.status, log.dry_run)}
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-between text-xs">
@@ -1184,7 +1243,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
 
                   {log.message && <p className="text-[11px] text-slate-500 break-all">{log.message}</p>}
                 </div>
-              ))}
+              );
+              })}
             </div>
 
             {/* Desktop Table */}
@@ -1202,8 +1262,21 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
-                  {filteredLogs.map((log) => (
-                    <tr key={log.id} className="hover:bg-slate-50/70">
+                  {filteredLogs.map((log) => {
+                    const logMs = new Date(log.run_at).getTime();
+                    const matchedRun = opsRuns.find((r) => {
+                      const rMs = new Date(r.finished_at || r.started_at).getTime();
+                      if (Math.abs(rMs - logMs) > 180000) return false;
+                      const acct = log.account_name.toLowerCase();
+                      const ch = (r.channel || '').toLowerCase();
+                      return !ch || acct.includes(ch) || (ch.includes('oms') && acct.includes('oms'));
+                    });
+                    return (
+                    <tr
+                      key={log.id}
+                      onClick={() => matchedRun && setSelectedOpsRunId(matchedRun.id)}
+                      className={`hover:bg-slate-50/70 ${matchedRun ? 'cursor-pointer' : ''}`}
+                    >
                       <td className="py-2.5 pl-4 pr-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
                         {formatIstTime(log.run_at)}
                         {windowFilter === '7d' && (
@@ -1235,19 +1308,34 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                         {log.campaigns_count.toLocaleString('en-IN')}
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap">
-                        {renderStatusBadge(log.status, log.dry_run)}
+                        <div className="inline-flex items-center gap-1.5">
+                          {renderStatusBadge(log.status, log.dry_run)}
+                          {matchedRun && (
+                            <span className="text-[10px] font-semibold text-blue-700 underline">
+                              Timeline
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 pl-2 pr-4 text-[11px] text-slate-500">
                         {log.message || '—'}
                       </td>
                     </tr>
-                  ))}
+                  );
+                  })}
                 </tbody>
               </table>
             </div>
           </>
         )}
       </section>
+
+      {selectedOpsRunId !== null && (
+        <LiveRunPanel
+          run={opsRuns.find((r) => r.id === selectedOpsRunId) || null}
+          onClose={() => setSelectedOpsRunId(null)}
+        />
+      )}
     </div>
   );
 };

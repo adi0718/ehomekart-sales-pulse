@@ -1,0 +1,394 @@
+"""
+ops_journal.py - Fail-safe live execution journal for Supabase `public.ops_runs`.
+
+Tracks real-time step progression, heartbeats, progress counts/Drive filenames,
+failure summaries, and recent console log tails with atexit/crash protection.
+"""
+
+from __future__ import annotations
+
+import atexit
+from collections import deque
+from datetime import datetime, timezone
+import os
+import re
+import socket
+import sys
+import traceback
+from typing import Any
+
+_ACTIVE_RUNS: list["OpsRunJournal"] = []
+_LOG_CAPTURE_INSTALLED = False
+_LOG_TAIL_BUF: deque[str] = deque(maxlen=40)
+_LAST_UNHANDLED_ERR: str = ""
+_EXCEPTHOOK_INSTALLED = False
+_MISSING_TABLE_WARNED = False
+
+_SECRET_RE = re.compile(
+    r"(Bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9._\-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"(?:password|passwd|secret|token|service_role_key|cookie)\s*[:=]\s*['\"]?[^\s'\",;}{]+)",
+    re.I,
+)
+
+
+def _sanitize_text(txt: str) -> str:
+    return _SECRET_RE.sub("[REDACTED]", txt or "")
+
+
+class _TailTeeStream:
+    """Mirror writes to original stdout/stderr while keeping a compact line ring buffer."""
+
+    def __init__(self, wrapped: Any, buf: deque[str]) -> None:
+        self._wrapped = wrapped
+        self._buf = buf
+        self._partial = ""
+
+    def write(self, data: str) -> int:
+        written = 0
+        try:
+            written = self._wrapped.write(data)
+        except Exception:
+            written = len(data)
+        try:
+            text = self._partial + str(data)
+            lines = text.splitlines(keepends=True)
+            self._partial = ""
+            for line in lines:
+                if line.endswith(("\n", "\r")):
+                    clean = _sanitize_text(line.rstrip("\r\n").strip())
+                    if clean:
+                        self._buf.append(clean[:300])
+                else:
+                    self._partial = line[-300:]
+        except Exception:
+            pass
+        return written
+
+    def flush(self) -> None:
+        try:
+            self._wrapped.flush()
+        except Exception:
+            pass
+
+    def isatty(self) -> bool:
+        try:
+            return bool(self._wrapped.isatty())
+        except Exception:
+            return False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._wrapped, name)
+
+
+def _install_capture_hooks() -> None:
+    global _LOG_CAPTURE_INSTALLED, _EXCEPTHOOK_INSTALLED
+    if not _LOG_CAPTURE_INSTALLED and os.getenv("EHK_NO_LOG_CAPTURE", "") != "1":
+        _LOG_CAPTURE_INSTALLED = True
+        try:
+            if sys.stdout is not None and not isinstance(sys.stdout, _TailTeeStream):
+                sys.stdout = _TailTeeStream(sys.stdout, _LOG_TAIL_BUF)  # type: ignore[assignment]
+            if sys.stderr is not None and not isinstance(sys.stderr, _TailTeeStream):
+                sys.stderr = _TailTeeStream(sys.stderr, _LOG_TAIL_BUF)  # type: ignore[assignment]
+        except Exception:
+            pass
+
+    if not _EXCEPTHOOK_INSTALLED:
+        _EXCEPTHOOK_INSTALLED = True
+        orig_hook = sys.excepthook
+
+        def _hook(exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
+            global _LAST_UNHANDLED_ERR
+            try:
+                msg = "".join(traceback.format_exception_only(exc_type, exc_val)).strip()
+                _LAST_UNHANDLED_ERR = msg[:400]
+            except Exception:
+                pass
+            return orig_hook(exc_type, exc_val, exc_tb)
+
+        sys.excepthook = _hook
+
+
+def _get_client() -> Any | None:
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not url or not key:
+        return None
+    try:
+        from supabase import create_client
+
+        return create_client(url, key)
+    except Exception:
+        return None
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _default_runner_host() -> str:
+    return (
+        os.getenv("RUNNER_NAME", "").strip()
+        or os.getenv("COMPUTERNAME", "").strip()
+        or socket.gethostname()
+        or "local"
+    )
+
+
+def _recent_log_tail(max_lines: int = 40) -> str:
+    lines = list(_LOG_TAIL_BUF)[-max_lines:]
+    return _sanitize_text("\n".join(lines))[-4000:]
+
+
+def _warn_db_error(op: str, exc: Exception) -> None:
+    global _MISSING_TABLE_WARNED
+    msg = str(exc)
+    if "PGRST205" in msg or "ops_runs" in msg and ("does not exist" in msg or "Could not find the table" in msg):
+        if not _MISSING_TABLE_WARNED:
+            _MISSING_TABLE_WARNED = True
+            print(f"[ops_journal] ops_runs table not yet created in Supabase; running without live journal ({op}).")
+        return
+    print(f"[ops_journal] {op} skipped ({exc})")
+
+
+class OpsRunJournal:
+    """Mutable handle tracking a single `public.ops_runs` row."""
+
+    def __init__(
+        self,
+        *,
+        run_id: int | None,
+        job_type: str,
+        channel: str,
+        runner_host: str,
+        progress: dict[str, Any] | None = None,
+    ) -> None:
+        self.run_id = run_id
+        self.job_type = job_type
+        self.channel = channel
+        self.runner_host = runner_host
+        self.progress: dict[str, Any] = dict(progress or {})
+        self.current_step: str = str(self.progress.get("steps", [{}])[-1].get("step") or "queued") if self.progress.get("steps") else "queued"
+        self.finished = False
+
+    def __enter__(self) -> "OpsRunJournal":
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        if not self.finished:
+            if exc_val is not None:
+                self.finish_run(
+                    status="error",
+                    error_summary=f"{type(exc_val).__name__}: {str(exc_val)[:360]}",
+                )
+            else:
+                self.finish_run(status="ok")
+        return False
+
+    def _patch(self, fields: dict[str, Any]) -> None:
+        if self.run_id is None:
+            return
+        client = _get_client()
+        if client is None:
+            return
+        try:
+            client.table("ops_runs").update(fields).eq("id", self.run_id).execute()
+        except Exception as exc:
+            _warn_db_error("update", exc)
+
+    def step(
+        self,
+        step_name: str,
+        progress: dict[str, Any] | None = None,
+        *,
+        status: str | None = None,
+    ) -> None:
+        if self.finished:
+            return
+        ts = _now_iso()
+        steps: list[dict[str, str]] = list(self.progress.get("steps") or [])
+        if steps and steps[-1].get("step") == step_name:
+            steps[-1]["ts"] = ts
+        else:
+            steps.append({"step": step_name, "ts": ts})
+        self.progress["steps"] = steps[-25:]
+        if progress:
+            for k, v in progress.items():
+                if v is not None:
+                    self.progress[k] = v
+        self.current_step = step_name
+        payload: dict[str, Any] = {
+            "current_step": step_name,
+            "progress_json": self.progress,
+            "heartbeat_at": ts,
+        }
+        if status:
+            payload["status"] = status
+        self._patch(payload)
+
+    def heartbeat(self, progress: dict[str, Any] | None = None) -> None:
+        if self.finished:
+            return
+        ts = _now_iso()
+        payload: dict[str, Any] = {"heartbeat_at": ts}
+        if progress:
+            for k, v in progress.items():
+                if v is not None:
+                    self.progress[k] = v
+            payload["progress_json"] = self.progress
+        self._patch(payload)
+
+    def finish_run(
+        self,
+        *,
+        status: str = "ok",
+        current_step: str | None = None,
+        progress: dict[str, Any] | None = None,
+        error_summary: str = "",
+        log_tail: str = "",
+    ) -> None:
+        if self.finished:
+            return
+        self.finished = True
+        ts = _now_iso()
+        if current_step:
+            steps: list[dict[str, str]] = list(self.progress.get("steps") or [])
+            if not (steps and steps[-1].get("step") == current_step):
+                steps.append({"step": current_step, "ts": ts})
+            self.progress["steps"] = steps[-25:]
+            self.current_step = current_step
+        if progress:
+            for k, v in progress.items():
+                if v is not None:
+                    self.progress[k] = v
+
+        captured_tail = _sanitize_text((log_tail or _recent_log_tail()).strip())[-4000:]
+        payload: dict[str, Any] = {
+            "status": status,
+            "current_step": self.current_step,
+            "progress_json": self.progress,
+            "error_summary": _sanitize_text(error_summary or "")[:500],
+            "log_tail": captured_tail,
+            "heartbeat_at": ts,
+            "finished_at": ts,
+        }
+        self._patch(payload)
+
+
+def _atexit_finalize() -> None:
+    for jr in list(_ACTIVE_RUNS):
+        if not jr.finished:
+            err = _LAST_UNHANDLED_ERR or "Process exited before finishing run"
+            jr.finish_run(
+                status="error",
+                current_step=jr.current_step or "aborted",
+                error_summary=err,
+            )
+
+
+atexit.register(_atexit_finalize)
+
+
+def start_run(
+    job_type: str,
+    *,
+    channel: str = "",
+    job_id: int | None = None,
+    runner_host: str = "",
+    initial_step: str = "queued",
+    progress: dict[str, Any] | None = None,
+) -> OpsRunJournal:
+    """Create (or attach via EHK_OPS_RUN_ID) a live `public.ops_runs` row."""
+    _install_capture_hooks()
+    host = runner_host or _default_runner_host()
+    if job_id is None:
+        raw_jid = os.getenv("EHK_OPS_JOB_ID", "").strip()
+        if raw_jid.isdigit():
+            job_id = int(raw_jid)
+
+    ts = _now_iso()
+    prog: dict[str, Any] = dict(progress or {})
+    prog["steps"] = [{"step": initial_step, "ts": ts}]
+
+    run_id: int | None = None
+    attach_id = os.getenv("EHK_OPS_RUN_ID", "").strip()
+    client = _get_client()
+
+    if attach_id.isdigit():
+        run_id = int(attach_id)
+        if client is not None:
+            try:
+                client.table("ops_runs").update(
+                    {
+                        "status": "running",
+                        "runner_host": host,
+                        "current_step": initial_step,
+                        "progress_json": prog,
+                        "heartbeat_at": ts,
+                    }
+                ).eq("id", run_id).execute()
+            except Exception as exc:
+                _warn_db_error("attach", exc)
+    elif client is not None:
+        try:
+            row: dict[str, Any] = {
+                "job_type": job_type,
+                "channel": channel,
+                "runner_host": host,
+                "status": "running",
+                "current_step": initial_step,
+                "progress_json": prog,
+                "started_at": ts,
+                "heartbeat_at": ts,
+            }
+            if job_id is not None:
+                row["job_id"] = job_id
+            res = client.table("ops_runs").insert(row).execute()
+            if res.data and isinstance(res.data[0], dict) and res.data[0].get("id"):
+                run_id = int(res.data[0]["id"])
+        except Exception as exc:
+            _warn_db_error("insert", exc)
+
+    jr = OpsRunJournal(
+        run_id=run_id,
+        job_type=job_type,
+        channel=channel,
+        runner_host=host,
+        progress=prog,
+    )
+    _ACTIVE_RUNS.append(jr)
+    return jr
+
+
+def step(
+    journal: OpsRunJournal | None,
+    step_name: str,
+    progress: dict[str, Any] | None = None,
+    *,
+    status: str | None = None,
+) -> None:
+    if journal is not None:
+        journal.step(step_name, progress, status=status)
+
+
+def heartbeat(journal: OpsRunJournal | None, progress: dict[str, Any] | None = None) -> None:
+    if journal is not None:
+        journal.heartbeat(progress)
+
+
+def finish_run(
+    journal: OpsRunJournal | None,
+    *,
+    status: str = "ok",
+    current_step: str | None = None,
+    progress: dict[str, Any] | None = None,
+    error_summary: str = "",
+    log_tail: str = "",
+) -> None:
+    if journal is not None:
+        journal.finish_run(
+            status=status,
+            current_step=current_step,
+            progress=progress,
+            error_summary=error_summary,
+            log_tail=log_tail,
+        )

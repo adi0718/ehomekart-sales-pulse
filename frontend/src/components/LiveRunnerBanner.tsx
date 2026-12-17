@@ -9,7 +9,9 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import type { AdsBudgetLog } from '../types';
+import type { AdsBudgetLog, OpsRun } from '../types';
+import { fetchOpsRunsFromSupabase, supabase } from '../lib/supabase';
+import { LiveRunPanel, type LiveRunFallbackInfo } from './LiveRunPanel';
 
 export interface ActiveTriggerHint {
   key: string;
@@ -57,6 +59,8 @@ interface LiveRunnerBannerProps {
   category: 'orders' | 'ads';
   activeTrigger: ActiveTriggerHint | null;
   latestLog: AdsBudgetLog | null;
+  opsRuns?: OpsRun[];
+  onSelectOpsRun?: (run: OpsRun) => void;
   onRunSettled?: () => void;
   onClearTrigger?: () => void;
 }
@@ -74,18 +78,98 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
   category,
   activeTrigger,
   latestLog,
+  opsRuns: externalOpsRuns,
+  onSelectOpsRun,
   onRunSettled,
   onClearTrigger,
 }) => {
   const [runs, setRuns] = useState<LiveWorkflowRun[]>([]);
+  const [internalOpsRuns, setInternalOpsRuns] = useState<OpsRun[]>([]);
   const [runners, setRunners] = useState<LiveRunnerInfo[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [dismissedRunId, setDismissedRunId] = useState<number | null>(null);
+  const [dismissedOpsRunId, setDismissedOpsRunId] = useState<number | null>(null);
+  const [selectedInternalOpsRunId, setSelectedInternalOpsRunId] = useState<number | null>(null);
+  const [selectedFallbackRun, setSelectedFallbackRun] = useState<LiveRunFallbackInfo | null>(null);
   const [isChecking, setIsChecking] = useState<boolean>(false);
 
   const prevActiveIdsRef = useRef<Set<number>>(new Set());
   const settleCallbackRef = useRef(onRunSettled);
   settleCallbackRef.current = onRunSettled;
+
+  // Fallback Realtime subscription if parent did not pass opsRuns
+  useEffect(() => {
+    if (externalOpsRuns !== undefined || isDemoMode || !session || !supabase) return;
+    let mounted = true;
+    fetchOpsRunsFromSupabase(25).then((rows) => {
+      if (mounted) setInternalOpsRuns(rows);
+    });
+    const ch = supabase
+      .channel(`live-ops-runs-banner-${category}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ops_runs' },
+        (payload) => {
+          const row = payload.new as OpsRun | undefined;
+          if (!row?.id) return;
+          setInternalOpsRuns((prev) => {
+            const rest = prev.filter((r) => r.id !== row.id);
+            return [row, ...rest]
+              .sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime())
+              .slice(0, 25);
+          });
+          if (row.status === 'ok' || row.status === 'partial' || row.status === 'error') {
+            settleCallbackRef.current?.();
+          }
+        }
+      )
+      .subscribe();
+    return () => {
+      mounted = false;
+      supabase?.removeChannel(ch);
+    };
+  }, [externalOpsRuns, isDemoMode, session, category]);
+
+  const effectiveOpsRuns = externalOpsRuns ?? internalOpsRuns;
+  const relevantOpsRuns = useMemo(
+    () =>
+      effectiveOpsRuns.filter((r) =>
+        category === 'ads' ? r.job_type === 'ads' : ['pick', 'process', 'scan', 'sync'].includes(r.job_type)
+      ),
+    [effectiveOpsRuns, category]
+  );
+
+  const activeOpsRuns = useMemo(
+    () =>
+      relevantOpsRuns.filter((r) => {
+        if (r.status !== 'running' && r.status !== 'queued') return false;
+        const hbMs = new Date(r.heartbeat_at || r.started_at).getTime();
+        return Number.isNaN(hbMs) || nowMs - hbMs < 25 * 60 * 1000;
+      }),
+    [relevantOpsRuns, nowMs]
+  );
+
+  const recentOpsRuns = useMemo(() => {
+    if (activeOpsRuns.length > 0) return [];
+    const out: OpsRun[] = [];
+    for (const r of relevantOpsRuns) {
+      if (r.status === 'running' || r.status === 'queued') continue;
+      if (r.id === dismissedOpsRunId) continue;
+      const finMs = new Date(r.finished_at || r.heartbeat_at || r.started_at).getTime();
+      const ageSec = (nowMs - finMs) / 1000;
+      const isBad = r.status === 'error' || r.status === 'partial' || r.status === 'cancelled';
+      if (ageSec <= (isBad ? 600 : 90)) {
+        out.push(r);
+        if (out.length >= 2) break;
+      }
+    }
+    return out;
+  }, [activeOpsRuns.length, relevantOpsRuns, dismissedOpsRunId, nowMs]);
+
+  const handleOpenOpsRun = (r: OpsRun) => {
+    if (onSelectOpsRun) onSelectOpsRun(r);
+    else setSelectedInternalOpsRunId(r.id);
+  };
 
   const relevantRuns = useMemo(
     () => runs.filter((r) => r.category === category || r.workflow === activeTrigger?.workflow),
@@ -186,7 +270,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
       )
   );
 
-  const isFastPolling = activeRuns.length > 0 || isExpectingTriggerRun;
+  const isFastPolling = activeRuns.length > 0 || activeOpsRuns.length > 0 || isExpectingTriggerRun;
 
   // Poll GitHub Actions status fast (2.5s) while busy, slow (20s) while idle
   useEffect(() => {
@@ -213,7 +297,11 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
     activeTrigger;
 
   const showExpandedCard =
-    activeRuns.length > 0 || Boolean(waitingForInitialGithubRow) || Boolean(recentCompletedRun);
+    activeOpsRuns.length > 0 ||
+    recentOpsRuns.length > 0 ||
+    activeRuns.length > 0 ||
+    Boolean(waitingForInitialGithubRow) ||
+    Boolean(recentCompletedRun);
 
   return (
     <div className="space-y-2">
@@ -274,6 +362,123 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
       {/* Live Job Progress Tracker Card (visible whenever triggered, running, or just completed) */}
       {showExpandedCard && (
         <div className="space-y-2">
+          {/* Supabase Realtime ops_runs cards (clickable for Live Run Panel) */}
+          {activeOpsRuns.map((orun) => {
+            const elapsedSec = Math.max(0, (nowMs - new Date(orun.started_at).getTime()) / 1000);
+            const prog = orun.progress_json || {};
+            const stepsDone = Array.isArray(prog.steps) ? prog.steps.length : 0;
+            return (
+              <div
+                key={`ops-${orun.id}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => handleOpenOpsRun(orun)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') handleOpenOpsRun(orun);
+                }}
+                className="rounded-xl border border-blue-200 bg-blue-50/90 hover:bg-blue-100/70 transition-colors px-4 py-3 text-xs text-blue-950 shadow-2xs space-y-1.5 cursor-pointer"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 font-bold">
+                    <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+                    <span>{orun.channel || orun.job_type.toUpperCase()}</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">
+                      {orun.current_step || orun.status}
+                    </span>
+                    <span className="text-[11px] font-medium text-blue-700">
+                      on {orun.runner_host || 'Office PC'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono-num text-[11px] font-bold">
+                      {formatElapsed(elapsedSec)}
+                    </span>
+                    <span className="text-[10px] font-semibold underline text-blue-800">
+                      Timeline ({stepsDone}) →
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-blue-900">
+                  {typeof prog.ready === 'number' && <span>Ready: <b>{prog.ready}</b></span>}
+                  {typeof prog.packed === 'number' && <span>Packed: <b>{prog.packed}</b></span>}
+                  {typeof prog.new === 'number' && <span>New: <b>{prog.new}</b></span>}
+                  {Array.isArray(prog.files) && prog.files.length > 0 && (
+                    <span>Files: <b>{prog.files.length}</b></span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {recentOpsRuns.map((orun) => {
+            const isOk = orun.status === 'ok';
+            const isPartial = orun.status === 'partial';
+            const startMs = new Date(orun.started_at).getTime();
+            const endMs = new Date(orun.finished_at || orun.heartbeat_at || orun.started_at).getTime();
+            const durSec = Math.max(1, (endMs - startMs) / 1000);
+            const prog = orun.progress_json || {};
+            return (
+              <div
+                key={`ops-done-${orun.id}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => handleOpenOpsRun(orun)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') handleOpenOpsRun(orun);
+                }}
+                className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shadow-2xs cursor-pointer transition-colors ${
+                  isOk
+                    ? 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100/70 text-emerald-950'
+                    : isPartial
+                    ? 'border-amber-200 bg-amber-50 hover:bg-amber-100/70 text-amber-950'
+                    : 'border-rose-200 bg-rose-50 hover:bg-rose-100/70 text-rose-900'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  {isOk ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertTriangle className={`w-4 h-4 shrink-0 ${isPartial ? 'text-amber-600' : 'text-rose-600'}`} />
+                  )}
+                  <span className="font-bold">{orun.channel || orun.job_type.toUpperCase()}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      isOk
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : isPartial
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-rose-100 text-rose-800'
+                    }`}
+                  >
+                    {orun.current_step || orun.status} · {orun.runner_host || 'Office PC'} · {formatElapsed(durSec)}
+                  </span>
+                  {Array.isArray(prog.emitted_files) && prog.emitted_files.length > 0 && (
+                    <span className="text-[11px] font-mono truncate max-w-xs">
+                      TO_PRINT: {prog.emitted_files.join(', ')}
+                    </span>
+                  )}
+                  {orun.error_summary && (
+                    <span className="text-[11px] font-medium truncate max-w-md">{orun.error_summary}</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <span className="text-[10px] font-semibold underline">Inspect Run →</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDismissedOpsRunId(orun.id);
+                    }}
+                    className="p-0.5 rounded hover:bg-black/5 cursor-pointer"
+                    title="Dismiss"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+
           {waitingForInitialGithubRow && activeTrigger && (
             <div className="rounded-xl border border-blue-200 bg-blue-50/90 px-4 py-3 text-xs text-blue-950 shadow-2xs space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -309,7 +514,41 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
             return (
               <div
                 key={run.id}
-                className={`rounded-xl border px-4 py-3 text-xs shadow-2xs space-y-2 ${
+                role="button"
+                tabIndex={0}
+                onClick={() =>
+                  setSelectedFallbackRun({
+                    id: run.id,
+                    label: run.label,
+                    status: run.status,
+                    conclusion: run.conclusion,
+                    runner_name: run.runner_name,
+                    current_step: run.current_step,
+                    started_at: run.run_started_at || run.created_at,
+                    updated_at: run.updated_at || run.created_at,
+                    html_url: run.html_url,
+                    failure_excerpt: run.failure_excerpt,
+                    steps: run.steps,
+                  })
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    setSelectedFallbackRun({
+                      id: run.id,
+                      label: run.label,
+                      status: run.status,
+                      conclusion: run.conclusion,
+                      runner_name: run.runner_name,
+                      current_step: run.current_step,
+                      started_at: run.run_started_at || run.created_at,
+                      updated_at: run.updated_at || run.created_at,
+                      html_url: run.html_url,
+                      failure_excerpt: run.failure_excerpt,
+                      steps: run.steps,
+                    });
+                  }
+                }}
+                className={`rounded-xl border px-4 py-3 text-xs shadow-2xs space-y-2 cursor-pointer ${
                   isQueued
                     ? 'border-amber-200 bg-amber-50/90 text-amber-950'
                     : 'border-blue-200 bg-blue-50/90 text-blue-950'
@@ -419,7 +658,41 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
 
             return (
               <div
-                className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shadow-2xs ${
+                role="button"
+                tabIndex={0}
+                onClick={() =>
+                  setSelectedFallbackRun({
+                    id: recentCompletedRun.id,
+                    label: recentCompletedRun.label,
+                    status: recentCompletedRun.status,
+                    conclusion: recentCompletedRun.conclusion,
+                    runner_name: recentCompletedRun.runner_name,
+                    current_step: recentCompletedRun.current_step,
+                    started_at: recentCompletedRun.run_started_at || recentCompletedRun.created_at,
+                    updated_at: recentCompletedRun.updated_at || recentCompletedRun.created_at,
+                    html_url: recentCompletedRun.html_url,
+                    failure_excerpt: recentCompletedRun.failure_excerpt,
+                    steps: recentCompletedRun.steps,
+                  })
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    setSelectedFallbackRun({
+                      id: recentCompletedRun.id,
+                      label: recentCompletedRun.label,
+                      status: recentCompletedRun.status,
+                      conclusion: recentCompletedRun.conclusion,
+                      runner_name: recentCompletedRun.runner_name,
+                      current_step: recentCompletedRun.current_step,
+                      started_at: recentCompletedRun.run_started_at || recentCompletedRun.created_at,
+                      updated_at: recentCompletedRun.updated_at || recentCompletedRun.created_at,
+                      html_url: recentCompletedRun.html_url,
+                      failure_excerpt: recentCompletedRun.failure_excerpt,
+                      steps: recentCompletedRun.steps,
+                    });
+                  }
+                }}
+                className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shadow-2xs cursor-pointer ${
                   isOk
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
                     : 'border-rose-200 bg-rose-50 text-rose-900'
@@ -465,7 +738,8 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                   </a>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setDismissedRunId(recentCompletedRun.id);
                       onClearTrigger?.();
                     }}
@@ -479,6 +753,21 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
             );
           })()}
         </div>
+      )}
+
+      {(selectedInternalOpsRunId !== null || selectedFallbackRun !== null) && (
+        <LiveRunPanel
+          run={
+            selectedInternalOpsRunId !== null
+              ? relevantOpsRuns.find((r) => r.id === selectedInternalOpsRunId) || null
+              : null
+          }
+          fallbackRun={selectedFallbackRun}
+          onClose={() => {
+            setSelectedInternalOpsRunId(null);
+            setSelectedFallbackRun(null);
+          }}
+        />
       )}
     </div>
   );
