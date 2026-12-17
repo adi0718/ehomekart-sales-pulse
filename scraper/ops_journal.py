@@ -323,6 +323,16 @@ def start_run(
     progress: dict[str, Any] | None = None,
 ) -> OpsRunJournal:
     """Create (or attach via EHK_OPS_RUN_ID) a live `public.ops_runs` row."""
+    if os.getenv("EHK_OPS_DISABLE_CHILD_JOURNAL", "").strip() == "1":
+        noop = OpsRunJournal(
+            run_id=None,
+            job_type=job_type,
+            channel=channel,
+            runner_host=runner_host or "worker",
+            progress=dict(progress or {}),
+        )
+        noop.finished = True
+        return noop
     _install_capture_hooks()
     host = runner_host or _default_runner_host()
     if job_id is None:
@@ -417,3 +427,47 @@ def finish_run(
             error_summary=error_summary,
             log_tail=log_tail,
         )
+
+
+def record_attention(
+    kind: str,
+    *,
+    channel: str = "",
+    batch_id: str = "",
+    shipment_id: str = "",
+    order_id: str = "",
+    slot_key: str = "",
+    summary: str,
+    details: dict[str, Any] | None = None,
+    run_id: int | None = None,
+) -> bool:
+    """Fail-safe helper to insert an open item into `public.ops_attention` (deduped by uq_ops_attention_open)."""
+    client = _get_client()
+    if client is None:
+        return False
+    if run_id is None:
+        raw_rid = os.getenv("EHK_OPS_RUN_ID", "").strip()
+        if raw_rid.isdigit():
+            run_id = int(raw_rid)
+    payload: dict[str, Any] = {
+        "kind": kind,
+        "channel": (channel or "")[:64],
+        "batch_id": (batch_id or "")[:64],
+        "shipment_id": (shipment_id or "")[:64],
+        "order_id": (order_id or "")[:64],
+        "slot_key": (slot_key or "")[:96],
+        "summary": _sanitize_text(summary or kind)[:500],
+        "details_json": details or {},
+        "status": "open",
+    }
+    if run_id is not None:
+        payload["run_id"] = run_id
+    try:
+        client.table("ops_attention").insert(payload).execute()
+        return True
+    except Exception as exc:
+        msg = str(exc)
+        if "23505" in msg or "duplicate key" in msg.lower():
+            return False
+        _warn_db_error("attention", exc)
+        return False

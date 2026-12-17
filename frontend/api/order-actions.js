@@ -108,15 +108,69 @@ function mergeConfig(stored, split = {}) {
   return base;
 }
 
+async function loadOpsSchedules(supabaseUrl, serviceKey) {
+  try {
+    const resp = await fetch(
+      `${supabaseUrl}/rest/v1/ops_schedule?select=channel,enabled,time_slots,date_filter,updated_by,updated_at`,
+      { headers: sbHeaders(serviceKey), cache: 'no-store' }
+    );
+    if (!resp.ok) return null;
+    const rows = await resp.json().catch(() => null);
+    return Array.isArray(rows) && rows.length ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+async function upsertOpsSchedules(supabaseUrl, serviceKey, channels, updatedBy, updatedAt) {
+  try {
+    const rows = ['flex', 'fc', 'df', 'flipkart'].map((ch) => ({
+      channel: ch,
+      enabled: Boolean(channels?.[ch]?.enabled),
+      time_slots: Array.isArray(channels?.[ch]?.times) ? channels[ch].times : [],
+      date_filter: channels?.[ch]?.dates || { today: true, tomorrow: false, future: false, future_date: '' },
+      updated_by: updatedBy || '',
+      updated_at: updatedAt,
+    }));
+    await fetch(`${supabaseUrl}/rest/v1/ops_schedule?on_conflict=channel`, {
+      method: 'POST',
+      headers: sbHeaders(serviceKey, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+      body: JSON.stringify(rows),
+    });
+  } catch {
+    // Non-blocking fallback before 003_ops_schedule_attention.sql is applied
+  }
+}
+
 async function loadSplitConfig(supabaseUrl, serviceKey) {
-  const [legacy, schedules, kpiSf, kpiOms, lastRan] = await Promise.all([
+  const [legacy, schedules, kpiSf, kpiOms, lastRan, opsRows] = await Promise.all([
     readBucketJson(supabaseUrl, serviceKey, CONFIG_OBJECT_NAME, null),
     readBucketJson(supabaseUrl, serviceKey, SCHEDULES_OBJECT_NAME, null),
     readBucketJson(supabaseUrl, serviceKey, KPI_SELLERFLEX_OBJECT_NAME, null),
     readBucketJson(supabaseUrl, serviceKey, KPI_OMS_OBJECT_NAME, null),
     readBucketJson(supabaseUrl, serviceKey, LAST_RAN_OBJECT_NAME, null),
+    loadOpsSchedules(supabaseUrl, serviceKey),
   ]);
-  return mergeConfig(legacy, { schedules, kpiSf, kpiOms, lastRan });
+  const merged = mergeConfig(legacy, { schedules, kpiSf, kpiOms, lastRan });
+  if (Array.isArray(opsRows)) {
+    for (const row of opsRows) {
+      const k = String(row?.channel || '').trim();
+      if (!k || !merged.channels[k]) continue;
+      merged.channels[k] = {
+        enabled: Boolean(row.enabled),
+        times: Array.isArray(row.time_slots) ? row.time_slots.filter(Boolean).sort() : merged.channels[k].times,
+        dates:
+          row.date_filter && typeof row.date_filter === 'object'
+            ? { ...merged.channels[k].dates, ...row.date_filter }
+            : merged.channels[k].dates,
+      };
+      if (row.updated_at && (!merged.updated_at || row.updated_at > merged.updated_at)) {
+        merged.updated_at = row.updated_at;
+        merged.updated_by = row.updated_by || merged.updated_by;
+      }
+    }
+  }
+  return merged;
 }
 
 function datesToArg(d) {
@@ -476,13 +530,16 @@ export default async function handler(req, res) {
     }
     merged.updated_at = new Date().toISOString();
     merged.updated_by = auth.email;
-    // Write ONLY schedule config to order_schedules.json so Python background KPI / slot writers never race!
-    await writeBucketJson(supabaseUrl, serviceKey, SCHEDULES_OBJECT_NAME, {
-      sellerflex_dates: merged.sellerflex_dates,
-      channels: merged.channels,
-      updated_at: merged.updated_at,
-      updated_by: merged.updated_by,
-    });
+    // Write to both ops_schedule (primary Postgres) & order_schedules.json (fallback mirror)
+    await Promise.all([
+      upsertOpsSchedules(supabaseUrl, serviceKey, merged.channels, merged.updated_by, merged.updated_at),
+      writeBucketJson(supabaseUrl, serviceKey, SCHEDULES_OBJECT_NAME, {
+        sellerflex_dates: merged.sellerflex_dates,
+        channels: merged.channels,
+        updated_at: merged.updated_at,
+        updated_by: merged.updated_by,
+      }),
+    ]);
     return res.status(200).json({
       ok: true,
       config: merged,
@@ -493,6 +550,110 @@ export default async function handler(req, res) {
   const workerInfo = await getWorkerStatus(supabaseUrl, serviceKey);
   const useQueue = workerInfo.online.length > 0;
   const hostSummary = workerInfo.online.map((w) => w.host).join(', ');
+
+  if (action === 'attention_action') {
+    const attId = Number(body.attention_id || body.id || 0);
+    const op = String(body.operation || 'mark_handled').trim().toLowerCase();
+    if (!Number.isFinite(attId) || attId <= 0) {
+      return res.status(400).json({ error: 'Valid attention_id is required.' });
+    }
+    const rowResp = await fetch(
+      `${supabaseUrl}/rest/v1/ops_attention?id=eq.${attId}&limit=1`,
+      { headers: sbHeaders(serviceKey), cache: 'no-store' }
+    );
+    if (!rowResp.ok) {
+      return res.status(502).json({ error: 'Failed reading ops_attention row.' });
+    }
+    const rows = await rowResp.json().catch(() => []);
+    const item = Array.isArray(rows) ? rows[0] : null;
+    if (!item) {
+      return res.status(404).json({ error: `Attention item #${attId} not found.` });
+    }
+    const nowIso = new Date().toISOString();
+
+    if (op === 'mark_handled' || op === 'dismiss') {
+      const upd = await fetch(`${supabaseUrl}/rest/v1/ops_attention?id=eq.${attId}`, {
+        method: 'PATCH',
+        headers: sbHeaders(serviceKey, { Prefer: 'return=representation' }),
+        body: JSON.stringify({ status: 'handled', handled_at: nowIso, handled_by: auth.email }),
+      });
+      const updated = await upd.json().catch(() => []);
+      return res.status(upd.ok ? 200 : 502).json({
+        ok: upd.ok,
+        item: Array.isArray(updated) ? updated[0] : null,
+        message: upd.ok ? `Marked attention #${attId} as handled.` : 'Failed updating ops_attention.',
+      });
+    }
+
+    if (op === 'retry') {
+      const chRaw = String(item.channel || '').toLowerCase();
+      const ch = chRaw.includes('flex') && !chRaw.includes('sellerflex')
+        ? 'flex'
+        : chRaw.includes('df')
+        ? 'df'
+        : chRaw.includes('fc') || chRaw.includes('firstcry')
+        ? 'fc'
+        : chRaw.includes('flipkart') || chRaw.includes('fk')
+        ? 'flipkart'
+        : chRaw;
+      const isPick = item.kind === 'hazmat_unavailable' || ch === 'sellerflex';
+      let dispatchMsg = '';
+      let jobId = null;
+
+      if (useQueue) {
+        const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+          type: isPick ? 'pick' : 'process',
+          channel: isPick ? 'sellerflex' : ['flex', 'df', 'fc', 'flipkart'].includes(ch) ? ch : 'flex',
+          params: isPick
+            ? { dry_run: false, dates: 'today,tomorrow' }
+            : {
+                dates: 'today,tomorrow',
+                batch_id: String(item.details_json?.oms_batch_id || ''),
+                refresh_sf: ch === 'flex',
+              },
+          priority: 100,
+          requested_by: auth.email,
+        });
+        jobId = q.job.id;
+        dispatchMsg = `Queued retry #${jobId} (${hostSummary}).`;
+      } else if (githubPat) {
+        const wf = isPick ? 'sellerflex_pick.yml' : 'oms_order_process.yml';
+        const inputs = isPick
+          ? { dry_run: 'false', dates: 'today,tomorrow' }
+          : {
+              channel: ['flex', 'df', 'fc', 'flipkart'].includes(ch) ? ch : 'flex',
+              dates: 'today,tomorrow',
+              batch_id: String(item.details_json?.oms_batch_id || ''),
+              scan_only: 'false',
+              dry_run: 'false',
+            };
+        const resGh = await dispatchWorkflow(githubPat, wf, inputs);
+        if (!resGh.ok) {
+          return res.status(502).json({ error: 'GitHub retry fallback failed.' });
+        }
+        dispatchMsg = 'Dispatched retry via GitHub fallback.';
+      } else {
+        return res.status(503).json({
+          error: 'No online workers and GITHUB_PAT missing for retry fallback.',
+        });
+      }
+
+      const upd = await fetch(`${supabaseUrl}/rest/v1/ops_attention?id=eq.${attId}`, {
+        method: 'PATCH',
+        headers: sbHeaders(serviceKey, { Prefer: 'return=representation' }),
+        body: JSON.stringify({ status: 'retried', handled_at: nowIso, handled_by: auth.email }),
+      });
+      const updated = await upd.json().catch(() => []);
+      return res.status(200).json({
+        ok: true,
+        jobId,
+        item: Array.isArray(updated) ? updated[0] : null,
+        message: `${dispatchMsg} Attention #${attId} marked retried.`,
+      });
+    }
+
+    return res.status(400).json({ error: `Unsupported attention operation '${op}'.` });
+  }
 
   if (!useQueue && !githubPat) {
     return res.status(503).json({

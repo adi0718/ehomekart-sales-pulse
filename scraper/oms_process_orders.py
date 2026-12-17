@@ -46,7 +46,7 @@ from drive_docs import (
     make_run_timestamp,
     save_channel_doc,
 )
-from ops_journal import OpsRunJournal, finish_run, heartbeat, start_run, step
+from ops_journal import OpsRunJournal, finish_run, heartbeat, record_attention, start_run, step
 from profile_lock import ProfileLock
 from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
@@ -1102,6 +1102,12 @@ def _process_channel_orders_impl(
                     message=f"OMSGuru session expired before {channel_label} check.",
                     dry_run=dry_run,
                 )
+                record_attention(
+                    "session_expired",
+                    channel="omsguru",
+                    summary=f"OMSGuru session expired before {channel_label} check.",
+                    run_id=jr.run_id if jr else None,
+                )
                 finish_run(jr, status="error", current_step="session expired", error_summary=f"OMSGuru session expired before {channel_label} check.")
                 return 2
 
@@ -1403,6 +1409,19 @@ def _process_channel_orders_impl(
             dry_run=False,
         )
         ch_status = ("partial" if skipped_ch_orders else "ok") if ok_flag else "error"
+        if not ok_flag:
+            record_attention(
+                "label_mismatch",
+                channel=channel_key,
+                batch_id=batch_name,
+                summary=f"{channel_label} {batch_name}: {audit['summary']}"[:450],
+                details={
+                    "expected": audit["expected"],
+                    "label_pages": audit["label_pages"],
+                    "invoice_pages": audit["invoice_pages"],
+                },
+                run_id=jr.run_id if jr else None,
+            )
         finish_run(
             jr,
             status=ch_status,
@@ -1605,6 +1624,14 @@ def _process_batch_id_impl(
                     message="OMSGuru session expired before packing.",
                     dry_run=dry_run,
                 )
+                record_attention(
+                    "session_expired",
+                    channel="omsguru",
+                    batch_id=batch_name,
+                    summary="OMSGuru session expired before packing.",
+                    details={"oms_batch_id": batch_id},
+                    run_id=jr.run_id if jr else None,
+                )
                 finish_run(jr, status="error", current_step="session expired", error_summary="OMSGuru session expired before packing.")
                 return 2
 
@@ -1801,6 +1828,24 @@ def _process_batch_id_impl(
                     mark_batch_cooldown(f"batch_{batch_id}", cooldown_minutes=60)
                     if failed_reason:
                         post_status = f"{post_status} | Stuck reason: {failed_reason}"
+                    att_ch = "flex" if "flex" in channel_label.lower() else channel_label
+                    att_sids = sorted(oms_new_shipment_ids)
+                    record_attention(
+                        "stuck_new",
+                        channel=att_ch,
+                        batch_id=batch_name,
+                        shipment_id=att_sids[0],
+                        summary=(
+                            f"{batch_name}: {len(att_sids)} order(s) stuck in New ({', '.join(att_sids[:3])})"
+                            + (f" — {failed_reason}" if failed_reason else "")
+                        ),
+                        details={
+                            "oms_batch_id": batch_id,
+                            "new_sids": att_sids,
+                            "reason": failed_reason,
+                        },
+                        run_id=jr.run_id if jr else None,
+                    )
                 try:
                     scan_all_channel_counts(page)
                 except Exception:
@@ -1866,6 +1911,21 @@ def _process_batch_id_impl(
     ok_batch = audit_result["ok"] and batch_ready_ok
     has_partial = bool(oms_new_shipment_ids) or bool(locals().get("skipped_batch_orders"))
     batch_run_status = ("partial" if has_partial else "ok") if ok_batch else "error"
+    if not ok_batch:
+        att_ch = "flex" if "flex" in channel_label.lower() else channel_label
+        record_attention(
+            "label_mismatch",
+            channel=att_ch,
+            batch_id=batch_name,
+            summary=f"{batch_name}: {audit_result.get('summary', 'Label mismatch')}"[:450],
+            details={
+                "oms_batch_id": batch_id,
+                "expected": processed_orders,
+                "label_pages": audit_result.get("label_pages", 0),
+                "invoice_pages": audit_result.get("invoice_pages", 0),
+            },
+            run_id=jr.run_id if jr else None,
+        )
     finish_run(
         jr,
         status=batch_run_status,
@@ -2050,6 +2110,12 @@ def main() -> None:
                                     status="error",
                                     message="OMSGuru session expired while scanning Order Pack Logs. Open Portal Re-Login -> OMSGuru.",
                                     dry_run=args.dry_run,
+                                )
+                                record_attention(
+                                    "session_expired",
+                                    channel="omsguru",
+                                    summary="OMSGuru session expired while scanning Order Pack Logs.",
+                                    run_id=jr_wait.run_id if jr_wait else None,
                                 )
                                 finish_run(jr_wait, status="error", current_step="session expired", error_summary="OMSGuru session expired while scanning Order Pack Logs.")
                                 auth_failed = True

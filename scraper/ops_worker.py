@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import signal
@@ -35,11 +35,18 @@ ROOT_DIR = SCRAPER_DIR.parent
 sys.path.insert(0, str(SCRAPER_DIR))
 
 from amazon_session_store import load_office_env
-from ops_journal import _get_client, _sanitize_text, prune_old_ops_runs
+from ops_journal import _get_client, _sanitize_text, prune_old_ops_runs, record_attention
 from profile_lock import LOCKS_DIR
 
+IST = timezone(timedelta(hours=5, minutes=30))
 KNOWN_PROFILES = ("omsguru", "sellerflex", "amazon_ads_sc", "flipkart")
 NATIVE_JOURNAL_SCRIPTS = {"oms_process_orders.py", "sellerflex_pick_bot.py", "ads_budget_bot.py"}
+PLANNER_INTERVAL_SEC = 15.0
+SYNC_CADENCE_SEC = {
+    "oms": 15 * 60,
+    "flipkart": 15 * 60,
+    "amazon_sc": 30 * 60,
+}
 
 _STOP_REQUESTED = False
 
@@ -103,10 +110,10 @@ def _is_lock_busy(lock_path: Path) -> bool:
 
 
 def probe_busy_profiles() -> list[str]:
-    """Return profile names whose local ProfileLock is held (e.g. by a fallback GitHub runner)."""
+    """Return profile names whose local ProfileLock is held (checks both profile_<p>.lock and <p>.lock)."""
     busy: list[str] = []
     for prof in KNOWN_PROFILES:
-        if _is_lock_busy(LOCKS_DIR / f"profile_{prof}.lock"):
+        if _is_lock_busy(LOCKS_DIR / f"profile_{prof}.lock") or _is_lock_busy(LOCKS_DIR / f"{prof}.lock"):
             busy.append(prof)
     return busy
 
@@ -269,7 +276,9 @@ def _run_subprocess_monitored(
     args: list[str],
     timeout_sec: int,
     *,
+    worker_run_id: int | None,
     attach_run_id: int | None,
+    disable_child_journal: bool,
     busy_profiles: list[str],
 ) -> tuple[int, str]:
     cmd = [sys.executable, str(SCRAPER_DIR / script_name), *args]
@@ -278,6 +287,10 @@ def _run_subprocess_monitored(
     env["PYTHONIOENCODING"] = "utf-8"
     env["RUNNER_NAME"] = host
     env["EHK_OPS_JOB_ID"] = str(job_id)
+    if disable_child_journal:
+        env["EHK_OPS_DISABLE_CHILD_JOURNAL"] = "1"
+    else:
+        env.pop("EHK_OPS_DISABLE_CHILD_JOURNAL", None)
     if attach_run_id is not None:
         env["EHK_OPS_RUN_ID"] = str(attach_run_id)
     else:
@@ -315,6 +328,7 @@ def _run_subprocess_monitored(
 
     start_ts = time.time()
     last_hb = 0.0
+    last_run_hb = 0.0
     rc = 1
     while True:
         polled = proc.poll()
@@ -341,6 +355,9 @@ def _run_subprocess_monitored(
                 active_job_id=job_id,
                 busy_profiles=busy_profiles,
             )
+        if worker_run_id is not None and now - last_run_hb >= 20.0:
+            last_run_hb = now
+            _update_run_row(client, worker_run_id, {"heartbeat_at": _now_iso()})
         time.sleep(1.0)
 
     reader.join(timeout=3.0)
@@ -380,7 +397,9 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 script_name,
                 args,
                 timeout_sec,
+                worker_run_id=run_id,
                 attach_run_id=run_id if single_native else None,
+                disable_child_journal=(not single_native),
                 busy_profiles=probe_busy_profiles(),
             )
             if tail:
@@ -438,21 +457,216 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=probe_busy_profiles())
 
 
-def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False) -> int:
+def _dates_dict_to_arg(dates_dict: dict[str, Any] | None) -> tuple[str, str]:
+    d = dates_dict if isinstance(dates_dict, dict) else {}
+    parts = [k for k in ("today", "tomorrow", "future") if d.get(k)]
+    if not parts:
+        parts = ["today"]
+    return ",".join(parts), str(d.get("future_date") or "").strip()
+
+
+def _try_insert_slot_job(client: Any, payload: dict[str, Any]) -> bool:
+    """Insert a scheduled/missed job cleanly, returning True only if inserted (False on 23505 dedupe)."""
+    try:
+        res = client.table("ops_jobs").insert(payload).execute()
+        return bool(res.data)
+    except Exception as exc:
+        msg = str(exc)
+        if "23505" in msg or "duplicate key" in msg.lower():
+            return False
+        raise
+
+
+def _planner_tick(client: Any, host: str) -> None:
+    """Evaluate `ops_schedule` in IST and enqueue due slots, mark >45m missed slots, and schedule syncs."""
+    try:
+        sched_res = client.table("ops_schedule").select("*").execute()
+    except Exception as exc:
+        msg = str(exc)
+        if "PGRST205" in msg or "does not exist" in msg or "Could not find the table" in msg:
+            return
+        print(f"[ops_worker:{host}] planner ops_schedule read skipped ({exc})", flush=True)
+        return
+
+    now_ist_dt = datetime.now(IST)
+    today_str = now_ist_dt.strftime("%Y-%m-%d")
+
+    for row in sched_res.data or []:
+        if not isinstance(row, dict) or not row.get("enabled"):
+            continue
+        ch_key = str(row.get("channel") or "").strip().lower()
+        if not ch_key:
+            continue
+        times = row.get("time_slots") or []
+        dates_arg, future_date = _dates_dict_to_arg(row.get("date_filter"))
+
+        for raw_hhmm in times:
+            hhmm = str(raw_hhmm or "").strip()
+            try:
+                hh, mm = [int(x) for x in hhmm.split(":")]
+                slot_norm = f"{hh:02d}:{mm:02d}"
+                slot_dt = now_ist_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            except Exception:
+                continue
+
+            diff_min = (now_ist_dt - slot_dt).total_seconds() / 60.0
+            slot_key = f"{today_str}|{ch_key}|{slot_norm}"
+
+            # 1) Amazon Flex T-10m pre-pick window (-15m .. -1m before slot)
+            if ch_key == "flex" and -15.0 <= diff_min <= -1.0:
+                prepick_key = f"{today_str}|flex_prepick|{slot_norm}"
+                try:
+                    inserted = _try_insert_slot_job(
+                        client,
+                        {
+                            "type": "pick",
+                            "channel": "sellerflex",
+                            "params": {"dates": dates_arg, "future_date": future_date, "notify": True},
+                            "source": "schedule",
+                            "priority": 85,
+                            "status": "queued",
+                            "slot_key": prepick_key,
+                            "requested_by": f"planner:{host}",
+                        },
+                    )
+                    if inserted:
+                        print(f"[planner:{host}] Enqueued T-10m Flex pre-pick {prepick_key}", flush=True)
+                except Exception as exc:
+                    print(f"[planner:{host}] pre-pick enqueue note ({prepick_key}): {exc}", flush=True)
+
+            # 2) Due window: 0 .. 45 minutes late
+            if 0.0 <= diff_min <= 45.0:
+                params: dict[str, Any] = {"dates": dates_arg, "future_date": future_date}
+                if ch_key == "flex":
+                    params.update({"wait_seconds": 420, "refresh_sf": True, "expect_batches": True})
+                try:
+                    inserted = _try_insert_slot_job(
+                        client,
+                        {
+                            "type": "process",
+                            "channel": ch_key,
+                            "params": params,
+                            "source": "schedule",
+                            "priority": 80,
+                            "status": "queued",
+                            "slot_key": slot_key,
+                            "requested_by": f"planner:{host}",
+                        },
+                    )
+                    if inserted:
+                        print(f"[planner:{host}] Enqueued scheduled {ch_key} slot {slot_key} (offset={diff_min:.1f}m)", flush=True)
+                except Exception as exc:
+                    print(f"[planner:{host}] slot enqueue note ({slot_key}): {exc}", flush=True)
+
+            # 3) Missed window: > 45 minutes late with no existing slot_key row
+            elif diff_min > 45.0:
+                try:
+                    inserted_missed = _try_insert_slot_job(
+                        client,
+                        {
+                            "type": "process",
+                            "channel": ch_key,
+                            "params": {"dates": dates_arg, "future_date": future_date},
+                            "source": "schedule",
+                            "priority": 10,
+                            "status": "missed",
+                            "slot_key": slot_key,
+                            "requested_by": f"planner:{host}",
+                            "finished_at": _now_iso(),
+                        },
+                    )
+                    if inserted_missed:
+                        summary = f"Missed {ch_key.upper()} slot {slot_norm} IST (>45m past scheduled window)."
+                        print(f"[planner:{host}] {summary}", flush=True)
+                        record_attention(
+                            "missed_slot",
+                            channel=ch_key,
+                            slot_key=slot_key,
+                            summary=summary,
+                            details={"slot_time": slot_norm, "dates": dates_arg},
+                        )
+                        try:
+                            from notify_ntfy import send_ntfy_card
+
+                            send_ntfy_card(
+                                title=f"Missed Slot: {ch_key.upper()} {slot_norm}",
+                                subtitle="Passed 45-minute catch-up window",
+                                status="error",
+                                metrics=[("Channel", ch_key.upper()), ("Slot", f"{slot_norm} IST")],
+                                rows=[("Action", "Order Processing", "Run manually if still pending")],
+                                footer="Logged to Needs Attention in Sales Pulse",
+                                click_url="https://ehomekart-sales-pulse.vercel.app/",
+                                priority="high",
+                            )
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    print(f"[planner:{host}] missed slot check note ({slot_key}): {exc}", flush=True)
+
+    # 4) Low-priority periodic portal syncs (only if due and not already queued/running)
+    now_utc = datetime.now(timezone.utc)
+    for sync_ch, cadence_sec in SYNC_CADENCE_SEC.items():
+        try:
+            recent = (
+                client.table("ops_jobs")
+                .select("id,status,created_at,finished_at")
+                .eq("type", "sync")
+                .eq("channel", sync_ch)
+                .order("id", desc=True)
+                .limit(1)
+                .execute()
+                .data
+            )
+            should_enqueue = False
+            if not recent:
+                should_enqueue = True
+            else:
+                r = recent[0]
+                if r.get("status") in ("queued", "running"):
+                    should_enqueue = False
+                else:
+                    ref_iso = r.get("finished_at") or r.get("created_at")
+                    ref_dt = datetime.fromisoformat(str(ref_iso).replace("Z", "+00:00"))
+                    if (now_utc - ref_dt).total_seconds() >= cadence_sec:
+                        should_enqueue = True
+            if should_enqueue:
+                sync_params = {"days": "3"} if sync_ch == "amazon_sc" else ({"days": "1", "scan_counts": True} if sync_ch == "oms" else {})
+                client.table("ops_jobs").insert(
+                    {
+                        "type": "sync",
+                        "channel": sync_ch,
+                        "params": sync_params,
+                        "source": "schedule",
+                        "priority": 20,
+                        "status": "queued",
+                        "requested_by": f"planner:{host}",
+                    }
+                ).execute()
+        except Exception as exc:
+            if "23505" not in str(exc):
+                print(f"[planner:{host}] periodic sync ({sync_ch}) skipped ({exc})", flush=True)
+
+
+def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, enable_planner: bool = True) -> int:
     load_office_env(ROOT_DIR / ".env")
     client = _get_client()
     if client is None:
         print("ERROR: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set.", file=sys.stderr)
         return 2
 
-    print(f"[ops_worker:{host}] Started (poll={poll_sec:.1f}s, locks={LOCKS_DIR})", flush=True)
+    print(f"[ops_worker:{host}] Started (poll={poll_sec:.1f}s, locks={LOCKS_DIR}, planner={enable_planner})", flush=True)
     last_reap_ts = 0.0
     last_prune_ts = 0.0
+    last_plan_ts = 0.0
 
     while not _STOP_REQUESTED:
         now = time.time()
         busy = probe_busy_profiles()
         _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=busy)
+
+        if enable_planner and (now - last_plan_ts >= PLANNER_INTERVAL_SEC):
+            last_plan_ts = now
+            _planner_tick(client, host)
 
         if now - last_reap_ts >= 60.0:
             last_reap_ts = now
@@ -506,8 +720,14 @@ def main() -> None:
     parser.add_argument("--host", default="", help="Override worker hostname (default: RUNNER_NAME / COMPUTERNAME)")
     parser.add_argument("--poll-interval", type=float, default=4.0, help="Poll interval in seconds (default: 4.0)")
     parser.add_argument("--once", action="store_true", help="Claim/run at most one iteration and exit")
+    parser.add_argument("--no-planner", action="store_true", help="Disable scheduled slot planner ticks")
     args = parser.parse_args()
-    rc = run_worker_loop(host=_resolve_host(args.host), poll_sec=args.poll_interval, once=args.once)
+    rc = run_worker_loop(
+        host=_resolve_host(args.host),
+        poll_sec=args.poll_interval,
+        once=args.once,
+        enable_planner=not args.no_planner,
+    )
     sys.exit(rc)
 
 

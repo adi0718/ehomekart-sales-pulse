@@ -30,7 +30,7 @@ from amazon_session_store import (
     save_cloud_session,
     update_order_kpi_snapshot,
 )
-from ops_journal import finish_run, heartbeat, start_run, step
+from ops_journal import finish_run, heartbeat, record_attention, start_run, step
 
 SCRAPER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRAPER_DIR.parent
@@ -385,6 +385,12 @@ def run_pick_bot(
                     message=err_msg,
                     dry_run=dry_run,
                 )
+                record_attention(
+                    "session_expired",
+                    channel="sellerflex",
+                    summary=err_msg,
+                    run_id=jr.run_id,
+                )
                 finish_run(jr, status="error", current_step="session expired", error_summary=err_msg)
                 return 2
 
@@ -455,6 +461,7 @@ def run_pick_bot(
             slot_summaries: list[str] = []
             ready_orders = 0
 
+            hazmat_blocked = False
             if dry_run:
                 if active_tab.count() > 0:
                     try:
@@ -646,18 +653,41 @@ def run_pick_bot(
                     except Exception:
                         pass
 
-                status_val = "success" if activated_count > 0 else "no_action"
+                if activated_count == 0 and targets_to_click:
+                    try:
+                        st_disabled = parse_pick_page_state(page)
+                        disabled_rows = [r for r in (st_disabled.get("rows") or []) if not r.get("canActivate")]
+                        if disabled_rows or total_avail > 0:
+                            hazmat_blocked = any(
+                                "hazmat" in " ".join(r.get("cells") or []).lower()
+                                or "unavailable" in str(r.get("buttonText") or "").lower()
+                                or bool(disabled_rows)
+                                for r in disabled_rows
+                            )
+                    except Exception:
+                        pass
+
+                status_val = "success" if activated_count > 0 else ("error" if hazmat_blocked else "no_action")
                 wanted_str = ", ".join(sorted(selected_dates)) + (f" ({future_date})" if future_date else "")
                 action_str = (
                     f"Activated {activated_count} picklist(s)"
                     if activated_count > 0
-                    else f"0 picklists ready ({wanted_str})"
+                    else ("Hazmat / Label Disabled" if hazmat_blocked else f"0 picklists ready ({wanted_str})")
                 )
                 detail_msg = (
                     f"Dates [{wanted_str}]: "
                     + (", ".join(activated_labels) if activated_labels else f"0 ready (Today={today_avail}, Tomorrow={tomorrow_avail}, Future={max(future_avail, prepull_avail)})")
                     + (f". {active_pick_summary}" if active_pick_summary else "")
                 )
+                if hazmat_blocked:
+                    detail_msg = f"Disabled Activate / possible Hazmat restriction. {detail_msg}"
+                    record_attention(
+                        "hazmat_unavailable",
+                        channel="sellerflex",
+                        summary=f"Seller Flex QNMP picklist disabled/hazmat ({wanted_str}, avail={total_avail}).",
+                        details={"today": today_avail, "tomorrow": tomorrow_avail, "future": max(future_avail, prepull_avail)},
+                        run_id=jr.run_id,
+                    )
                 log_to_supabase(
                     node=node_name,
                     rule_label="Seller Flex Picklist",
@@ -669,17 +699,18 @@ def run_pick_bot(
                 )
                 step(
                     jr,
-                    "activated picklist" if activated_count > 0 else "0 picklists ready",
+                    "activated picklist" if activated_count > 0 else ("hazmat unavailable" if hazmat_blocked else "0 picklists ready"),
                     {"ready": ready_orders, "activated_picklists": activated_count},
                 )
             finish_run(
                 jr,
-                status="ok",
-                current_step="dry run done" if dry_run else ("activated picklist" if activated_count > 0 else "0 picklists ready"),
+                status="partial" if hazmat_blocked else "ok",
+                current_step="dry run done" if dry_run else ("hazmat unavailable" if hazmat_blocked else ("activated picklist" if activated_count > 0 else "0 picklists ready")),
                 progress={
                     "ready": total_avail if dry_run else ready_orders,
                     "activated_picklists": activated_count,
                 },
+                error_summary=detail_msg if hazmat_blocked else "",
             )
         except Exception as exc:
             err_msg = f"Seller Flex run failed: {exc}"
