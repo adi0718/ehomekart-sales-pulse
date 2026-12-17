@@ -607,6 +607,7 @@ def _click_bulk_action_and_confirm(page: Page, action_value: str, wait_ajax_sec:
             start_url = page.url
             ajax_deadline = time.time() + wait_ajax_sec
             saw_processing = False
+            confirmed_extra = False
             while time.time() < ajax_deadline:
                 page.wait_for_timeout(1200)
                 try:
@@ -618,7 +619,16 @@ def _click_bulk_action_and_confirm(page: Page, action_value: str, wait_ajax_sec:
                           const title = (m.querySelector('h4.modal-title')?.innerText || '').trim();
                           const body = (m.querySelector('div.modal-body')?.innerText || '').replace(/\\s+/g, ' ').trim();
                           const closeTxt = (m.querySelector('button.md-close')?.innerText || '').trim();
-                          return { gone: false, shown: cls.includes('md-show'), title, body, closeTxt };
+                          const extForm = m.querySelector('#OrderExtraSkuDetailsForm');
+                          const hasExtForm = Boolean(extForm);
+                          let extReady = false;
+                          let extBlank = 0;
+                          if (extForm) {
+                            const nums = Array.from(extForm.querySelectorAll('input[type="number"]'));
+                            extBlank = nums.filter(n => !(parseFloat(n.value || '0') > 0)).length;
+                            extReady = nums.length > 0 && extBlank === 0;
+                          }
+                          return { gone: false, shown: cls.includes('md-show'), title, body, closeTxt, hasExtForm, extReady, extBlank };
                         }""",
                         modal_id,
                     )
@@ -627,11 +637,23 @@ def _click_bulk_action_and_confirm(page: Page, action_value: str, wait_ajax_sec:
                     return "reloaded"
                 if st.get("gone"):
                     return "reloaded"
+                if st.get("hasExtForm") and not confirmed_extra:
+                    if st.get("extReady"):
+                        print(f"[OMSGuru] Auto-confirming pre-filled shipping dimensions/weight in OrderExtraSkuDetailsForm ({action_value})...")
+                        ext_btn = page.locator(f"#{modal_id} #OrderExtraSkuDetailsForm button[type='submit']").first
+                        ext_btn.scroll_into_view_if_needed()
+                        ext_btn.click(timeout=10000)
+                        confirmed_extra = True
+                        saw_processing = True
+                        ajax_deadline = max(ajax_deadline, time.time() + wait_ajax_sec)
+                        continue
+                    print(f"[WARN] OrderExtraSkuDetailsForm has {st.get('extBlank')} blank/zero dimension field(s); cannot auto-pack.")
+                    return f"MISSING_DIMENSIONS: {st.get('body', '')[:200]}"
                 body_l = (st.get("body") or "").lower()
                 if "please wait" in body_l or "processing your request" in body_l:
                     saw_processing = True
                     continue
-                if saw_processing and (not st.get("shown") or st.get("closeTxt", "").lower() == "close" or body_l):
+                if st.get("closeTxt", "").lower() == "close" or (saw_processing and (not st.get("shown") or body_l)):
                     modal_msg = f"{st.get('title', '')}: {st.get('body', '')}".strip(": ")
                     print(f"[OMSGuru {action_value} modal]: {modal_msg[:220]}")
                     close_btn = page.locator(f"#{modal_id} button.md-close").first
