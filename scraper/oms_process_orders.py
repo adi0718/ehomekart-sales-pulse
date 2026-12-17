@@ -49,6 +49,7 @@ from drive_docs import (
     save_channel_doc,
 )
 from ops_journal import OpsRunJournal, finish_run, heartbeat, record_attention, resolve_attention, start_run, step
+from pdf_utils import compact_orphan_invoice_pages
 from profile_lock import ProfileLock
 from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
@@ -490,6 +491,18 @@ def _audit_and_recover_docs(
                 f"+{sf_res.get('fetched_invoices', 0)} invoice(s)."
             )
         sf_errors = list(sf_res.get("errors") or [])
+
+    # Compact trailing single-footer orphan pages on Tax Invoices before emitting to TO_PRINT/
+    compacted_total = 0
+    for fpath in saved_files:
+        nm = fpath.name.lower()
+        if fpath.suffix.lower() == ".pdf" and ("invoice" in nm or "packing_slip" in nm) and "label" not in nm:
+            comp_res = compact_orphan_invoice_pages(fpath)
+            compacted_total += int(comp_res.get("compacted_pairs") or 0)
+    if compacted_total > 0:
+        counts = count_saved_docs(saved_files)
+        lbl_pg = counts["label_pages"]
+        inv_pg = counts["invoice_pages"]
 
     delta_info: dict[str, Any] = {}
     delta_note = ""
