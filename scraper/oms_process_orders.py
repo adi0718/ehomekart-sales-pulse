@@ -1141,7 +1141,7 @@ def process_channel_orders(
     except Exception as exc:
         print(f"Note: ntfy card skipped ({exc})")
 
-    return 0 if ok_flag else 1
+    return 0 if locals().get("ok_flag", True) else 1
 
 
 def _find_pending_flex_batches(
@@ -1529,7 +1529,7 @@ def process_batch_id(
     except Exception as exc:
         print(f"Note: ntfy card skipped ({exc})")
 
-    return 0 if ok_flag else 1 if audit_result.get("ok") else 1
+    return 0 if audit_result.get("ok") else 1
 
 
 def main() -> None:
