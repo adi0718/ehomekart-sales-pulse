@@ -27,7 +27,7 @@ concurrency:
 jobs:
   sync-omsguru:
     runs-on: ${{ github.event.inputs.use_cloud == 'true' && 'ubuntu-latest' || 'office-pc' }}
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -66,6 +66,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
+          SELLERFLEX_SESSION_JSON: ${{ secrets.SELLERFLEX_SESSION_JSON }}
           AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
           FLIPKART_SESSION_JSON: ${{ secrets.FLIPKART_SESSION_JSON }}
           INPUT_DAYS: ${{ github.event.inputs.days }}
@@ -80,6 +81,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           OMS_SESSION_JSON: ${{ secrets.OMS_SESSION_JSON }}
+          SELLERFLEX_SESSION_JSON: ${{ secrets.SELLERFLEX_SESSION_JSON }}
           AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
           FLIPKART_SESSION_JSON: ${{ secrets.FLIPKART_SESSION_JSON }}
           INPUT_DAYS: ${{ github.event.inputs.days }}

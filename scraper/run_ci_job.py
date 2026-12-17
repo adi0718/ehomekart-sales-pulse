@@ -97,8 +97,11 @@ def _format_dir_files(dir_path: Path) -> str:
 def _write_live_ops_log(job_name: str, rc: int, duration_sec: float) -> None:
     """Non-blocking atomic mirror of latest operational runs to Google Drive review folder."""
     try:
-        # Skip routine green oms_sync runs (keep errors; always log oms_process, sellerflex_pick, ads_budget)
-        if job_name == "oms_sync" and rc == 0:
+        ran_orders = any(
+            r.get("script") in ("sellerflex_pick_bot.py", "oms_process_orders.py") for r in _RUN_RECORDS
+        )
+        # Skip routine green oms_sync runs (keep errors and any run that triggered scheduled order processing)
+        if job_name == "oms_sync" and rc == 0 and not ran_orders:
             return
 
         # Collect all available Google Drive mirror targets (review folder + mounted DAILY_PACKING_SLIPS)
@@ -354,6 +357,11 @@ def job_oms() -> int:
         else:
             days = "1"
 
+        # Piggyback on reliable 5-min cron-job.org oms_sync ticks when not manually overridden with days
+        sched_rc = 0
+        if not input_days:
+            sched_rc = _run_scheduled_order_cycle(quiet_if_none=True)
+
         oms_rc = _run_py("sync_oms.py", ["--days", days, "--scan-counts"])
         if oms_rc != 0:
             print(f"[WARN] OMSGuru sync failed (exit {oms_rc}); Flipkart sync will still run.")
@@ -369,10 +377,10 @@ def job_oms() -> int:
         if fk_rc != 0:
             print(f"[WARN] Flipkart sync exited with {fk_rc}")
 
-        # Keep job green if at least one marketplace succeeded
+        # Keep job green if at least one marketplace succeeded (unless scheduled slot execution failed)
         if oms_rc != 0 and fk_rc != 0:
             return 1
-        return 0
+        return sched_rc
     finally:
         _cleanup_temp_files()
 
@@ -442,6 +450,105 @@ def _find_due_channels(cfg: dict, now_dt: datetime) -> list[tuple[str, str, str,
     return due
 
 
+def _run_scheduled_order_cycle(*, quiet_if_none: bool = False) -> int:
+    """Check due T-10m Flex prepick & channel processing slots under a non-blocking cross-process lock."""
+    ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    cfg = read_order_config()
+    prepick_due = _find_due_prepick_slots(cfg, ist)
+    due = _find_due_channels(cfg, ist)
+    if not prepick_due and not due:
+        if not quiet_if_none:
+            print(f"No pre-pick (T-10m) or channel slot due near {ist.strftime('%H:%M IST')}. Skipping cleanly (<1s).")
+        return 0
+
+    try:
+        sched_lock = ProfileLock("order_scheduler", timeout_sec=0)
+        sched_lock.acquire()
+    except TimeoutError:
+        print("Order scheduler already running on sibling runner; skipping duplicate slot execution.")
+        return 0
+
+    try:
+        # Re-read config after acquiring lock so we don't repeat a slot just completed by sibling runner
+        ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        cfg = read_order_config()
+        prepick_due = _find_due_prepick_slots(cfg, ist)
+        due = _find_due_channels(cfg, ist)
+        if not prepick_due and not due:
+            return 0
+
+        overall_rc = 0
+        completed_updates: dict[str, str] = {}
+        last_ran = dict(cfg.get("last_ran_slots") or {})
+        today_str = ist.strftime("%Y-%m-%d")
+
+        for slot_hhmm, dates_arg, future_date in prepick_due:
+            print(f"T-10m Pre-Pick due for Flex {slot_hhmm} IST (dates={dates_arg}) — creating Seller Flex picklist...")
+            sf_rc = _run_sellerflex_prepick(dates_arg, future_date)
+            if sf_rc == 0:
+                prepick_token = f"{today_str} {slot_hhmm}"
+                last_ran["flex_prepick"] = prepick_token
+                completed_updates["flex_prepick"] = prepick_token
+                update_last_ran_slot({"flex_prepick": prepick_token})
+                cfg_after = read_order_config()
+                act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
+                if act_cnt > 0:
+                    print(f"Activated {act_cnt} Seller Flex picklist(s) — hard-refreshing SF + OMSGuru until synced...")
+                    oms_rc = _run_py(
+                        "oms_process_orders.py",
+                        ["--channel", "flex", "--dates", dates_arg, "--wait-seconds", "420", "--refresh-sf"],
+                    )
+                    if oms_rc == 0:
+                        last_ran["flex"] = prepick_token
+                        completed_updates["flex"] = prepick_token
+                        update_last_ran_slot({"flex": prepick_token})
+                    else:
+                        overall_rc = oms_rc
+            else:
+                overall_rc = sf_rc
+
+        for ch_key, slot_hhmm, dates_arg, future_date in due:
+            slot_token = f"{today_str} {slot_hhmm}"
+            if last_ran.get(ch_key) == slot_token:
+                continue
+            print(f"Scheduled slot due: {ch_key} @ {slot_hhmm} IST (dates={dates_arg})")
+            oms_args = ["--channel", ch_key, "--dates", dates_arg]
+            if ch_key == "flex":
+                wait_sec = "90"
+                if last_ran.get("flex_prepick") != slot_token:
+                    print(f"On-time Flex auto-prepick fallback for {slot_hhmm} IST (missed T-10m window)...")
+                    sf_dates_arg, sf_future_date = _dates_dict_to_arg(
+                        cfg.get("sellerflex_dates") or ((cfg.get("channels") or {}).get("flex") or {}).get("dates")
+                    )
+                    sf_rc = _run_sellerflex_prepick(sf_dates_arg, sf_future_date)
+                    if sf_rc == 0:
+                        last_ran["flex_prepick"] = slot_token
+                        completed_updates["flex_prepick"] = slot_token
+                        update_last_ran_slot({"flex_prepick": slot_token})
+                        cfg_after = read_order_config()
+                        act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
+                        wait_sec = "420" if act_cnt > 0 else "0"
+                    else:
+                        overall_rc = sf_rc
+                        print(f"[WARN] On-time Seller Flex fallback exited {sf_rc}; continuing OMSGuru wait ({wait_sec}s).")
+                oms_args.extend(["--wait-seconds", wait_sec, "--refresh-sf"])
+            if future_date:
+                oms_args.extend(["--future-date", future_date])
+            rc = _run_py("oms_process_orders.py", oms_args)
+            if rc == 0:
+                last_ran[ch_key] = slot_token
+                completed_updates[ch_key] = slot_token
+                update_last_ran_slot({ch_key: slot_token})
+            else:
+                overall_rc = rc
+
+        if completed_updates:
+            update_last_ran_slot(completed_updates)
+        return overall_rc
+    finally:
+        sched_lock.release()
+
+
 def job_oms_process() -> int:
     try:
         ev_name = os.getenv("GITHUB_EVENT_NAME", "").strip()
@@ -454,82 +561,7 @@ def job_oms_process() -> int:
             return oms_rc if oms_rc != 0 else sf_rc
 
         if ev_name == "schedule" or run_scheduler:
-            ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
-            cfg = read_order_config()
-            prepick_due = _find_due_prepick_slots(cfg, ist)
-            due = _find_due_channels(cfg, ist)
-            if not prepick_due and not due:
-                print(f"No pre-pick (T-10m) or channel slot due near {ist.strftime('%H:%M IST')}. Skipping cleanly (<1s).")
-                return 0
-
-            overall_rc = 0
-            completed_updates: dict[str, str] = {}
-            last_ran = dict(cfg.get("last_ran_slots") or {})
-            today_str = ist.strftime("%Y-%m-%d")
-
-            for slot_hhmm, dates_arg, future_date in prepick_due:
-                print(f"T-10m Pre-Pick due for Flex {slot_hhmm} IST (dates={dates_arg}) — creating Seller Flex picklist...")
-                sf_rc = _run_sellerflex_prepick(dates_arg, future_date)
-                if sf_rc == 0:
-                    prepick_token = f"{today_str} {slot_hhmm}"
-                    last_ran["flex_prepick"] = prepick_token
-                    completed_updates["flex_prepick"] = prepick_token
-                    update_last_ran_slot({"flex_prepick": prepick_token})
-                    cfg_after = read_order_config()
-                    act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
-                    if act_cnt > 0:
-                        print(f"Activated {act_cnt} Seller Flex picklist(s) — hard-refreshing SF + OMSGuru until synced...")
-                        oms_rc = _run_py(
-                            "oms_process_orders.py",
-                            ["--channel", "flex", "--dates", dates_arg, "--wait-seconds", "420", "--refresh-sf"],
-                        )
-                        if oms_rc == 0:
-                            last_ran["flex"] = prepick_token
-                            completed_updates["flex"] = prepick_token
-                            update_last_ran_slot({"flex": prepick_token})
-                        else:
-                            overall_rc = oms_rc
-                else:
-                    overall_rc = sf_rc
-
-            for ch_key, slot_hhmm, dates_arg, future_date in due:
-                slot_token = f"{today_str} {slot_hhmm}"
-                if last_ran.get(ch_key) == slot_token:
-                    continue
-                print(f"Scheduled slot due: {ch_key} @ {slot_hhmm} IST (dates={dates_arg})")
-                oms_args = ["--channel", ch_key, "--dates", dates_arg]
-                if ch_key == "flex":
-                    wait_sec = "90"
-                    if last_ran.get("flex_prepick") != slot_token:
-                        print(f"On-time Flex auto-prepick fallback for {slot_hhmm} IST (missed T-10m window)...")
-                        sf_dates_arg, sf_future_date = _dates_dict_to_arg(
-                            cfg.get("sellerflex_dates") or ((cfg.get("channels") or {}).get("flex") or {}).get("dates")
-                        )
-                        sf_rc = _run_sellerflex_prepick(sf_dates_arg, sf_future_date)
-                        if sf_rc == 0:
-                            last_ran["flex_prepick"] = slot_token
-                            completed_updates["flex_prepick"] = slot_token
-                            update_last_ran_slot({"flex_prepick": slot_token})
-                            cfg_after = read_order_config()
-                            act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
-                            wait_sec = "420" if act_cnt > 0 else "0"
-                        else:
-                            overall_rc = sf_rc
-                            print(f"[WARN] On-time Seller Flex fallback exited {sf_rc}; continuing OMSGuru wait ({wait_sec}s).")
-                    oms_args.extend(["--wait-seconds", wait_sec, "--refresh-sf"])
-                if future_date:
-                    oms_args.extend(["--future-date", future_date])
-                rc = _run_py("oms_process_orders.py", oms_args)
-                if rc == 0:
-                    last_ran[ch_key] = slot_token
-                    completed_updates[ch_key] = slot_token
-                    update_last_ran_slot({ch_key: slot_token})
-                else:
-                    overall_rc = rc
-
-            if completed_updates:
-                update_last_ran_slot(completed_updates)
-            return overall_rc
+            return _run_scheduled_order_cycle(quiet_if_none=False)
 
         # Manual override execution from Web/Phone UI or GitHub workflow_dispatch
         dry_run = os.getenv("INPUT_DRY_RUN", "false").strip().lower() == "true"
