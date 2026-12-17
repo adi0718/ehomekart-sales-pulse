@@ -176,11 +176,16 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
             {/* Compact Always-Visible Last Sync + Next Sync Badge */}
             {(() => {
+              const nowMs = Date.now();
+              const istHour = new Date(nowMs + 5.5 * 3600 * 1000).getUTCHours();
+              const isDaytime = istHour >= 8 && istHour < 22;
+              const freshLimit = isDaytime ? 35 : 130;
+              const warnLimit = isDaytime ? 75 : 180;
               const ageMin = lastSyncedAt
-                ? Math.max(0, (Date.now() - new Date(lastSyncedAt).getTime()) / 60000)
+                ? Math.max(0, (nowMs - new Date(lastSyncedAt).getTime()) / 60000)
                 : null;
-              const isFresh = isDemoMode || (ageMin !== null && ageMin < 15);
-              const isWarn = !isDemoMode && ageMin !== null && ageMin >= 15 && ageMin <= 45;
+              const isFresh = isDemoMode || (ageMin !== null && ageMin < freshLimit);
+              const isWarn = !isDemoMode && ageMin !== null && ageMin >= freshLimit && ageMin <= warnLimit;
               const pillCls = isFresh
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                 : isWarn
@@ -199,7 +204,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               return (
                 <div
                   className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[10px] sm:text-[11px] font-medium ${pillCls}`}
-                  title={isDemoMode ? 'Demo CSV Mode' : 'Supabase Live Realtime (Worker 15m Sync)'}
+                  title={isDemoMode ? 'Demo CSV Mode' : 'Supabase Live Realtime (Worker 30m Day / 2h Night Sync)'}
                 >
                   <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
                   <span className="font-mono-num whitespace-nowrap">{formatRelativeTime(lastSyncedAt)}</span>

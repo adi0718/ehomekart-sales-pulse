@@ -42,11 +42,23 @@ IST = timezone(timedelta(hours=5, minutes=30))
 KNOWN_PROFILES = ("omsguru", "sellerflex", "amazon_ads_sc", "flipkart")
 NATIVE_JOURNAL_SCRIPTS = {"oms_process_orders.py", "sellerflex_pick_bot.py", "ads_budget_bot.py"}
 PLANNER_INTERVAL_SEC = 15.0
-SYNC_CADENCE_SEC = {
-    "oms": 15 * 60,
-    "flipkart": 15 * 60,
-    "amazon_sc": 30 * 60,
+DAYTIME_SYNC_CADENCE_SEC = {
+    "oms": 30 * 60,
+    "flipkart": 45 * 60,
+    "amazon_sc": 60 * 60,
 }
+NIGHTTIME_SYNC_CADENCE_SEC = {
+    "oms": 120 * 60,
+    "flipkart": 120 * 60,
+    "amazon_sc": 120 * 60,
+}
+
+
+def _current_sync_cadences(ist_now: datetime) -> dict[str, int]:
+    """Return Day (08:00-21:59 IST) or Night (22:00-07:59 IST) periodic sync cadences."""
+    if 8 <= ist_now.hour < 22:
+        return DAYTIME_SYNC_CADENCE_SEC
+    return NIGHTTIME_SYNC_CADENCE_SEC
 
 _STOP_REQUESTED = False
 
@@ -692,9 +704,9 @@ def _planner_tick(client: Any, host: str) -> None:
                 except Exception as exc:
                     print(f"[planner:{host}] missed slot check note ({slot_key}): {exc}", flush=True)
 
-    # 4) Low-priority periodic portal syncs (only if due and not already queued/running)
+    # 4) Low-priority periodic portal syncs (Day 08:00-21:59 IST vs Night 22:00-07:59 IST)
     now_utc = datetime.now(timezone.utc)
-    for sync_ch, cadence_sec in SYNC_CADENCE_SEC.items():
+    for sync_ch, cadence_sec in _current_sync_cadences(now_ist_dt).items():
         try:
             recent = (
                 client.table("ops_jobs")

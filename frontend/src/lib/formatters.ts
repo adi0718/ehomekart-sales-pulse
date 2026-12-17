@@ -25,14 +25,20 @@ export function formatRelativeTime(isoString: string | null): string {
 }
 
 export function getNextSyncLabel(now = new Date()): string {
-  // Matches local ops_worker.py 15-minute periodic portal sync cadence (UTC+05:30)
+  // Matches local ops_worker.py IST cadence:
+  // - Daytime (08:00 - 21:59 IST): OMSGuru every 30m (:00, :30)
+  // - Nighttime (22:00 - 07:59 IST): every 2h (22:00, 00:00, 02:00, 04:00, 06:00 IST)
   const candidate = new Date(now);
   candidate.setUTCSeconds(0, 0);
   candidate.setUTCMinutes(candidate.getUTCMinutes() + 1);
 
-  for (let i = 0; i < 60; i++) {
-    const m = candidate.getUTCMinutes();
-    if (m % 15 === 0) {
+  for (let i = 0; i < 130; i++) {
+    const ist = new Date(candidate.getTime() + 5.5 * 3600 * 1000);
+    const istHour = ist.getUTCHours();
+    const istMin = ist.getUTCMinutes();
+    const isDay = istHour >= 8 && istHour < 22 && istMin % 30 === 0;
+    const isNight = (istHour >= 22 || istHour < 8) && istHour % 2 === 0 && istMin === 0;
+    if (isDay || isNight) {
       const diffMins = Math.max(1, Math.round((candidate.getTime() - now.getTime()) / 60000));
       const istTime = candidate.toLocaleTimeString('en-IN', {
         timeZone: 'Asia/Kolkata',
@@ -44,7 +50,7 @@ export function getNextSyncLabel(now = new Date()): string {
     }
     candidate.setUTCMinutes(candidate.getUTCMinutes() + 1);
   }
-  return 'Next in ~15m';
+  return 'Next in ~30m';
 }
 
 export function isCancelledOrReturned(status: string | null | undefined): boolean {
