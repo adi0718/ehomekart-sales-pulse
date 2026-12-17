@@ -1228,11 +1228,22 @@ def _process_channel_orders_impl(
                     )
                     finish_run(jr, status="error", current_step="pack failed", error_summary=err_detail[:400])
                     return 1
+                if pack_msgs:
+                    print(f"[OMSGuru Pack modal details]: {' | '.join(pack_msgs)[:300]}")
                 print(f"Submitted Pack Orders for {packed_cnt} {channel_label} order(s); waiting for Pack/Batch sync...")
+
+                pack_order_needles: list[str] = []
+                for mr in matched_rows[:12]:
+                    for tok in re.findall(r"\b([A-Za-z0-9]{10,25})\b", mr.get("orderCell") or ""):
+                        if tok not in pack_order_needles:
+                            pack_order_needles.append(tok)
 
                 new_batch_id = ""
                 pack_done = False
+                pack_failed_msg = ""
+                start_pack_ts = time.time()
                 last_hb_ts = time.time()
+                last_fail_probe_ts = 0.0
                 deadline = time.time() + 240
                 while time.time() < deadline:
                     page.wait_for_timeout(4000)
@@ -1240,7 +1251,7 @@ def _process_channel_orders_impl(
                         page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
                         page.wait_for_timeout(1000)
                         found_batches = page.evaluate(
-                            """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 10).map(tr => {
+                            """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 20).map(tr => {
                               const a = tr.querySelector('a[href*="/invoice_pack_logs/view/"]');
                               const id = a ? ((a.getAttribute('href').match(/\\/view\\/(\\d+)/)||[])[1]||'') : '';
                               const txt = (tr.innerText || '').replace(/\\s+/g, ' ').trim();
@@ -1263,11 +1274,57 @@ def _process_channel_orders_impl(
                         if time.time() - last_hb_ts >= 20:
                             last_hb_ts = time.time()
                             step(jr, "waiting pack sync", {"batch_name": batch_name, "status": bstat[:80]})
-                        if (
-                            "packed" in bstat.lower() or "ready to ship" in bstat.lower() or "failed" in bstat.lower()
-                        ) and not re.search(r"\b(?:New|Processing|In Progress)\s*:\s*[1-9]", bstat, re.I):
+                        has_proc = bool(re.search(r"\b(?:Processing|In Progress)\s*:\s*[1-9]", bstat, re.I))
+                        has_packed_or_rts = bool(re.search(r"\b(?:Packed|Ready to ship)\s*:\s*[1-9]", bstat, re.I))
+                        has_new_or_fail = bool(re.search(r"\b(?:New|Failed)\s*:\s*[1-9]", bstat, re.I))
+                        if has_packed_or_rts and not (has_proc or has_new_or_fail):
                             pack_done = True
                             break
+                        if not has_proc and has_new_or_fail and not has_packed_or_rts:
+                            pack_failed_msg = _inspect_failed_pack_reason(page, batch_name, pack_order_needles) or f"OMSGuru returned orders to New/Failed ({bstat})"
+                            break
+                    else:
+                        if time.time() - last_hb_ts >= 20:
+                            last_hb_ts = time.time()
+                            step(jr, "waiting pack sync", {"batch_name": batch_name, "status": "checking invoice_pack_logs"})
+                        if time.time() - start_pack_ts >= 45 and time.time() - last_fail_probe_ts >= 25:
+                            last_fail_probe_ts = time.time()
+                            fail_txt = _inspect_failed_pack_reason(page, channel_label, pack_order_needles)
+                            if fail_txt:
+                                pack_failed_msg = fail_txt
+                                break
+                            page.goto(new_url, wait_until="domcontentloaded", timeout=35000)
+                            page.wait_for_timeout(1000)
+                            still_new = page.evaluate(
+                                """(ids) => Array.from(document.querySelectorAll('input.orders_cb_select'))
+                                  .filter(el => ids.includes((el.value || '').trim())).length""",
+                                matched_ids,
+                            )
+                            if still_new >= len(matched_ids):
+                                pack_failed_msg = "OMSGuru kept all submitted order(s) in New with no active batch."
+                                break
+
+                if pack_failed_msg and not re.search(r"\b(?:Packed|Ready to ship)\s*:\s*[1-9]", post_status, re.I):
+                    err_detail = f"OMSGuru Pack Failed: {pack_failed_msg}"
+                    print(f"[FAST_FAIL] {channel_label} {err_detail}")
+                    _log_process_run(
+                        channel_label=channel_label,
+                        action="Pack Failed",
+                        count=0,
+                        status="error",
+                        message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {err_detail}"[:450],
+                        dry_run=False,
+                    )
+                    record_attention(
+                        "pack_failed",
+                        channel=channel_key,
+                        batch_id=batch_name,
+                        summary=f"{channel_label}: {err_detail}"[:450],
+                        details={"oms_batch_id": new_batch_id, "reason": pack_failed_msg[:300]},
+                        run_id=jr.run_id if jr else None,
+                    )
+                    finish_run(jr, status="error", current_step="pack failed", error_summary=err_detail[:400])
+                    return 1
 
                 step(jr, "packed", {"packed": packed_cnt, "batch_id": new_batch_id, "batch_name": batch_name})
 
@@ -1454,7 +1511,7 @@ def _process_channel_orders_impl(
         if ok_flag:
             resolve_attention(
                 channel=channel_key,
-                kinds=("label_mismatch", "dispatch_pending", "missed_slot", "worker_error"),
+                kinds=("label_mismatch", "dispatch_pending", "pack_failed", "missed_slot", "worker_error"),
                 resolved_by="auto_resolved",
             )
             resolve_attention(channel="omsguru", kinds=("session_expired",), resolved_by="auto_resolved")
@@ -1979,7 +2036,7 @@ def _process_batch_id_impl(
     batch_run_status = ("partial" if has_partial else "ok") if ok_batch else "error"
     att_ch = "flex" if "flex" in channel_label.lower() else channel_label
     if ok_batch:
-        resolve_kinds = ("label_mismatch", "dispatch_pending", "missed_slot", "worker_error")
+        resolve_kinds = ("label_mismatch", "dispatch_pending", "pack_failed", "missed_slot", "worker_error")
         if not has_partial:
             resolve_kinds = resolve_kinds + ("stuck_new",)
         resolve_attention(channel=att_ch, kinds=resolve_kinds, resolved_by="auto_resolved")

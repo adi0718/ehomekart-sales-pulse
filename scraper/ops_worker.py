@@ -485,7 +485,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         }
 
         if final_job_status == "ok" and jtype in ("pick", "process", "scan") and not params.get("dry_run"):
-            res_kinds: tuple[str, ...] = ("label_mismatch", "dispatch_pending", "missed_slot", "worker_error")
+            res_kinds: tuple[str, ...] = ("label_mismatch", "dispatch_pending", "pack_failed", "missed_slot", "worker_error")
             if jtype == "pick" and jch == "sellerflex":
                 res_kinds = res_kinds + ("session_expired",)
                 pj = (locals().get("run_row") or {}).get("progress_json") or {}
