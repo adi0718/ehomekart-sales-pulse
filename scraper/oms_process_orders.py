@@ -163,6 +163,88 @@ def _extract_status_count(status_text: str, fallback: int) -> int:
     return total if total > 0 else fallback
 
 
+def _isolate_stuck_subset(
+    page: Page,
+    list_url: str,
+    action_value: str,
+    batch_id: str,
+    batch_name: str,
+    ids_list: list[str],
+    skipped_bad: list[str],
+    depth: int = 0,
+) -> int:
+    """
+    Binary-split fallback when a picklist/batch rejects all selected orders together.
+    Removes any 1 poison order cleanly and processes the remaining orders.
+    """
+    if not ids_list or depth > 6:
+        return 0
+    if len(ids_list) == 1:
+        bad_id = ids_list[0]
+        row_desc = bad_id
+        try:
+            page.goto(list_url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(900)
+            desc = page.evaluate(
+                """(bid) => {
+                  const cb = Array.from(document.querySelectorAll('input.orders_cb_select')).find(e => (e.value||'').trim() === bid);
+                  const tr = cb?.closest('tr');
+                  return tr ? (tr.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 120) : '';
+                }""",
+                bad_id,
+            )
+            if desc:
+                row_desc = f"{bad_id} ({desc})"
+        except Exception:
+            pass
+        print(f"[ISOLATED_BAD_ORDER] {batch_name}: isolated failing order {row_desc}; skipping it.")
+        skipped_bad.append(row_desc)
+        return 0
+
+    mid = len(ids_list) // 2
+    moved_total = 0
+    for chunk in (ids_list[:mid], ids_list[mid:]):
+        if not chunk:
+            continue
+        page.goto(list_url, wait_until="domcontentloaded", timeout=35000)
+        page.wait_for_timeout(900)
+        _maximize_page_size(page)
+        before_set = set(
+            page.evaluate(
+                """() => Array.from(document.querySelectorAll('input.orders_cb_select'))
+                  .map(el => (el.value || '').trim()).filter(Boolean)"""
+            )
+        )
+        chunk_present = [x for x in chunk if x in before_set]
+        if not chunk_present:
+            continue
+        submitted = _select_specific_ids_and_submit(page, set(chunk_present), action_value, skipped_out=skipped_bad)
+        if submitted == 0:
+            continue
+        page.wait_for_timeout(4500)
+        page.goto(list_url, wait_until="domcontentloaded", timeout=35000)
+        page.wait_for_timeout(900)
+        after_set = set(
+            page.evaluate(
+                """() => Array.from(document.querySelectorAll('input.orders_cb_select'))
+                  .map(el => (el.value || '').trim()).filter(Boolean)"""
+            )
+        )
+        moved = len(set(chunk_present) - after_set)
+        if moved > 0:
+            moved_total += moved
+            still_stuck = [x for x in chunk_present if x in after_set]
+            if still_stuck:
+                moved_total += _isolate_stuck_subset(
+                    page, list_url, action_value, batch_id, batch_name, still_stuck, skipped_bad, depth + 1
+                )
+        else:
+            moved_total += _isolate_stuck_subset(
+                page, list_url, action_value, batch_id, batch_name, chunk_present, skipped_bad, depth + 1
+            )
+    return moved_total
+
+
 def _bulk_submit_until_settled(
     page: Page,
     list_url: str,
@@ -171,11 +253,13 @@ def _bulk_submit_until_settled(
     batch_name: str,
     stop_no_pending_regex: str,
     max_wait_sec: int = 22,
+    skipped_out: list[str] | None = None,
 ) -> tuple[int, str]:
-    """Run bulk action across pages, stopping immediately if the same order IDs remain stuck."""
+    """Run bulk action across pages, isolating bad orders if a whole picklist stalls."""
     total_submitted = 0
     latest_status = ""
     prev_ids: set[str] | None = None
+    skipped_bad: list[str] = skipped_out if skipped_out is not None else []
 
     for _pass in range(10):
         page.goto(list_url, wait_until="domcontentloaded", timeout=35000)
@@ -194,7 +278,7 @@ def _bulk_submit_until_settled(
             break
         prev_ids = cur_ids
 
-        cnt = _select_rows_and_bulk_action(page, action_value)
+        cnt = _select_rows_and_bulk_action(page, action_value, skipped_out=skipped_bad)
         if cnt == 0:
             break
         total_submitted += cnt
@@ -230,6 +314,15 @@ def _bulk_submit_until_settled(
                                 break
                     except Exception as sync_exc:
                         print(f"Note: Sync Selected Orders skipped ({sync_exc})")
+                # If >=2 orders all failed together, binary-split to isolate and skip any 1 poison order
+                if len(cur_ids) >= 2:
+                    print(f"[RECOVERY] 0/{len(cur_ids)} moved for '{action_value}' in {batch_name}; isolating bad order(s)...")
+                    moved_via_split = _isolate_stuck_subset(
+                        page, list_url, action_value, batch_id, batch_name, sorted(cur_ids), skipped_bad
+                    )
+                    if moved_via_split > 0:
+                        latest_status = _read_batch_status(page, batch_id)
+                        continue
                 print(f"Orders unchanged after '{action_value}' in {batch_name} — proceeding without retry loop.")
                 break
 
@@ -575,7 +668,13 @@ def _read_batch_status(page: Page, batch_id: str) -> str:
     )
 
 
-def _click_bulk_action_and_confirm(page: Page, action_value: str, wait_ajax_sec: int = 45) -> str:
+def _click_bulk_action_and_confirm(
+    page: Page,
+    action_value: str,
+    wait_ajax_sec: int = 45,
+    skipped_out: list[str] | None = None,
+    _allow_skip_retry: bool = True,
+) -> str:
     """Click a bulk action button, confirm its NiftyModal, and wait cleanly for OMSGuru's AJAX/rwtYet completion."""
     btn = page.locator(f'input.bulkordersSelectButton[value="{action_value}"]').first
     modal_id = (btn.get_attribute("data-modal") or "ordersModel1").strip()
@@ -622,13 +721,22 @@ def _click_bulk_action_and_confirm(page: Page, action_value: str, wait_ajax_sec:
                           const extForm = m.querySelector('#OrderExtraSkuDetailsForm');
                           const hasExtForm = Boolean(extForm);
                           let extReady = false;
-                          let extBlank = 0;
+                          let badRows = [];
                           if (extForm) {
-                            const nums = Array.from(extForm.querySelectorAll('input[type="number"]'));
-                            extBlank = nums.filter(n => !(parseFloat(n.value || '0') > 0)).length;
-                            extReady = nums.length > 0 && extBlank === 0;
+                            const trs = Array.from(extForm.querySelectorAll('table tbody tr'));
+                            for (const tr of trs) {
+                              const invId = (tr.querySelector('input[name*="[id]"]')?.value || tr.id.replace('row', '') || '').trim();
+                              const nums = Array.from(tr.querySelectorAll('input[type="number"]'));
+                              const isBad = nums.some(n => !(parseFloat(n.value || '0') > 0));
+                              if (isBad && invId) {
+                                const ordTxt = (tr.querySelector('a')?.innerText || '').trim();
+                                badRows.push({ invId, desc: ordTxt || invId });
+                              }
+                            }
+                            const allNums = Array.from(extForm.querySelectorAll('input[type="number"]'));
+                            extReady = allNums.length > 0 && badRows.length === 0;
                           }
-                          return { gone: false, shown: cls.includes('md-show'), title, body, closeTxt, hasExtForm, extReady, extBlank };
+                          return { gone: false, shown: cls.includes('md-show'), title, body, closeTxt, hasExtForm, extReady, badRows };
                         }""",
                         modal_id,
                     )
@@ -647,7 +755,44 @@ def _click_bulk_action_and_confirm(page: Page, action_value: str, wait_ajax_sec:
                         saw_processing = True
                         ajax_deadline = max(ajax_deadline, time.time() + wait_ajax_sec)
                         continue
-                    print(f"[WARN] OrderExtraSkuDetailsForm has {st.get('extBlank')} blank/zero dimension field(s); cannot auto-pack.")
+                    bad_rows = st.get("badRows") or []
+                    bad_ids = [str(r.get("invId") or "").strip() for r in bad_rows if r.get("invId")]
+                    if _allow_skip_retry and bad_ids:
+                        if skipped_out is not None:
+                            for r in bad_rows:
+                                skipped_out.append(str(r.get("desc") or r.get("invId")))
+                        print(f"[SKIP_BAD_ORDER] Removing {len(bad_ids)} order(s) missing dimensions/weight: {bad_rows}; retrying remaining orders...")
+                        # Close modal, uncheck bad IDs, restore table visibility, and retry remaining orders
+                        page.evaluate(
+                            """({mid, badIds}) => {
+                              const closeBtn = document.querySelector('#' + mid + ' button.md-close');
+                              if (closeBtn) closeBtn.click();
+                              const m = document.getElementById(mid);
+                              if (m) m.classList.remove('md-show');
+                              if (window.jQuery) {
+                                jQuery('table#order-table').show();
+                                jQuery('input.bulkordersSelectButton').prop('disabled', false);
+                              }
+                              for (const cb of document.querySelectorAll('input.orders_cb_select')) {
+                                cb.style.display = '';
+                                if (badIds.includes((cb.value || '').trim())) cb.checked = false;
+                              }
+                            }""",
+                            {"mid": modal_id, "badIds": bad_ids},
+                        )
+                        page.wait_for_timeout(600)
+                        rem_checked = page.locator("input.orders_cb_select:checked").count()
+                        if rem_checked > 0:
+                            return _click_bulk_action_and_confirm(
+                                page,
+                                action_value,
+                                wait_ajax_sec=wait_ajax_sec,
+                                skipped_out=skipped_out,
+                                _allow_skip_retry=False,
+                            )
+                        print("[WARN] 0 orders left after removing missing-dimension order(s).")
+                        return f"SKIPPED_ALL_MISSING_DIMS: {bad_ids}"
+                    print(f"[WARN] OrderExtraSkuDetailsForm has blank/zero fields ({len(bad_ids)} row(s)); cannot auto-pack.")
                     return f"MISSING_DIMENSIONS: {st.get('body', '')[:200]}"
                 body_l = (st.get("body") or "").lower()
                 if "please wait" in body_l or "processing your request" in body_l:
@@ -670,7 +815,11 @@ def _click_bulk_action_and_confirm(page: Page, action_value: str, wait_ajax_sec:
     return ""
 
 
-def _select_rows_and_bulk_action(page: Page, action_value: str) -> int:
+def _select_rows_and_bulk_action(
+    page: Page,
+    action_value: str,
+    skipped_out: list[str] | None = None,
+) -> int:
     _maximize_page_size(page)
     cbs = page.locator("input.orders_cb_select")
     count = cbs.count()
@@ -680,7 +829,7 @@ def _select_rows_and_bulk_action(page: Page, action_value: str) -> int:
         if not cbs.nth(idx).is_checked():
             cbs.nth(idx).check(force=True)
     page.wait_for_timeout(400)
-    _click_bulk_action_and_confirm(page, action_value)
+    _click_bulk_action_and_confirm(page, action_value, skipped_out=skipped_out)
     return count
 
 
@@ -806,7 +955,12 @@ def scan_all_channel_counts(page: Page) -> dict[str, dict[str, int]]:
     return summary
 
 
-def _select_specific_ids_and_submit(page: Page, target_ids: set[str], action_value: str) -> int:
+def _select_specific_ids_and_submit(
+    page: Page,
+    target_ids: set[str],
+    action_value: str,
+    skipped_out: list[str] | None = None,
+) -> int:
     _maximize_page_size(page)
     checked = 0
     cbs = page.locator("input.orders_cb_select")
@@ -820,7 +974,7 @@ def _select_specific_ids_and_submit(page: Page, target_ids: set[str], action_val
     if checked == 0:
         return 0
     page.wait_for_timeout(400)
-    _click_bulk_action_and_confirm(page, action_value)
+    _click_bulk_action_and_confirm(page, action_value, skipped_out=skipped_out)
     return checked
 
 
@@ -951,7 +1105,13 @@ def process_channel_orders(
                 page.goto(new_url, wait_until="domcontentloaded", timeout=35000)
                 page.wait_for_timeout(1500)
                 target_set = set(matched_ids)
-                packed_cnt = _select_specific_ids_and_submit(page, target_set, "Pack Orders")
+                skipped_ch_orders: list[str] = []
+                packed_cnt = _select_specific_ids_and_submit(
+                    page,
+                    target_set,
+                    "Pack Orders",
+                    skipped_out=skipped_ch_orders,
+                )
                 print(f"Submitted Pack Orders for {packed_cnt} {channel_label} order(s); waiting for Pack/Batch sync...")
 
                 new_batch_id = ""
@@ -1107,12 +1267,13 @@ def process_channel_orders(
         )
         saved_files = audit["saved_files"]
         ok_flag = audit["ok"] and ch_ready_ok
+        skip_note = f" Skipped {len(skipped_ch_orders)} bad order(s): {', '.join(skipped_ch_orders[:3])}." if skipped_ch_orders else ""
         _log_process_run(
             channel_label=channel_label,
             action=f"Packed & Dispatched {audit['expected']} order(s)" if ok_flag else f"Label Mismatch: {audit['label_pages']}/{audit['expected']}",
             count=audit["expected"],
             status="success" if ok_flag else "error",
-            message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}. {audit['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
+            message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}.{skip_note} {audit['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
             dry_run=False,
         )
 
@@ -1394,6 +1555,7 @@ def process_batch_id(
                 # 3) Run Pack -> Dispatch -> Bulk ZIP Download (document handshake protected across parallel runners)
                 doc_lock = ProfileLock("omsguru_docs", timeout_sec=60.0)
                 doc_lock.acquire()
+                skipped_batch_orders: list[str] = []
                 try:
                     prev_links = {x["href"] for x in _get_notification_links(page)}
 
@@ -1405,6 +1567,7 @@ def process_batch_id(
                         batch_name,
                         r"\bNew\s*:\s*[1-9]",
                         max_wait_sec=22,
+                        skipped_out=skipped_batch_orders,
                     )
                     print("POST_PACK_STATUS:", post_status or "(checking notifications)")
 
@@ -1416,10 +1579,13 @@ def process_batch_id(
                         batch_name,
                         r"\bPacked\s*:\s*[1-9]",
                         max_wait_sec=22,
+                        skipped_out=skipped_batch_orders,
                     )
                     print("POST_DISPATCH_STATUS:", post_status)
 
                     processed_orders = _extract_status_count(post_status, max(new_visible, len(oms_shipment_ids)))
+                    if skipped_batch_orders:
+                        post_status = f"{post_status} | Skipped {len(skipped_batch_orders)} bad: {', '.join(skipped_batch_orders[:3])}"
 
                     # 4) Queue bulk Packing Document download for the entire batch directly from OMSGuru batch view
                     doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
