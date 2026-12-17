@@ -355,6 +355,7 @@ def _audit_and_recover_docs(
 
     delta_info: dict[str, Any] = {}
     delta_note = ""
+    delta_err = ""
     if emit_packet:
         try:
             delta_info = emit_delta_print_packet(
@@ -375,7 +376,9 @@ def _audit_and_recover_docs(
                 delta_note = f" TO_PRINT: 0 new docs (skipped {skip_n} already emitted)."
             print(delta_note.strip())
         except Exception as emit_exc:
-            print(f"Note: delta TO_PRINT packet skipped ({emit_exc})")
+            delta_err = str(emit_exc)
+            delta_note = f" TO_PRINT ERROR: {delta_err}"
+            print(f"ERROR: delta TO_PRINT packet failed ({emit_exc})")
 
     drive_mounted = is_cloud_drive_mounted()
     drive_warn = "" if drive_mounted else " WARNING: Google Drive unmounted — saved locally only!"
@@ -386,6 +389,7 @@ def _audit_and_recover_docs(
         and lbl_pg >= final_expected
         and inv_pg >= final_expected
         and not sf_errors
+        and not delta_err
         and not (missing_lbl_sids and not sf_res.get("saved_paths") if needs_sf_fallback and lbl_text_ok and found_lbl_sids else False)
     )
     audit_summary = (
@@ -1535,25 +1539,24 @@ def main() -> None:
                                 try:
                                     from amazon_session_store import SELLERFLEX_OBJECT_NAME
 
-                                    with sync_playwright() as p_sf:
-                                        b_sf, c_sf, _, sf_dir = open_portal_context(
-                                            p_sf,
-                                            profile_name="sellerflex",
-                                            cloud_object_name=SELLERFLEX_OBJECT_NAME,
-                                            env_keys=("SELLERFLEX_SESSION_JSON",),
-                                            local_fallbacks=[SCRAPER_DIR / "sellerflex_session.json"],
-                                            tmp_out=SCRAPER_DIR / "_tmp_sellerflex_refresh.json",
-                                            domain_filter="amazon.",
-                                            headless=True,
-                                            ephemeral=True,
-                                        )
-                                        try:
-                                            pg_sf = c_sf.pages[0] if c_sf.pages else c_sf.new_page()
-                                            pg_sf.goto("https://sellerflex.amazon.in/pick", wait_until="domcontentloaded", timeout=35000)
-                                            pg_sf.reload(wait_until="domcontentloaded", timeout=35000)
-                                            pg_sf.wait_for_timeout(1500)
-                                        finally:
-                                            close_portal_context(b_sf, c_sf, profile_dir=sf_dir, persist_cloud=False)
+                                    b_sf, c_sf, _, sf_dir = open_portal_context(
+                                        p,
+                                        profile_name="sellerflex",
+                                        cloud_object_name=SELLERFLEX_OBJECT_NAME,
+                                        env_keys=("SELLERFLEX_SESSION_JSON",),
+                                        local_fallbacks=[SCRAPER_DIR / "sellerflex_session.json"],
+                                        tmp_out=SCRAPER_DIR / "_tmp_sellerflex_refresh.json",
+                                        domain_filter="amazon.",
+                                        headless=True,
+                                        ephemeral=True,
+                                    )
+                                    try:
+                                        pg_sf = c_sf.pages[0] if c_sf.pages else c_sf.new_page()
+                                        pg_sf.goto("https://sellerflex.amazon.in/pick", wait_until="domcontentloaded", timeout=35000)
+                                        pg_sf.reload(wait_until="domcontentloaded", timeout=35000)
+                                        pg_sf.wait_for_timeout(1500)
+                                    finally:
+                                        close_portal_context(b_sf, c_sf, profile_dir=sf_dir, persist_cloud=False)
                                 except Exception as sf_exc:
                                     print(f"Note: Seller Flex hard-refresh skipped ({sf_exc})")
 

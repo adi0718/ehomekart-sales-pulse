@@ -18,6 +18,8 @@ import io
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -49,6 +51,15 @@ _RE_FC_ORDER_ID = re.compile(r"\b(FC\d{6,})\b", re.I)
 
 def now_ist() -> datetime:
     return datetime.now(IST)
+
+
+def _ensure_pypdf() -> None:
+    """Install pypdf automatically at runtime if missing on a self-hosted runner."""
+    try:
+        import pypdf  # noqa: F401
+    except ImportError:
+        print("[SETUP] Installing missing dependency 'pypdf>=4.0.0'...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "pypdf>=4.0.0"])
 
 
 def normalize_channel_folder(channel_name: str) -> str:
@@ -333,6 +344,7 @@ def zpl_blocks_to_pdf_bytes(blocks: list[str], chunk_size: int = 25) -> bytes:
     Convert ZPL label blocks to a 12dpmm 4x6 PDF with chunking (<=25/req),
     Labelary rate-limit pacing, exponential backoff retries, and optional LOCAL_ZPL_URL.
     """
+    _ensure_pypdf()
     from pypdf import PdfReader, PdfWriter  # type: ignore
 
     clean_blocks = [b.strip() for b in blocks if b and b.strip()]
@@ -542,6 +554,7 @@ def emit_delta_print_packet(
     - Skips any Shipment/Order ID already recorded in _archive/_emitted.json (zero reprints).
     - Writes nothing to TO_PRINT/ if 0 new pages remain.
     """
+    _ensure_pypdf()
     from pypdf import PdfReader, PdfWriter  # type: ignore
 
     day_str = date_ist or now_ist().strftime("%Y-%m-%d")

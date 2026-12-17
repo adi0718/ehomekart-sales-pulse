@@ -482,6 +482,10 @@ def _run_scheduled_order_cycle(*, quiet_if_none: bool = False) -> int:
         last_ran = dict(cfg.get("last_ran_slots") or {})
         today_str = ist.strftime("%Y-%m-%d")
 
+        # Phase 1: Activate Seller Flex picklist FIRST (~20s) so OMSGuru sync starts immediately in background.
+        sf_activated_slots: dict[str, float] = {}  # slot_token -> activation timestamp
+        flex_due_item = next((item for item in due if item[0] == "flex"), None)
+
         for slot_hhmm, dates_arg, future_date in prepick_due:
             print(f"T-10m Pre-Pick due for Flex {slot_hhmm} IST (dates={dates_arg}) — creating Seller Flex picklist...")
             sf_rc = _run_sellerflex_prepick(dates_arg, future_date)
@@ -493,45 +497,43 @@ def _run_scheduled_order_cycle(*, quiet_if_none: bool = False) -> int:
                 cfg_after = read_order_config()
                 act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
                 if act_cnt > 0:
-                    print(f"Activated {act_cnt} Seller Flex picklist(s) — hard-refreshing SF + OMSGuru until synced...")
-                    oms_rc = _run_py(
-                        "oms_process_orders.py",
-                        ["--channel", "flex", "--dates", dates_arg, "--wait-seconds", "420", "--refresh-sf"],
-                    )
-                    if oms_rc == 0:
-                        last_ran["flex"] = prepick_token
-                        completed_updates["flex"] = prepick_token
-                        update_last_ran_slot({"flex": prepick_token})
-                    else:
-                        overall_rc = oms_rc
+                    sf_activated_slots[prepick_token] = time.time()
             else:
                 overall_rc = sf_rc
 
-        for ch_key, slot_hhmm, dates_arg, future_date in due:
+        if flex_due_item:
+            _, flex_hhmm, _, _ = flex_due_item
+            flex_token = f"{today_str} {flex_hhmm}"
+            if last_ran.get("flex_prepick") != flex_token and flex_token not in sf_activated_slots:
+                print(f"On-time Flex auto-prepick for {flex_hhmm} IST — activating Seller Flex before other channels...")
+                sf_dates_arg, sf_future_date = _dates_dict_to_arg(
+                    cfg.get("sellerflex_dates") or ((cfg.get("channels") or {}).get("flex") or {}).get("dates")
+                )
+                sf_rc = _run_sellerflex_prepick(sf_dates_arg, sf_future_date)
+                if sf_rc == 0:
+                    last_ran["flex_prepick"] = flex_token
+                    completed_updates["flex_prepick"] = flex_token
+                    update_last_ran_slot({"flex_prepick": flex_token})
+                    cfg_after = read_order_config()
+                    act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
+                    if act_cnt > 0:
+                        sf_activated_slots[flex_token] = time.time()
+                else:
+                    overall_rc = sf_rc
+                    print(f"[WARN] On-time Seller Flex activation exited {sf_rc}; continuing ready channels first.")
+
+        # Phase 2: Process all due ready channels (fc, df, flipkart) WITHOUT waiting on Seller Flex -> OMSGuru sync!
+        # Re-read schedule after Phase 1 in case another slot ticked past its minute mark during SF activation.
+        now_phase2 = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        due_phase2 = _find_due_channels(read_order_config(), now_phase2)
+        for ch_key, slot_hhmm, dates_arg, future_date in due_phase2:
+            if ch_key == "flex":
+                continue
             slot_token = f"{today_str} {slot_hhmm}"
             if last_ran.get(ch_key) == slot_token:
                 continue
-            print(f"Scheduled slot due: {ch_key} @ {slot_hhmm} IST (dates={dates_arg})")
+            print(f"Scheduled slot due (non-blocking): {ch_key} @ {slot_hhmm} IST (dates={dates_arg})")
             oms_args = ["--channel", ch_key, "--dates", dates_arg]
-            if ch_key == "flex":
-                wait_sec = "90"
-                if last_ran.get("flex_prepick") != slot_token:
-                    print(f"On-time Flex auto-prepick fallback for {slot_hhmm} IST (missed T-10m window)...")
-                    sf_dates_arg, sf_future_date = _dates_dict_to_arg(
-                        cfg.get("sellerflex_dates") or ((cfg.get("channels") or {}).get("flex") or {}).get("dates")
-                    )
-                    sf_rc = _run_sellerflex_prepick(sf_dates_arg, sf_future_date)
-                    if sf_rc == 0:
-                        last_ran["flex_prepick"] = slot_token
-                        completed_updates["flex_prepick"] = slot_token
-                        update_last_ran_slot({"flex_prepick": slot_token})
-                        cfg_after = read_order_config()
-                        act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
-                        wait_sec = "420" if act_cnt > 0 else "0"
-                    else:
-                        overall_rc = sf_rc
-                        print(f"[WARN] On-time Seller Flex fallback exited {sf_rc}; continuing OMSGuru wait ({wait_sec}s).")
-                oms_args.extend(["--wait-seconds", wait_sec, "--refresh-sf"])
             if future_date:
                 oms_args.extend(["--future-date", future_date])
             rc = _run_py("oms_process_orders.py", oms_args)
@@ -542,8 +544,60 @@ def _run_scheduled_order_cycle(*, quiet_if_none: bool = False) -> int:
             else:
                 overall_rc = rc
 
+        # Phase 3: Now check & wait for Amazon Flex picklists in OMSGuru (using elapsed Phase-2 time as free head start).
+        for slot_hhmm, dates_arg, future_date in prepick_due:
+            prepick_token = f"{today_str} {slot_hhmm}"
+            if prepick_token in sf_activated_slots and last_ran.get("flex") != prepick_token:
+                elapsed = int(time.time() - sf_activated_slots[prepick_token])
+                wait_rem = max(90, 420 - elapsed)
+                print(f"Checking OMSGuru for pre-picked Flex {slot_hhmm} (wait={wait_rem}s, elapsed={elapsed}s)...")
+                oms_args = ["--channel", "flex", "--dates", dates_arg, "--wait-seconds", str(wait_rem), "--refresh-sf"]
+                if future_date:
+                    oms_args.extend(["--future-date", future_date])
+                oms_rc = _run_py("oms_process_orders.py", oms_args)
+                if oms_rc == 0:
+                    last_ran["flex"] = prepick_token
+                    completed_updates["flex"] = prepick_token
+                    update_last_ran_slot({"flex": prepick_token})
+                else:
+                    overall_rc = oms_rc
+
+        if flex_due_item:
+            _, slot_hhmm, dates_arg, future_date = flex_due_item
+            slot_token = f"{today_str} {slot_hhmm}"
+            if last_ran.get("flex") != slot_token:
+                if slot_token in sf_activated_slots:
+                    elapsed = int(time.time() - sf_activated_slots[slot_token])
+                    wait_sec = str(max(90, 420 - elapsed))
+                else:
+                    wait_sec = "90"
+                print(f"Scheduled slot due: flex @ {slot_hhmm} IST (dates={dates_arg}, wait={wait_sec}s)")
+                oms_args = ["--channel", "flex", "--dates", dates_arg, "--wait-seconds", wait_sec, "--refresh-sf"]
+                if future_date:
+                    oms_args.extend(["--future-date", future_date])
+                rc = _run_py("oms_process_orders.py", oms_args)
+                if rc == 0:
+                    last_ran["flex"] = slot_token
+                    completed_updates["flex"] = slot_token
+                    update_last_ran_slot({"flex": slot_token})
+                else:
+                    overall_rc = rc
+
         if completed_updates:
             update_last_ran_slot(completed_updates)
+
+        try:
+            from drive_docs import rebuild_daily_merged_pdfs
+
+            catchup = rebuild_daily_merged_pdfs(date_ist=today_str)
+            if catchup.get("emitted_files"):
+                print(
+                    f"[TO_PRINT Catch-Up] Emitted {len(catchup['emitted_files'])} delta file(s) "
+                    f"(+{catchup.get('label_pages', 0)} lbl, +{catchup.get('invoice_pages', 0)} inv)"
+                )
+        except Exception as cu_exc:
+            print(f"[WARN] TO_PRINT catch-up check note: {cu_exc}")
+
         return overall_rc
     finally:
         sched_lock.release()

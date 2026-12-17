@@ -544,8 +544,28 @@ def run_pick_bot(
                     except Exception as exc:
                         print(f"Warning activating {label}: {exc}")
 
-                # Refresh post-activation Create counts for KPI snapshot + Active count
+                # Always persist last_activated_count immediately so run_ci_job waits for OMSGuru sync even if reload fails
                 if activated_count > 0:
+                    base_act_kpi = {
+                        "updated_at": now_ist().isoformat(),
+                        "node": node_name,
+                        "today": max(0, today_avail - (ready_orders if "today" in selected_dates and tomorrow_avail == 0 else 0)),
+                        "tomorrow": tomorrow_avail,
+                        "future": max(future_avail, prepull_avail),
+                        "prepull": prepull_avail,
+                        "total": total_avail,
+                        "last_activated_at": now_ist().isoformat(),
+                        "last_activated_count": activated_count,
+                        "last_activated_orders": ready_orders,
+                        "future_dates": [
+                            {"title": c["title"], "toBePicked": c["toBePicked"], "available": c["available"]}
+                            for c in future_cards
+                        ],
+                    }
+                    try:
+                        update_order_kpi_snapshot("sellerflex", base_act_kpi)
+                    except Exception as kpi_exc:
+                        print(f"Warning: could not persist pre-reload activation KPI ({kpi_exc})")
                     try:
                         page.wait_for_timeout(1500)
                         page.reload(wait_until="domcontentloaded", timeout=35000)
@@ -576,8 +596,8 @@ def run_pick_bot(
                                     ],
                                 },
                             )
-                    except Exception:
-                        pass
+                    except Exception as post_exc:
+                        print(f"Note: post-activation Seller Flex KPI refresh skipped ({post_exc})")
                 else:
                     try:
                         cur_sf = {}
