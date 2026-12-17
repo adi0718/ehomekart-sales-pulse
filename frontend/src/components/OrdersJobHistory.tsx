@@ -9,7 +9,7 @@ import {
   MinusCircle,
 } from 'lucide-react';
 import type { OpsJob, OpsRun } from '../types';
-import { formatIstDateShort, formatIstTime } from '../lib/logFilters';
+import { formatIstDateShort, formatIstTime, getIstDateStr } from '../lib/logFilters';
 
 interface OrdersJobHistoryProps {
   jobs: OpsJob[];
@@ -279,7 +279,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                         <span className="font-bold text-slate-900">#{job.id}</span>{' '}
                         <span className="text-slate-600">{formatIstTime(ts)}</span>{' '}
                         <span className="text-[10px] text-slate-400">
-                          {formatIstDateShort(ts.slice(0, 10))}
+                          {formatIstDateShort(getIstDateStr(new Date(ts)))}
                         </span>
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap">

@@ -205,5 +205,5 @@ jobs:
             python scraper/sellerflex_pick_bot.py --dry-run || true
           else
             python scraper/ads_budget_bot.py --mode auto || true
-            python scraper/sync_amazon_sc.py --days 3 --max-orders 200 || true
+            python scraper/sync_amazon_sc.py --days 3 --max-orders 1200 || true
           fi

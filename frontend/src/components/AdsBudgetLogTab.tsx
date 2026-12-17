@@ -10,7 +10,6 @@ import {
   Activity,
   MinusCircle,
   Smartphone,
-  ExternalLink,
   KeyRound,
   Play,
   Briefcase,
@@ -184,7 +183,8 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
 
   const isMorningPhase = istHour < 14;
   const activePct = isMorningPhase ? 10 : 6;
-  const minsToNext30m = istMinute < 30 ? 30 - istMinute : 60 - istMinute;
+  const minsToNext30m =
+    istMinute < 17 ? 17 - istMinute : istMinute < 47 ? 47 - istMinute : 77 - istMinute;
 
   const todayLogs = useMemo(
     () => logs.filter((l) => l.run_date_ist === todayIst && !l.dry_run),
@@ -195,6 +195,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
     () => todayLogs.find((l) => l.mode === 'reset' && l.status === 'success') || null,
     [todayLogs]
   );
+  const missedResetToday = !todayResetLog && (istHour > 0 || istMinute >= 45);
 
   const todayBoostActions = useMemo(
     () => todayLogs.filter((l) => l.mode === 'boost' && l.status === 'success'),
@@ -279,15 +280,14 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             </div>
             <div className="text-[11px] text-emerald-800 mt-0.5">{activeWaitingLog.message}</div>
           </div>
-          <a
-            href={activeWaitingLog.budget_action}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+          <button
+            type="button"
+            onClick={onOpenPhoneLogin}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
           >
-            <ExternalLink className="w-3.5 h-3.5" />
+            <Smartphone className="w-3.5 h-3.5" />
             Open Amazon Login
-          </a>
+          </button>
         </div>
       )}
 
@@ -320,15 +320,25 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
                 Done Today
               </span>
+            ) : missedResetToday ? (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700">
+                Missed Reset
+              </span>
             ) : (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700">
                 Scheduled 12:01 AM
               </span>
             )}
           </div>
-          <div className="mt-2 text-lg font-bold text-slate-900 font-mono-num">
+          <div
+            className={`mt-2 text-lg font-bold font-mono-num ${
+              missedResetToday ? 'text-rose-700' : 'text-slate-900'
+            }`}
+          >
             {todayResetLog
               ? `${formatIstTime(todayResetLog.run_at)} · ₹100`
+              : missedResetToday
+              ? 'Not Run Yet'
               : 'Waiting 12:01 AM'}
           </div>
           <p className="mt-1 text-[11px] text-slate-500 truncate">
@@ -413,6 +423,8 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             className={`rounded-lg border px-3 py-2 flex items-center justify-between text-xs ${
               todayResetLog
                 ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                : missedResetToday
+                ? 'bg-rose-50/70 border-rose-200 text-rose-900'
                 : 'bg-slate-50 border-slate-200 text-slate-700'
             }`}
           >
@@ -421,7 +433,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               <div className="text-[11px] opacity-80">All Enabled → Set budget to ₹100</div>
             </div>
             <span className="font-mono-num text-[11px] font-bold">
-              {todayResetLog ? '✓ Done' : '00:01 IST'}
+              {todayResetLog ? '✓ Done' : missedResetToday ? 'Missed' : '00:01 IST'}
             </span>
           </div>
 

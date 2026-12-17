@@ -329,16 +329,21 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
       )
   );
 
+  const onlineWorkers = opsWorkers.filter((w) => {
+    const hb = w.last_heartbeat_at ? new Date(w.last_heartbeat_at).getTime() : 0;
+    return hb > 0 && nowMs - hb <= 120 * 1000 && w.status !== 'offline';
+  });
+
   const isFastPolling =
     activeRuns.length > 0 || activeOpsRuns.length > 0 || queuedOpsJobs.length > 0 || isExpectingTriggerRun;
 
-  // Poll GitHub Actions status fast (2.5s) while busy, slow (20s) while idle
+  // Poll GitHub Actions status fast (2.5s) while busy, 60s when local worker online & idle, 20s otherwise
   useEffect(() => {
     if (isDemoMode || !session?.access_token) return;
-    const intervalMs = isFastPolling ? 2500 : 20000;
+    const intervalMs = isFastPolling ? 2500 : onlineWorkers.length > 0 ? 60000 : 20000;
     const timer = setInterval(fetchLive, intervalMs);
     return () => clearInterval(timer);
-  }, [fetchLive, isDemoMode, session, isFastPolling]);
+  }, [fetchLive, isDemoMode, session, isFastPolling, onlineWorkers.length]);
 
   // 1s live elapsed clock tick while active or recently finished
   useEffect(() => {
@@ -350,10 +355,6 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
   if (isDemoMode || !session?.access_token) return null;
 
   const onlineRunners = runners.filter((r) => r.status === 'online');
-  const onlineWorkers = opsWorkers.filter((w) => {
-    const hb = w.last_heartbeat_at ? new Date(w.last_heartbeat_at).getTime() : 0;
-    return hb > 0 && nowMs - hb <= 120 * 1000 && w.status !== 'offline';
-  });
   const waitingForInitialGithubRow =
     isExpectingTriggerRun &&
     activeTrigger?.mode !== 'queue' &&

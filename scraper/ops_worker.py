@@ -592,7 +592,39 @@ def _planner_tick(client: Any, host: str) -> None:
             if 0.0 <= diff_min <= 45.0:
                 params: dict[str, Any] = {"dates": dates_arg, "future_date": future_date}
                 if ch_key == "flex":
-                    params.update({"wait_seconds": 420, "refresh_sf": True, "expect_batches": True})
+                    flex_params = {"wait_seconds": 420, "refresh_sf": True, "expect_batches": True}
+                    try:
+                        pre_job_res = (
+                            client.table("ops_jobs")
+                            .select("id,status")
+                            .eq("slot_key", f"{today_str}|flex_prepick|{slot_norm}")
+                            .limit(1)
+                            .execute()
+                        )
+                        pre_job = (pre_job_res.data or [None])[0]
+                        if pre_job and pre_job.get("status") in ("ok", "partial"):
+                            pre_run_res = (
+                                client.table("ops_runs")
+                                .select("status,progress_json")
+                                .eq("job_id", pre_job["id"])
+                                .order("id", desc=True)
+                                .limit(1)
+                                .execute()
+                            )
+                            pre_run = (pre_run_res.data or [None])[0]
+                            if pre_run and pre_run.get("status") in ("ok", "partial"):
+                                pj = pre_run.get("progress_json") or {}
+                                act = int(pj.get("activated_picklists") or 0)
+                                rdy = int(pj.get("ready") or 0)
+                                if act == 0 and rdy == 0:
+                                    flex_params = {
+                                        "wait_seconds": 0,
+                                        "refresh_sf": False,
+                                        "expect_batches": False,
+                                    }
+                    except Exception as exc:
+                        print(f"[planner:{host}] prepick lookup note ({slot_key}): {exc}", flush=True)
+                    params.update(flex_params)
                 try:
                     inserted = _try_insert_slot_job(
                         client,

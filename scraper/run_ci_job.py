@@ -375,6 +375,8 @@ def job_ads() -> int:
             mode = "auto"
 
         args = ["--mode", mode]
+        if mode == "reset" and ev_name == "workflow_dispatch":
+            args.append("--force-reset")
         if dry_run:
             args.append("--dry-run")
         if mode in ("auto", "boost"):

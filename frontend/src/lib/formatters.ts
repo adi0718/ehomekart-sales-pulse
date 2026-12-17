@@ -25,19 +25,14 @@ export function formatRelativeTime(isoString: string | null): string {
 }
 
 export function getNextSyncLabel(now = new Date()): string {
-  // Matches .github/workflows/oms_sync.yml UTC cron schedule:
-  // - 30,35,40,45,50,55 3 * * * & */5 4-19 * * * (9:00 AM - 1:00 AM IST: every 5m)
-  // - 0 20,22,0,2 * * * (1:00 AM - 9:00 AM IST: every 2h)
+  // Matches local ops_worker.py 15-minute periodic portal sync cadence (UTC+05:30)
   const candidate = new Date(now);
   candidate.setUTCSeconds(0, 0);
   candidate.setUTCMinutes(candidate.getUTCMinutes() + 1);
 
-  for (let i = 0; i < 180; i++) {
-    const h = candidate.getUTCHours();
+  for (let i = 0; i < 60; i++) {
     const m = candidate.getUTCMinutes();
-    const isDay = (h >= 4 && h <= 18 && m % 10 === 0) || (h === 3 && m >= 30 && m % 10 === 0) || (h === 19 && m <= 30 && m % 10 === 0);
-    const isNight = (h === 20 || h === 22 || h === 0 || h === 2) && m === 0;
-    if (isDay || isNight) {
+    if (m % 15 === 0) {
       const diffMins = Math.max(1, Math.round((candidate.getTime() - now.getTime()) / 60000));
       const istTime = candidate.toLocaleTimeString('en-IN', {
         timeZone: 'Asia/Kolkata',
@@ -49,7 +44,7 @@ export function getNextSyncLabel(now = new Date()): string {
     }
     candidate.setUTCMinutes(candidate.getUTCMinutes() + 1);
   }
-  return 'Next in ~10m';
+  return 'Next in ~15m';
 }
 
 export function isCancelledOrReturned(status: string | null | undefined): boolean {

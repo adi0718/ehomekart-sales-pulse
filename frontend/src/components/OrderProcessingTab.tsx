@@ -26,8 +26,8 @@ import type {
 import {
   fetchLatestOrderSyncTime,
   fetchOpsAttentionFromSupabase,
-  fetchOpsJobsFromSupabase,
-  fetchOpsRunsFromSupabase,
+  fetchOpsJobsForOrdersTab,
+  fetchOpsRunsForOrdersTab,
   fetchOpsSchedulesFromSupabase,
   fetchOpsWorkersFromSupabase,
   supabase,
@@ -41,6 +41,30 @@ import { OrdersJobHistory } from './OrdersJobHistory';
 import { formatIstTime, getIstDateStr, getIstHourMinute } from '../lib/logFilters';
 
 export type ChannelKey = 'flex' | 'fc' | 'df' | 'flipkart';
+
+function normalizeOrderChannelKey(raw: string | null | undefined): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return '';
+  if (c === 'sellerflex' || c === 'seller flex' || c === 'seller_flex') return 'sellerflex';
+  if (c === 'flex' || c.includes('amazon flex') || c.includes('flex')) return 'flex';
+  if (c === 'df' || c.includes('direct fulfillment') || c.includes('amazon df')) return 'df';
+  if (c === 'fc' || c.includes('firstcry') || c.includes('first cry')) return 'fc';
+  if (c === 'flipkart' || c === 'fk') return 'flipkart';
+  return c;
+}
+
+function mergeNonSyncAndSync<T>(
+  items: T[],
+  isSync: (item: T) => boolean,
+  sortFn: (a: T, b: T) => number,
+  nonSyncLimit = 30,
+  syncLimit = 15
+): T[] {
+  const sorted = [...items].sort(sortFn);
+  const nonSync = sorted.filter((x) => !isSync(x)).slice(0, nonSyncLimit);
+  const sync = sorted.filter((x) => isSync(x)).slice(0, syncLimit);
+  return [...nonSync, ...sync].sort(sortFn);
+}
 
 interface DateSelection {
   today: boolean;
@@ -286,8 +310,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     if (isDemoMode || !session || !supabase) return;
     let mounted = true;
     Promise.all([
-      fetchOpsRunsFromSupabase(40),
-      fetchOpsJobsFromSupabase(25),
+      fetchOpsRunsForOrdersTab(30, 15),
+      fetchOpsJobsForOrdersTab(30, 15),
       fetchOpsWorkersFromSupabase(),
       fetchOpsAttentionFromSupabase('open', 30),
       fetchOpsSchedulesFromSupabase(),
@@ -310,12 +334,15 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         (payload) => {
           const row = payload.new as OpsRun | undefined;
           if (!row?.id) return;
-          setOpsRuns((prev) => {
-            const rest = prev.filter((r) => r.id !== row.id);
-            return [row, ...rest]
-              .sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime())
-              .slice(0, 40);
-          });
+          setOpsRuns((prev) =>
+            mergeNonSyncAndSync(
+              [row, ...prev.filter((r) => r.id !== row.id)],
+              (r) => r.job_type === 'sync',
+              (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime(),
+              30,
+              15
+            )
+          );
           if (row.status === 'ok' || row.status === 'partial' || row.status === 'error') {
             if (saveInFlightRef.current === 0) loadConfig();
             onRefreshLogs();
@@ -333,12 +360,15 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         (payload) => {
           const row = payload.new as OpsJob | undefined;
           if (!row?.id) return;
-          setOpsJobs((prev) => {
-            const rest = prev.filter((j) => j.id !== row.id);
-            return [row, ...rest]
-              .sort((a, b) => b.id - a.id)
-              .slice(0, 25);
-          });
+          setOpsJobs((prev) =>
+            mergeNonSyncAndSync(
+              [row, ...prev.filter((j) => j.id !== row.id)],
+              (j) => j.type === 'sync',
+              (a, b) => b.id - a.id,
+              30,
+              15
+            )
+          );
         }
       )
       .on(
@@ -822,7 +852,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       .reduce((s, l) => s + (l.campaigns_count || 0), 0);
 
   const findActiveJobFor = (types: string[], channelKey: string): OpsJob | null =>
-    activeJobs.find((j) => types.includes(j.type) && j.channel.toLowerCase() === channelKey) || null;
+    activeJobs.find(
+      (j) => types.includes(j.type) && normalizeOrderChannelKey(j.channel) === channelKey
+    ) || null;
 
   const activeSfJob = findActiveJobFor(['pick', 'scan'], 'sellerflex') || findActiveJobFor(['pick'], 'flex');
 
@@ -834,7 +866,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           (r) =>
             (r.status === 'running' || r.status === 'queued') &&
             r.job_type === 'process' &&
-            r.channel.toLowerCase() === channelKey
+            normalizeOrderChannelKey(r.channel) === channelKey
         ) || null;
 
     const lastFinishedRun =
@@ -842,7 +874,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         (r) =>
           (r.status === 'ok' || r.status === 'partial' || r.status === 'error') &&
           r.job_type === 'process' &&
-          r.channel.toLowerCase() === channelKey
+          normalizeOrderChannelKey(r.channel) === channelKey
       ) || null;
 
     let stateLabel = 'Idle';

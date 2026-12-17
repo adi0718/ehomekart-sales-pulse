@@ -129,6 +129,58 @@ export async function fetchOpsJobsFromSupabase(limit = 25): Promise<OpsJob[]> {
   return (data as OpsJob[]) || [];
 }
 
+export async function fetchOpsRunsForOrdersTab(nonSyncLimit = 30, syncLimit = 15): Promise<OpsRun[]> {
+  if (!supabase) return [];
+  const [nonSyncRes, syncRes] = await Promise.all([
+    supabase
+      .from('ops_runs')
+      .select('*')
+      .neq('job_type', 'sync')
+      .order('started_at', { ascending: false })
+      .limit(nonSyncLimit),
+    supabase
+      .from('ops_runs')
+      .select('*')
+      .eq('job_type', 'sync')
+      .order('started_at', { ascending: false })
+      .limit(syncLimit),
+  ]);
+  if (nonSyncRes.error) console.warn('Could not load non-sync ops_runs:', nonSyncRes.error.message);
+  if (syncRes.error) console.warn('Could not load sync ops_runs:', syncRes.error.message);
+  const merged = new Map<number, OpsRun>();
+  for (const r of [...((nonSyncRes.data as OpsRun[]) || []), ...((syncRes.data as OpsRun[]) || [])]) {
+    if (r?.id) merged.set(r.id, r);
+  }
+  return Array.from(merged.values()).sort(
+    (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime()
+  );
+}
+
+export async function fetchOpsJobsForOrdersTab(nonSyncLimit = 30, syncLimit = 15): Promise<OpsJob[]> {
+  if (!supabase) return [];
+  const [nonSyncRes, syncRes] = await Promise.all([
+    supabase
+      .from('ops_jobs')
+      .select('*')
+      .neq('type', 'sync')
+      .order('id', { ascending: false })
+      .limit(nonSyncLimit),
+    supabase
+      .from('ops_jobs')
+      .select('*')
+      .eq('type', 'sync')
+      .order('id', { ascending: false })
+      .limit(syncLimit),
+  ]);
+  if (nonSyncRes.error) console.warn('Could not load non-sync ops_jobs:', nonSyncRes.error.message);
+  if (syncRes.error) console.warn('Could not load sync ops_jobs:', syncRes.error.message);
+  const merged = new Map<number, OpsJob>();
+  for (const j of [...((nonSyncRes.data as OpsJob[]) || []), ...((syncRes.data as OpsJob[]) || [])]) {
+    if (j?.id) merged.set(j.id, j);
+  }
+  return Array.from(merged.values()).sort((a, b) => b.id - a.id);
+}
+
 export async function fetchOpsWorkersFromSupabase(): Promise<OpsWorker[]> {
   if (!supabase) return [];
   const { data, error } = await supabase

@@ -442,10 +442,7 @@ def upsert_to_supabase(orders: list[dict[str, Any]], skus: list[dict[str, Any]])
     client = create_client(url, key)
 
     # 0. Resolve FINAL EK-SKU, brand, and pack_qty from sku_mapping
-    try:
-        mapper = SkuMapper.from_supabase(client)
-    except Exception:
-        mapper = SkuMapper([])
+    mapper = SkuMapper.from_supabase(client)
 
     if mapper.by_platform or mapper.by_channel_sku:
         resolved_skus: dict[str, dict[str, Any]] = {}
@@ -508,6 +505,38 @@ def upsert_to_supabase(orders: list[dict[str, Any]], skus: list[dict[str, Any]])
             if exact:
                 o["order_date"] = exact
         print(f"Preserved {len(existing_exact_dates)} exact non-midnight order_date timestamp(s).")
+
+    # 2b. Never let lagging OMSGuru sync revert cancellations reconciled by Seller Central
+    all_sub_ids = [o["channel_sub_order_id"] for o in orders if o.get("channel_sub_order_id")]
+    existing_cancelled: dict[str, str] = {}
+    for i in range(0, len(all_sub_ids), 200):
+        chunk_ids = all_sub_ids[i : i + 200]
+        try:
+            res = (
+                client.table("oms_orders")
+                .select("channel_sub_order_id, order_status")
+                .in_("channel_sub_order_id", chunk_ids)
+                .in_("order_status", ["Cancelled", "Canceled"])
+                .execute()
+            )
+            for row in res.data or []:
+                sid = row.get("channel_sub_order_id")
+                st = row.get("order_status")
+                if sid and st:
+                    existing_cancelled[sid] = st
+        except Exception:
+            pass
+    if existing_cancelled:
+        kept_cancelled = 0
+        for o in orders:
+            sid = o.get("channel_sub_order_id")
+            if sid in existing_cancelled:
+                inc = str(o.get("order_status") or "").lower()
+                if not any(tok in inc for tok in ("cancel", "return", "rto", "undelivered", "rejected")):
+                    o["order_status"] = existing_cancelled[sid]
+                    kept_cancelled += 1
+        if kept_cancelled:
+            print(f"[SYNC] Preserved Cancelled status on {kept_cancelled} orders reconciled by Seller Central.")
 
     # 3. Batch-upsert oms_orders (ON CONFLICT DO UPDATE)
     batch_size = 500

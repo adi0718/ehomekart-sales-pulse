@@ -348,6 +348,7 @@ export function App() {
     }
     const now = new Date();
     const matchStatus = (o: OmsOrder) => {
+      if (/^S\d{2}-/i.test((o.channel_order_id || '').trim())) return false;
       if (statusMode === 'active' && isCancelledOrReturned(o.order_status)) return false;
       return true;
     };

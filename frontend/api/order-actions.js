@@ -589,6 +589,9 @@ export default async function handler(req, res) {
     }
 
     if (op === 'retry') {
+      if (!auth.isOwner) {
+        return res.status(403).json({ error: 'Only the account owner can retry order dispatch jobs.' });
+      }
       const chRaw = String(item.channel || '').toLowerCase();
       const ch = chRaw.includes('flex') && !chRaw.includes('sellerflex')
         ? 'flex'
@@ -776,6 +779,9 @@ export default async function handler(req, res) {
     const { dates, future_date } = datesToArg(body.dates);
     const batchId = String(body.batch_id || '').trim();
     const isDry = Boolean(body.dry_run);
+    if (!isDry && !auth.isOwner) {
+      return res.status(403).json({ error: 'Only the account owner can run live order processing.' });
+    }
     const chLabel = { flex: 'Amazon Flex', df: 'Amazon DF', fc: 'FirstCry', flipkart: 'Flipkart', all: 'All Channels' }[channel];
     if (useQueue) {
       const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
@@ -882,14 +888,14 @@ export default async function handler(req, res) {
   if (action === 'ads_run') {
     const mode = ['boost', 'portfolio', 'reset'].includes(body.mode) ? body.mode : 'boost';
     const isDry = Boolean(body.dry_run);
-    if (mode === 'reset' && !isDry && !auth.isOwner) {
-      return res.status(403).json({ error: 'Only the account owner can trigger live ₹100 Midnight Ads resets.' });
+    if (!isDry && !auth.isOwner) {
+      return res.status(403).json({ error: 'Only the account owner can trigger live Amazon Ads budget updates.' });
     }
     if (useQueue) {
       const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
         type: 'ads',
         channel: 'amazon_ads',
-        params: { mode, dry_run: isDry },
+        params: { mode, dry_run: isDry, force_reset: mode === 'reset' },
         priority: 90,
         requested_by: auth.email,
       });

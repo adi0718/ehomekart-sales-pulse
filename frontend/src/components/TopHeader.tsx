@@ -175,16 +175,40 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           {/* Right: Sync Info + Today + Active/All + Desktop Controls / Mobile '...' Menu */}
           <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
             {/* Compact Always-Visible Last Sync + Next Sync Badge */}
-            <div
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] sm:text-[11px] font-medium"
-              title={isDemoMode ? 'Demo CSV Mode' : 'Supabase Live Realtime'}
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-              <span className="font-mono-num whitespace-nowrap">{formatRelativeTime(lastSyncedAt)}</span>
-              <span className="text-emerald-600/85 border-l border-emerald-200 pl-1.5 font-mono-num whitespace-nowrap">
-                {getNextSyncLabel()}
-              </span>
-            </div>
+            {(() => {
+              const ageMin = lastSyncedAt
+                ? Math.max(0, (Date.now() - new Date(lastSyncedAt).getTime()) / 60000)
+                : null;
+              const isFresh = isDemoMode || (ageMin !== null && ageMin < 15);
+              const isWarn = !isDemoMode && ageMin !== null && ageMin >= 15 && ageMin <= 45;
+              const pillCls = isFresh
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                : isWarn
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800';
+              const dotCls = isFresh
+                ? 'bg-emerald-500 animate-pulse'
+                : isWarn
+                ? 'bg-amber-500'
+                : 'bg-rose-500';
+              const divCls = isFresh
+                ? 'text-emerald-600/85 border-emerald-200'
+                : isWarn
+                ? 'text-amber-700/85 border-amber-200'
+                : 'text-rose-700/85 border-rose-200';
+              return (
+                <div
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[10px] sm:text-[11px] font-medium ${pillCls}`}
+                  title={isDemoMode ? 'Demo CSV Mode' : 'Supabase Live Realtime (Worker 15m Sync)'}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
+                  <span className="font-mono-num whitespace-nowrap">{formatRelativeTime(lastSyncedAt)}</span>
+                  <span className={`border-l pl-1.5 font-mono-num whitespace-nowrap ${divCls}`}>
+                    {getNextSyncLabel()}
+                  </span>
+                </div>
+              );
+            })()}
 
             {activeTab === 'sales' && (
               <>

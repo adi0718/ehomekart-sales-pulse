@@ -44,7 +44,8 @@ $VbsCmd = ("cmd.exe /c `"$CmdLine`"").Replace('"', '""')
 @"
 Set WshShell = CreateObject("WScript.Shell")
 WshShell.CurrentDirectory = "$RepoRoot"
-WshShell.Run "$VbsCmd", 0, False
+rc = WshShell.Run("$VbsCmd", 0, True)
+WScript.Quit rc
 "@ | Set-Content -Path $LauncherVbs -Encoding ASCII
 
 $Action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$LauncherVbs`"" -WorkingDirectory $RepoRoot

@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { OpsScheduleDateFilter } from '../types';
-import { formatIstDateShort, formatIstTime } from '../lib/logFilters';
+import { formatIstDateShort, formatIstTime, getIstDateStr } from '../lib/logFilters';
 
 export type ScheduleChannelKey = 'flex' | 'fc' | 'df' | 'flipkart';
 
@@ -165,7 +165,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
             <div className="space-y-0.5">
               {updatedAt && (
                 <div>
-                  Last saved {formatIstDateShort(updatedAt.slice(0, 10))} {formatIstTime(updatedAt)}
+                  Last saved {formatIstDateShort(getIstDateStr(new Date(updatedAt)))} {formatIstTime(updatedAt)}
                   {updatedBy ? ` by ${updatedBy}` : ''}
                 </div>
               )}

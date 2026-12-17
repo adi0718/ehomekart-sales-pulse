@@ -173,6 +173,9 @@ export default async function handler(req, res) {
     if (!user || !user.email) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    if (!user.email_confirmed_at) {
+      return res.status(403).json({ error: 'Email verification is required.' });
+    }
     const callerEmail = String(user.email).trim().toLowerCase();
     const allowed = await getAllowedEmails(supabaseUrl, serviceKey);
     const isAllowed = allowed.includes(callerEmail);
@@ -288,7 +291,7 @@ export default async function handler(req, res) {
   // 4. Owner PATCH: Approve / Reject / Revoke
   if (req.method === 'PATCH') {
     const user = await verifySupabaseJwt(supabaseUrl, serviceKey, req.headers.authorization || '');
-    if (!user || String(user.email || '').trim().toLowerCase() !== OWNER_EMAIL) {
+    if (!user || !user.email_confirmed_at || String(user.email || '').trim().toLowerCase() !== OWNER_EMAIL) {
       return res.status(403).json({ error: `Only ${OWNER_EMAIL} can approve or revoke access.` });
     }
 
