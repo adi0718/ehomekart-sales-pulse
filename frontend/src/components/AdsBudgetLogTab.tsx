@@ -140,6 +140,15 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         });
         return;
       }
+      if (data?.mode === 'queue') {
+        setActiveTrigger({
+          key: `ads_${mode}`,
+          label: labelMap[mode],
+          mode: 'queue',
+          jobId: typeof data?.jobId === 'number' ? data.jobId : undefined,
+          startedAt: Date.now(),
+        });
+      }
       setPendingBaselineId(maxIdBefore);
       setPendingRunMode(mode);
       setOverrideMsg({ tone: 'ok', text: data?.message || 'Triggered Ads Bot on Office PC (~45–90s)...' });

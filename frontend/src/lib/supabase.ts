@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import type { AdsBudgetLog, OmsOrder, OpsRun, SkuCatalogItem } from '../types';
+import type { AdsBudgetLog, OmsOrder, OpsJob, OpsRun, OpsWorker, SkuCatalogItem } from '../types';
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
@@ -103,4 +103,33 @@ export async function fetchOpsRunsFromSupabase(limit = 40): Promise<OpsRun[]> {
     return [];
   }
   return (data as OpsRun[]) || [];
+}
+
+export async function fetchOpsJobsFromSupabase(limit = 25): Promise<OpsJob[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('ops_jobs')
+    .select('*')
+    .order('id', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    console.warn('Could not load ops_jobs:', error.message);
+    return [];
+  }
+  return (data as OpsJob[]) || [];
+}
+
+export async function fetchOpsWorkersFromSupabase(): Promise<OpsWorker[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('ops_workers')
+    .select('*')
+    .order('host', { ascending: true });
+
+  if (error) {
+    console.warn('Could not load ops_workers:', error.message);
+    return [];
+  }
+  return (data as OpsWorker[]) || [];
 }

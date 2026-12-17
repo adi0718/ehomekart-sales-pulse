@@ -116,6 +116,30 @@ export interface OpsRun {
   finished_at: string | null;
 }
 
+export interface OpsJob {
+  id: number;
+  type: 'pick' | 'process' | 'scan' | 'sync' | 'ads' | string;
+  channel: string;
+  params: Record<string, unknown>;
+  source: 'manual' | 'schedule' | string;
+  priority: number;
+  status: 'queued' | 'running' | 'ok' | 'partial' | 'error' | 'cancelled' | 'missed' | string;
+  slot_key: string | null;
+  requested_by: string;
+  worker_host: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface OpsWorker {
+  host: string;
+  last_heartbeat_at: string;
+  active_job_id: number | null;
+  status: string;
+  meta_json?: Record<string, unknown>;
+}
+
 export type DashboardTab = 'sales' | 'orders' | 'ads';
 export type DateRangePreset = 'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom';
 export type StatusFilterMode = 'active' | 'all';

@@ -301,6 +301,100 @@ async function dispatchWorkflow(githubPat, workflowFile, inputs = {}) {
   return { ok: false, status: resp.status, detail };
 }
 
+function sbHeaders(serviceKey, extra = {}) {
+  return {
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`,
+    'Content-Type': 'application/json',
+    ...extra,
+  };
+}
+
+async function getWorkerStatus(supabaseUrl, serviceKey) {
+  try {
+    const resp = await fetch(
+      `${supabaseUrl}/rest/v1/ops_workers?select=host,last_heartbeat_at,active_job_id,status,meta_json&order=host.asc`,
+      { headers: sbHeaders(serviceKey), cache: 'no-store' }
+    );
+    if (!resp.ok) return { tableReady: false, workers: [], online: [] };
+    const rows = await resp.json().catch(() => []);
+    const workers = Array.isArray(rows) ? rows : [];
+    const nowMs = Date.now();
+    const online = workers.filter((w) => {
+      const hb = w?.last_heartbeat_at ? Date.parse(w.last_heartbeat_at) : 0;
+      return hb > 0 && nowMs - hb <= 120 * 1000 && w.status !== 'offline';
+    });
+    return { tableReady: true, workers, online };
+  } catch {
+    return { tableReady: false, workers: [], online: [] };
+  }
+}
+
+async function computeQueuePosition(supabaseUrl, serviceKey, jobId) {
+  try {
+    const resp = await fetch(
+      `${supabaseUrl}/rest/v1/ops_jobs?select=id,status,priority,created_at&status=in.(queued,running)&order=priority.desc,created_at.asc&limit=50`,
+      { headers: sbHeaders(serviceKey), cache: 'no-store' }
+    );
+    if (!resp.ok) return 1;
+    const rows = await resp.json().catch(() => []);
+    if (!Array.isArray(rows)) return 1;
+    const idx = rows.findIndex((r) => Number(r.id) === Number(jobId));
+    return idx >= 0 ? idx + 1 : 1;
+  } catch {
+    return 1;
+  }
+}
+
+async function enqueueOpsJob(supabaseUrl, serviceKey, { type, channel = '', params = {}, priority = 80, requested_by = '' }) {
+  const payload = {
+    type,
+    channel,
+    params,
+    source: 'manual',
+    priority,
+    status: 'queued',
+    requested_by,
+  };
+  const resp = await fetch(`${supabaseUrl}/rest/v1/ops_jobs`, {
+    method: 'POST',
+    headers: sbHeaders(serviceKey, { Prefer: 'return=representation' }),
+    body: JSON.stringify(payload),
+  });
+  const text = await resp.text().catch(() => '');
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+
+  let job = null;
+  let deduped = false;
+
+  if (resp.ok && Array.isArray(parsed) && parsed[0]?.id) {
+    job = parsed[0];
+  } else if (resp.status === 409 || String(parsed?.code || '') === '23505') {
+    deduped = true;
+    const exResp = await fetch(
+      `${supabaseUrl}/rest/v1/ops_jobs?type=eq.${encodeURIComponent(type)}&channel=eq.${encodeURIComponent(channel)}&status=in.(queued,running)&order=id.desc&limit=1`,
+      { headers: sbHeaders(serviceKey), cache: 'no-store' }
+    );
+    const exRows = await exResp.json().catch(() => []);
+    if (Array.isArray(exRows) && exRows[0]?.id) {
+      job = exRows[0];
+    }
+  } else {
+    throw new Error(parsed?.message || text || `Failed to enqueue ops_jobs (HTTP ${resp.status})`);
+  }
+
+  if (!job?.id) {
+    throw new Error('Could not resolve queued job row.');
+  }
+  const position = await computeQueuePosition(supabaseUrl, serviceKey, job.id);
+  return { ok: true, deduped, job, position };
+}
+
 export default async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(204).end();
   if (req.method !== 'GET' && req.method !== 'POST') {
@@ -327,8 +421,9 @@ export default async function handler(req, res) {
     const wantLiveRuns = req.query?.live_runs === '1' || reqUrl.includes('live_runs=1');
     const runsOnly = req.query?.runs_only === '1' || reqUrl.includes('runs_only=1');
     if (wantLiveRuns) {
-      const [live, config] = await Promise.all([
+      const [live, workerInfo, config] = await Promise.all([
         fetchLiveWorkflowRuns(githubPat),
+        getWorkerStatus(supabaseUrl, serviceKey),
         runsOnly ? Promise.resolve(null) : loadSplitConfig(supabaseUrl, serviceKey),
       ]);
       return res.status(200).json({
@@ -338,6 +433,8 @@ export default async function handler(req, res) {
         bucket: BUCKET_NAME,
         runs: live.runs,
         runners: live.runners,
+        workers: workerInfo.workers,
+        onlineWorkers: workerInfo.online.map((w) => w.host),
         serverTime: new Date().toISOString(),
         ...(runsOnly ? {} : { config }),
       });
@@ -393,16 +490,48 @@ export default async function handler(req, res) {
     });
   }
 
-  if (!githubPat) {
+  const workerInfo = await getWorkerStatus(supabaseUrl, serviceKey);
+  const useQueue = workerInfo.online.length > 0;
+  const hostSummary = workerInfo.online.map((w) => w.host).join(', ');
+
+  if (!useQueue && !githubPat) {
     return res.status(503).json({
       error: 'MISSING_GITHUB_PAT',
-      message: 'Add GITHUB_PAT in Vercel Environment Variables to trigger Office PC runs from Web/Phone.',
+      message: 'All local workers are offline and GITHUB_PAT is missing in Vercel Environment Variables.',
     });
   }
 
   if (action === 'sellerflex_activate' || action === 'sellerflex_inspect') {
     const isDry = action === 'sellerflex_inspect';
     const { dates, future_date } = datesToArg(body.sellerflex_dates);
+    if (useQueue) {
+      const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+        type: 'pick',
+        channel: 'sellerflex',
+        params: {
+          dry_run: isDry,
+          dates,
+          future_date,
+          include_prepull: Boolean(body.sellerflex_dates?.future),
+          notify: !isDry,
+        },
+        priority: isDry ? 80 : 100,
+        requested_by: auth.email,
+      });
+      return res.status(200).json({
+        ok: true,
+        mode: 'queue',
+        action,
+        jobId: q.job.id,
+        position: q.position,
+        deduped: q.deduped,
+        onlineWorkers: workerInfo.online.map((w) => w.host),
+        dispatchedAt: new Date().toISOString(),
+        message: q.deduped
+          ? `Already active: #${q.job.id} (${q.job.status}) for Seller Flex.`
+          : `Queued #${q.job.id}, position ${q.position} (${hostSummary}).`,
+      });
+    }
     const result = await dispatchWorkflow(githubPat, 'sellerflex_pick.yml', {
       dry_run: isDry ? 'true' : 'false',
       dates,
@@ -417,6 +546,7 @@ export default async function handler(req, res) {
     }
     return res.status(200).json({
       ok: true,
+      mode: 'github',
       action,
       workflow: 'sellerflex_pick.yml',
       dispatchedAt: new Date().toISOString(),
@@ -427,6 +557,26 @@ export default async function handler(req, res) {
   }
 
   if (action === 'refresh_counts') {
+    if (useQueue) {
+      const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+        type: 'scan',
+        channel: 'all',
+        params: { scan_only: true, dry_run: true, refresh_sf: true },
+        priority: 70,
+        requested_by: auth.email,
+      });
+      return res.status(200).json({
+        ok: true,
+        mode: 'queue',
+        action,
+        jobId: q.job.id,
+        position: q.position,
+        deduped: q.deduped,
+        onlineWorkers: workerInfo.online.map((w) => w.host),
+        dispatchedAt: new Date().toISOString(),
+        message: `Queued #${q.job.id}, position ${q.position} (${hostSummary}) — refreshing counts.`,
+      });
+    }
     const result = await dispatchWorkflow(githubPat, 'oms_order_process.yml', {
       channel: 'flex',
       dates: 'today,tomorrow,future',
@@ -443,6 +593,7 @@ export default async function handler(req, res) {
     }
     return res.status(200).json({
       ok: true,
+      mode: 'github',
       action,
       workflow: 'oms_order_process.yml',
       dispatchedAt: new Date().toISOString(),
@@ -454,7 +605,31 @@ export default async function handler(req, res) {
     const channel = ['flex', 'df', 'fc', 'flipkart', 'all'].includes(body.channel) ? body.channel : 'flex';
     const { dates, future_date } = datesToArg(body.dates);
     const batchId = String(body.batch_id || '').trim();
-    const dryRun = body.dry_run ? 'true' : 'false';
+    const isDry = Boolean(body.dry_run);
+    const chLabel = { flex: 'Amazon Flex', df: 'Amazon DF', fc: 'FirstCry', flipkart: 'Flipkart', all: 'All Channels' }[channel];
+    if (useQueue) {
+      const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+        type: 'process',
+        channel,
+        params: { dates, future_date, batch_id: batchId, dry_run: isDry },
+        priority: isDry ? 75 : 100,
+        requested_by: auth.email,
+      });
+      return res.status(200).json({
+        ok: true,
+        mode: 'queue',
+        action,
+        jobId: q.job.id,
+        position: q.position,
+        deduped: q.deduped,
+        onlineWorkers: workerInfo.online.map((w) => w.host),
+        dispatchedAt: new Date().toISOString(),
+        message: q.deduped
+          ? `Already queued/running as #${q.job.id} (${q.job.status}) for ${chLabel}.`
+          : `Queued #${q.job.id}, position ${q.position} (${hostSummary}) for ${chLabel}.`,
+      });
+    }
+    const dryRun = isDry ? 'true' : 'false';
     const result = await dispatchWorkflow(githubPat, 'oms_order_process.yml', {
       channel,
       dates,
@@ -469,9 +644,9 @@ export default async function handler(req, res) {
         message: `GitHub dispatch failed (${result.status || 'network'}): ${result.detail || 'unknown error'}`,
       });
     }
-    const chLabel = { flex: 'Amazon Flex', df: 'Amazon DF', fc: 'FirstCry', flipkart: 'Flipkart', all: 'All Channels' }[channel];
     return res.status(200).json({
       ok: true,
+      mode: 'github',
       action,
       workflow: 'oms_order_process.yml',
       dispatchedAt: new Date().toISOString(),
@@ -480,6 +655,43 @@ export default async function handler(req, res) {
   }
 
   if (action === 'oms_sync') {
+    if (useQueue) {
+      const results = await Promise.all([
+        enqueueOpsJob(supabaseUrl, serviceKey, {
+          type: 'sync',
+          channel: 'oms',
+          params: { days: '1', scan_counts: true },
+          priority: 40,
+          requested_by: auth.email,
+        }),
+        enqueueOpsJob(supabaseUrl, serviceKey, {
+          type: 'sync',
+          channel: 'flipkart',
+          params: {},
+          priority: 40,
+          requested_by: auth.email,
+        }),
+        enqueueOpsJob(supabaseUrl, serviceKey, {
+          type: 'sync',
+          channel: 'amazon_sc',
+          params: { days: '3' },
+          priority: 30,
+          requested_by: auth.email,
+        }),
+      ]);
+      const first = results[0];
+      return res.status(200).json({
+        ok: true,
+        mode: 'queue',
+        action,
+        jobId: first.job.id,
+        jobIds: results.map((r) => r.job.id),
+        position: first.position,
+        onlineWorkers: workerInfo.online.map((w) => w.host),
+        dispatchedAt: new Date().toISOString(),
+        message: `Queued #${first.job.id} (+${results.slice(1).map((r) => '#' + r.job.id).join(', ')}), position ${first.position} (${hostSummary}).`,
+      });
+    }
     const result = await dispatchWorkflow(githubPat, 'oms_sync.yml', { days: '1' });
     if (!result.ok) {
       return res.status(502).json({
@@ -489,6 +701,7 @@ export default async function handler(req, res) {
     }
     return res.status(200).json({
       ok: true,
+      mode: 'github',
       action,
       workflow: 'oms_sync.yml',
       dispatchedAt: new Date().toISOString(),
@@ -498,7 +711,28 @@ export default async function handler(req, res) {
 
   if (action === 'ads_run') {
     const mode = ['boost', 'portfolio', 'reset'].includes(body.mode) ? body.mode : 'boost';
-    const dryRun = body.dry_run ? 'true' : 'false';
+    const isDry = Boolean(body.dry_run);
+    if (useQueue) {
+      const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+        type: 'ads',
+        channel: 'amazon_ads',
+        params: { mode, dry_run: isDry },
+        priority: 90,
+        requested_by: auth.email,
+      });
+      return res.status(200).json({
+        ok: true,
+        mode: 'queue',
+        action,
+        jobId: q.job.id,
+        position: q.position,
+        deduped: q.deduped,
+        onlineWorkers: workerInfo.online.map((w) => w.host),
+        dispatchedAt: new Date().toISOString(),
+        message: `Queued #${q.job.id}, position ${q.position} (${hostSummary}) for Ads (${mode}).`,
+      });
+    }
+    const dryRun = isDry ? 'true' : 'false';
     const result = await dispatchWorkflow(githubPat, 'amazon_ads_budget.yml', {
       mode,
       dry_run: dryRun,
@@ -516,6 +750,7 @@ export default async function handler(req, res) {
     };
     return res.status(200).json({
       ok: true,
+      mode: 'github',
       action,
       workflow: 'amazon_ads_budget.yml',
       dispatchedAt: new Date().toISOString(),

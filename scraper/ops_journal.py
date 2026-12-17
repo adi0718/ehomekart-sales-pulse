@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import atexit
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import re
 import socket
@@ -23,6 +23,8 @@ _LOG_TAIL_BUF: deque[str] = deque(maxlen=40)
 _LAST_UNHANDLED_ERR: str = ""
 _EXCEPTHOOK_INSTALLED = False
 _MISSING_TABLE_WARNED = False
+_CACHED_CLIENT: Any | None = None
+_CACHED_CLIENT_KEY: tuple[str, str] | None = None
 
 _SECRET_RE = re.compile(
     r"(Bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9._\-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -109,16 +111,35 @@ def _install_capture_hooks() -> None:
 
 
 def _get_client() -> Any | None:
+    global _CACHED_CLIENT, _CACHED_CLIENT_KEY
     url = os.getenv("SUPABASE_URL", "").strip()
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
         return None
+    if _CACHED_CLIENT is not None and _CACHED_CLIENT_KEY == (url, key):
+        return _CACHED_CLIENT
     try:
         from supabase import create_client
 
-        return create_client(url, key)
+        _CACHED_CLIENT = create_client(url, key)
+        _CACHED_CLIENT_KEY = (url, key)
+        return _CACHED_CLIENT
     except Exception:
         return None
+
+
+def prune_old_ops_runs(days: int = 30) -> int:
+    """Delete finished ops_runs rows older than `days` so long-running history stays lean."""
+    client = _get_client()
+    if client is None:
+        return 0
+    try:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))).isoformat()
+        res = client.table("ops_runs").delete().lt("finished_at", cutoff).execute()
+        return len(res.data or [])
+    except Exception as exc:
+        _warn_db_error("prune", exc)
+        return 0
 
 
 def _now_iso() -> str:
@@ -272,6 +293,10 @@ class OpsRunJournal:
             "finished_at": ts,
         }
         self._patch(payload)
+        try:
+            _ACTIVE_RUNS.remove(self)
+        except ValueError:
+            pass
 
 
 def _atexit_finalize() -> None:

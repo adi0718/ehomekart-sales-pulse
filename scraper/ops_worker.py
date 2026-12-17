@@ -1,0 +1,515 @@
+"""
+ops_worker.py - Always-on local Windows worker draining Supabase `public.ops_jobs`.
+
+Features:
+  - Polls `claim_next_ops_job(p_host, p_busy_profiles)` every ~4 seconds.
+  - Probes local `ProfileLock` files on disk without blocking so fallback GitHub
+    Actions jobs never collide with Postgres-queued jobs on the same Chrome profile.
+  - Runs `reap_stale_ops_jobs()` every ~60s and prunes finished `ops_runs` > 30 days daily.
+  - Streams subprocess stdout into a sanitized ring buffer and updates `ops_workers`
+    + `ops_runs` + `ops_jobs` cleanly on completion or timeout.
+
+Usage:
+  python scraper/ops_worker.py
+  python scraper/ops_worker.py --once          # Run one poll cycle (smoke test)
+  python scraper/ops_worker.py --host office-pc
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import deque
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+SCRAPER_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRAPER_DIR.parent
+sys.path.insert(0, str(SCRAPER_DIR))
+
+from amazon_session_store import load_office_env
+from ops_journal import _get_client, _sanitize_text, prune_old_ops_runs
+from profile_lock import LOCKS_DIR
+
+KNOWN_PROFILES = ("omsguru", "sellerflex", "amazon_ads_sc", "flipkart")
+NATIVE_JOURNAL_SCRIPTS = {"oms_process_orders.py", "sellerflex_pick_bot.py", "ads_budget_bot.py"}
+
+_STOP_REQUESTED = False
+
+
+def _handle_sig(_signum: int, _frame: Any) -> None:
+    global _STOP_REQUESTED
+    _STOP_REQUESTED = True
+
+
+signal.signal(signal.SIGINT, _handle_sig)
+if hasattr(signal, "SIGTERM"):
+    signal.signal(signal.SIGTERM, _handle_sig)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _resolve_host(cli_host: str = "") -> str:
+    return (
+        cli_host.strip()
+        or os.getenv("OPS_WORKER_HOST", "").strip()
+        or os.getenv("RUNNER_NAME", "").strip()
+        or os.getenv("COMPUTERNAME", "").strip()
+        or socket.gethostname()
+        or "office-pc"
+    )
+
+
+def _is_lock_busy(lock_path: Path) -> bool:
+    """Non-blocking probe whether another OS process currently holds `lock_path`."""
+    if not lock_path.exists():
+        return False
+    fh = None
+    try:
+        fh = open(lock_path, "a+b")
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            return False
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            return False
+    except OSError:
+        return True
+    except Exception:
+        return False
+    finally:
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+
+
+def probe_busy_profiles() -> list[str]:
+    """Return profile names whose local ProfileLock is held (e.g. by a fallback GitHub runner)."""
+    busy: list[str] = []
+    for prof in KNOWN_PROFILES:
+        if _is_lock_busy(LOCKS_DIR / f"profile_{prof}.lock"):
+            busy.append(prof)
+    return busy
+
+
+def _upsert_heartbeat(
+    client: Any,
+    host: str,
+    *,
+    status: str,
+    active_job_id: int | None = None,
+    busy_profiles: list[str] | None = None,
+) -> None:
+    try:
+        client.table("ops_workers").upsert(
+            {
+                "host": host,
+                "last_heartbeat_at": _now_iso(),
+                "active_job_id": active_job_id,
+                "status": status,
+                "meta_json": {
+                    "pid": os.getpid(),
+                    "busy_profiles": busy_profiles or [],
+                    "platform": os.name,
+                },
+            },
+            on_conflict="host",
+        ).execute()
+    except Exception as exc:
+        print(f"[ops_worker] heartbeat skipped ({exc})", flush=True)
+
+
+def _create_run_row(client: Any, job: dict[str, Any], host: str) -> int | None:
+    ts = _now_iso()
+    try:
+        res = (
+            client.table("ops_runs")
+            .insert(
+                {
+                    "job_id": job["id"],
+                    "job_type": job.get("type") or "process",
+                    "channel": job.get("channel") or "",
+                    "runner_host": host,
+                    "status": "running",
+                    "current_step": "claimed by worker",
+                    "progress_json": {"steps": [{"step": "claimed by worker", "ts": ts}]},
+                    "started_at": ts,
+                    "heartbeat_at": ts,
+                }
+            )
+            .execute()
+        )
+        if res.data and isinstance(res.data[0], dict) and res.data[0].get("id"):
+            return int(res.data[0]["id"])
+    except Exception as exc:
+        print(f"[ops_worker] could not create ops_runs row ({exc})", flush=True)
+    return None
+
+
+def _update_run_row(client: Any, run_id: int | None, fields: dict[str, Any]) -> None:
+    if run_id is None:
+        return
+    try:
+        client.table("ops_runs").update(fields).eq("id", run_id).execute()
+    except Exception:
+        pass
+
+
+def _read_run_row(client: Any, run_id: int | None) -> dict[str, Any] | None:
+    if run_id is None:
+        return None
+    try:
+        res = client.table("ops_runs").select("id,status,progress_json,error_summary").eq("id", run_id).limit(1).execute()
+        if res.data and isinstance(res.data[0], dict):
+            return res.data[0]
+    except Exception:
+        pass
+    return None
+
+
+def _build_commands_for_job(job: dict[str, Any]) -> list[tuple[str, list[str], int]]:
+    jtype = str(job.get("type") or "").strip().lower()
+    channel = str(job.get("channel") or "").strip().lower()
+    params = job.get("params") if isinstance(job.get("params"), dict) else {}
+
+    dates_arg = str(params.get("dates") or "today,tomorrow").strip() or "today,tomorrow"
+    future_date = str(params.get("future_date") or "").strip()
+    dry_run = bool(params.get("dry_run", False))
+
+    if jtype == "pick":
+        sf_dates = str(params.get("dates") or "today").strip() or "today"
+        args = ["--dates", sf_dates]
+        if dry_run:
+            args.append("--dry-run")
+        if future_date:
+            args.extend(["--future-date", future_date])
+        if params.get("include_prepull"):
+            args.append("--include-prepull")
+        if params.get("notify"):
+            args.append("--notify")
+        return [("sellerflex_pick_bot.py", args, 300)]
+
+    if jtype == "scan":
+        if params.get("scan_only"):
+            return [
+                ("sellerflex_pick_bot.py", ["--dry-run", "--dates", "today,tomorrow,future"], 240),
+                ("oms_process_orders.py", ["--scan-counts"], 240),
+            ]
+        return [("oms_process_orders.py", ["--scan-counts"], 240)]
+
+    if jtype == "process":
+        ch = channel or "flex"
+        args = ["--channel", ch, "--dates", dates_arg]
+        if params.get("batch_id"):
+            args.extend(["--batch-id", str(params["batch_id"]).strip()])
+        if future_date:
+            args.extend(["--future-date", future_date])
+        if dry_run:
+            args.append("--dry-run")
+        wait_sec = int(params.get("wait_seconds") or 0)
+        if wait_sec > 0:
+            args.extend(["--wait-seconds", str(wait_sec)])
+        if params.get("refresh_sf"):
+            args.append("--refresh-sf")
+        if params.get("expect_batches"):
+            args.append("--expect-batches")
+        timeout_sec = max(480, wait_sec + 420)
+        return [("oms_process_orders.py", args, timeout_sec)]
+
+    if jtype == "sync":
+        if channel == "flipkart":
+            return [("sync_flipkart.py", [], 300)]
+        if channel == "amazon_sc":
+            days = str(params.get("days") or "3")
+            return [("sync_amazon_sc.py", ["--days", days, "--max-orders", "500"], 300)]
+        days = str(params.get("days") or "1")
+        args = ["--days", days]
+        if params.get("scan_counts", True):
+            args.append("--scan-counts")
+        return [("sync_oms.py", args, 420)]
+
+    if jtype == "ads":
+        mode = str(params.get("mode") or "auto").strip() or "auto"
+        args = ["--mode", mode]
+        if dry_run:
+            args.append("--dry-run")
+        if params.get("with_portfolio_if_due") or mode in ("auto", "boost"):
+            args.append("--with-portfolio-if-due")
+        if params.get("force_reset"):
+            args.append("--force-reset")
+        return [("ads_budget_bot.py", args, 420)]
+
+    raise ValueError(f"Unsupported ops_jobs type='{jtype}'")
+
+
+def _run_subprocess_monitored(
+    client: Any,
+    host: str,
+    job_id: int,
+    script_name: str,
+    args: list[str],
+    timeout_sec: int,
+    *,
+    attach_run_id: int | None,
+    busy_profiles: list[str],
+) -> tuple[int, str]:
+    cmd = [sys.executable, str(SCRAPER_DIR / script_name), *args]
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["RUNNER_NAME"] = host
+    env["EHK_OPS_JOB_ID"] = str(job_id)
+    if attach_run_id is not None:
+        env["EHK_OPS_RUN_ID"] = str(attach_run_id)
+    else:
+        env.pop("EHK_OPS_RUN_ID", None)
+
+    print(f"[ops_worker:{host}] + {' '.join(cmd)}", flush=True)
+    tail_buf: deque[str] = deque(maxlen=40)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(ROOT_DIR),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+
+    def _drain() -> None:
+        if proc.stdout is None:
+            return
+        for raw in proc.stdout:
+            try:
+                sys.stdout.write(raw)
+                sys.stdout.flush()
+            except Exception:
+                pass
+            clean = _sanitize_text(raw.rstrip("\r\n").strip())
+            if clean:
+                tail_buf.append(clean[:300])
+
+    reader = threading.Thread(target=_drain, daemon=True)
+    reader.start()
+
+    start_ts = time.time()
+    last_hb = 0.0
+    rc = 1
+    while True:
+        polled = proc.poll()
+        if polled is not None:
+            rc = int(polled)
+            break
+        now = time.time()
+        if now - start_ts >= timeout_sec:
+            print(f"[ops_worker:{host}] TIMEOUT: {script_name} exceeded {timeout_sec}s; terminating.", flush=True)
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+            tail_buf.append(f"TIMEOUT: {script_name} killed after {timeout_sec}s")
+            rc = 124
+            break
+        if now - last_hb >= 10.0:
+            last_hb = now
+            _upsert_heartbeat(
+                client,
+                host,
+                status="busy",
+                active_job_id=job_id,
+                busy_profiles=busy_profiles,
+            )
+        time.sleep(1.0)
+
+    reader.join(timeout=3.0)
+    return rc, "\n".join(tail_buf)[-4000:]
+
+
+def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
+    job_id = int(job["id"])
+    _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+    run_id = _create_run_row(client, job, host)
+    final_job_status = "error"
+
+    try:
+        cmds = _build_commands_for_job(job)
+        last_rc = 0
+        combined_tail: list[str] = []
+        single_native = len(cmds) == 1 and cmds[0][0] in NATIVE_JOURNAL_SCRIPTS
+
+        for script_name, args, timeout_sec in cmds:
+            if not single_native and run_id is not None:
+                cur_row = _read_run_row(client, run_id)
+                prog = dict((cur_row or {}).get("progress_json") or {})
+                steps = list(prog.get("steps") or [])
+                step_lbl = f"running {script_name}"
+                steps.append({"step": step_lbl, "ts": _now_iso()})
+                prog["steps"] = steps[-25:]
+                _update_run_row(
+                    client,
+                    run_id,
+                    {"current_step": step_lbl, "progress_json": prog, "heartbeat_at": _now_iso()},
+                )
+
+            rc, tail = _run_subprocess_monitored(
+                client,
+                host,
+                job_id,
+                script_name,
+                args,
+                timeout_sec,
+                attach_run_id=run_id if single_native else None,
+                busy_profiles=probe_busy_profiles(),
+            )
+            if tail:
+                combined_tail.append(tail)
+            last_rc = rc
+            if rc != 0 and rc != 3:
+                break
+
+        tail_str = "\n".join(combined_tail)[-4000:]
+        run_row = _read_run_row(client, run_id)
+        run_status = str((run_row or {}).get("status") or "")
+
+        if last_rc == 0:
+            final_job_status = run_status if run_status in ("ok", "partial") else "ok"
+        elif last_rc == 3:
+            final_job_status = "partial"
+        else:
+            final_job_status = "error"
+
+        if not single_native or run_status in ("queued", "running", ""):
+            _update_run_row(
+                client,
+                run_id,
+                {
+                    "status": final_job_status,
+                    "current_step": "finished" if final_job_status == "ok" else f"exit {last_rc}",
+                    "error_summary": "" if final_job_status in ("ok", "partial") else f"{cmds[-1][0]} exited with {last_rc}",
+                    "log_tail": tail_str,
+                    "heartbeat_at": _now_iso(),
+                    "finished_at": _now_iso(),
+                },
+            )
+    except Exception as exc:
+        err_msg = _sanitize_text(f"{type(exc).__name__}: {exc}")[:450]
+        print(f"[ops_worker:{host}] job #{job_id} error: {err_msg}", flush=True)
+        final_job_status = "error"
+        _update_run_row(
+            client,
+            run_id,
+            {
+                "status": "error",
+                "current_step": "worker exception",
+                "error_summary": err_msg,
+                "heartbeat_at": _now_iso(),
+                "finished_at": _now_iso(),
+            },
+        )
+    finally:
+        try:
+            client.table("ops_jobs").update(
+                {"status": final_job_status, "finished_at": _now_iso()}
+            ).eq("id", job_id).execute()
+        except Exception as exc:
+            print(f"[ops_worker:{host}] failed updating ops_jobs #{job_id}: {exc}", flush=True)
+        _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=probe_busy_profiles())
+
+
+def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False) -> int:
+    load_office_env(ROOT_DIR / ".env")
+    client = _get_client()
+    if client is None:
+        print("ERROR: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set.", file=sys.stderr)
+        return 2
+
+    print(f"[ops_worker:{host}] Started (poll={poll_sec:.1f}s, locks={LOCKS_DIR})", flush=True)
+    last_reap_ts = 0.0
+    last_prune_ts = 0.0
+
+    while not _STOP_REQUESTED:
+        now = time.time()
+        busy = probe_busy_profiles()
+        _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=busy)
+
+        if now - last_reap_ts >= 60.0:
+            last_reap_ts = now
+            try:
+                reap_res = client.rpc("reap_stale_ops_jobs", {"p_stale_sec": 600}).execute()
+                reaped_cnt = int(reap_res.data or 0)
+                if reaped_cnt > 0:
+                    print(f"[ops_worker:{host}] Reaped {reaped_cnt} stale running job(s).", flush=True)
+            except Exception as exc:
+                print(f"[ops_worker:{host}] reap_stale_ops_jobs skipped ({exc})", flush=True)
+
+        if now - last_prune_ts >= 86400.0:
+            last_prune_ts = now
+            pruned = prune_old_ops_runs(30)
+            if pruned > 0:
+                print(f"[ops_worker:{host}] Pruned {pruned} finished ops_runs row(s) >30d.", flush=True)
+
+        claimed_job: dict[str, Any] | None = None
+        try:
+            claim_res = client.rpc(
+                "claim_next_ops_job",
+                {"p_host": host, "p_busy_profiles": busy},
+            ).execute()
+            if claim_res.data and isinstance(claim_res.data, list) and isinstance(claim_res.data[0], dict):
+                claimed_job = claim_res.data[0]
+        except Exception as exc:
+            print(f"[ops_worker:{host}] claim_next_ops_job error ({exc})", flush=True)
+
+        if claimed_job is not None:
+            print(
+                f"[ops_worker:{host}] Claimed job #{claimed_job['id']} "
+                f"({claimed_job.get('type')}/{claimed_job.get('channel') or '-'}, prio={claimed_job.get('priority')})",
+                flush=True,
+            )
+            _execute_claimed_job(client, host, claimed_job)
+            if once:
+                break
+            continue
+
+        if once:
+            break
+        time.sleep(max(1.0, poll_sec))
+
+    _upsert_heartbeat(client, host, status="offline", active_job_id=None, busy_profiles=[])
+    print(f"[ops_worker:{host}] Stopped cleanly.", flush=True)
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Local Windows Supabase queue worker for eHomeKart Sales Pulse.")
+    parser.add_argument("--host", default="", help="Override worker hostname (default: RUNNER_NAME / COMPUTERNAME)")
+    parser.add_argument("--poll-interval", type=float, default=4.0, help="Poll interval in seconds (default: 4.0)")
+    parser.add_argument("--once", action="store_true", help="Claim/run at most one iteration and exit")
+    args = parser.parse_args()
+    rc = run_worker_loop(host=_resolve_host(args.host), poll_sec=args.poll_interval, once=args.once)
+    sys.exit(rc)
+
+
+if __name__ == "__main__":
+    main()

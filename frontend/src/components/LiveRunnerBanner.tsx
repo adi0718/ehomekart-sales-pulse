@@ -9,14 +9,21 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import type { AdsBudgetLog, OpsRun } from '../types';
-import { fetchOpsRunsFromSupabase, supabase } from '../lib/supabase';
+import type { AdsBudgetLog, OpsJob, OpsRun, OpsWorker } from '../types';
+import {
+  fetchOpsJobsFromSupabase,
+  fetchOpsRunsFromSupabase,
+  fetchOpsWorkersFromSupabase,
+  supabase,
+} from '../lib/supabase';
 import { LiveRunPanel, type LiveRunFallbackInfo } from './LiveRunPanel';
 
 export interface ActiveTriggerHint {
   key: string;
   label: string;
   workflow?: string;
+  mode?: 'queue' | 'github';
+  jobId?: number;
   startedAt: number;
 }
 
@@ -85,6 +92,8 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
 }) => {
   const [runs, setRuns] = useState<LiveWorkflowRun[]>([]);
   const [internalOpsRuns, setInternalOpsRuns] = useState<OpsRun[]>([]);
+  const [opsJobs, setOpsJobs] = useState<OpsJob[]>([]);
+  const [opsWorkers, setOpsWorkers] = useState<OpsWorker[]>([]);
   const [runners, setRunners] = useState<LiveRunnerInfo[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [dismissedRunId, setDismissedRunId] = useState<number | null>(null);
@@ -130,7 +139,57 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
     };
   }, [externalOpsRuns, isDemoMode, session, category]);
 
+  // Realtime subscription to ops_jobs & ops_workers (Stage 2 Postgres queue)
+  useEffect(() => {
+    if (isDemoMode || !session || !supabase) return;
+    let mounted = true;
+    Promise.all([fetchOpsJobsFromSupabase(25), fetchOpsWorkersFromSupabase()]).then(([jRows, wRows]) => {
+      if (!mounted) return;
+      setOpsJobs(jRows);
+      setOpsWorkers(wRows);
+    });
+    const ch = supabase
+      .channel(`live-ops-queue-${category}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ops_jobs' },
+        (payload) => {
+          const row = payload.new as OpsJob | undefined;
+          if (!row?.id) return;
+          setOpsJobs((prev) => {
+            const rest = prev.filter((j) => j.id !== row.id);
+            return [row, ...rest].sort((a, b) => b.id - a.id).slice(0, 25);
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ops_workers' },
+        (payload) => {
+          const row = payload.new as OpsWorker | undefined;
+          if (!row?.host) return;
+          setOpsWorkers((prev) => {
+            const rest = prev.filter((w) => w.host !== row.host);
+            return [...rest, row].sort((a, b) => a.host.localeCompare(b.host));
+          });
+        }
+      )
+      .subscribe();
+    return () => {
+      mounted = false;
+      supabase?.removeChannel(ch);
+    };
+  }, [isDemoMode, session, category]);
+
   const effectiveOpsRuns = externalOpsRuns ?? internalOpsRuns;
+  const queuedOpsJobs = useMemo(
+    () =>
+      opsJobs.filter((j) => {
+        if (j.status !== 'queued') return false;
+        return category === 'ads' ? j.type === 'ads' : ['pick', 'process', 'scan', 'sync'].includes(j.type);
+      }),
+    [opsJobs, category]
+  );
   const relevantOpsRuns = useMemo(
     () =>
       effectiveOpsRuns.filter((r) =>
@@ -270,7 +329,8 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
       )
   );
 
-  const isFastPolling = activeRuns.length > 0 || activeOpsRuns.length > 0 || isExpectingTriggerRun;
+  const isFastPolling =
+    activeRuns.length > 0 || activeOpsRuns.length > 0 || queuedOpsJobs.length > 0 || isExpectingTriggerRun;
 
   // Poll GitHub Actions status fast (2.5s) while busy, slow (20s) while idle
   useEffect(() => {
@@ -290,13 +350,21 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
   if (isDemoMode || !session?.access_token) return null;
 
   const onlineRunners = runners.filter((r) => r.status === 'online');
+  const onlineWorkers = opsWorkers.filter((w) => {
+    const hb = w.last_heartbeat_at ? new Date(w.last_heartbeat_at).getTime() : 0;
+    return hb > 0 && nowMs - hb <= 120 * 1000 && w.status !== 'offline';
+  });
   const waitingForInitialGithubRow =
     isExpectingTriggerRun &&
+    activeTrigger?.mode !== 'queue' &&
     activeRuns.length === 0 &&
+    activeOpsRuns.length === 0 &&
+    queuedOpsJobs.length === 0 &&
     !recentCompletedRun &&
     activeTrigger;
 
   const showExpandedCard =
+    queuedOpsJobs.length > 0 ||
     activeOpsRuns.length > 0 ||
     recentOpsRuns.length > 0 ||
     activeRuns.length > 0 ||
@@ -305,14 +373,40 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
 
   return (
     <div className="space-y-2">
-      {/* Compact Live Office PC Worker Strip (always shows runner status) */}
+      {/* Compact Live Office PC Worker Strip (shows Local Queue Workers + GH Fallback Runners) */}
       <div className="bg-slate-50/90 rounded-xl border border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
             <Cpu className="w-3.5 h-3.5 text-slate-500" />
-            Office PC Runners:
+            {opsWorkers.length > 0 ? 'Queue Workers:' : 'Office PC Runners:'}
           </span>
-          {runners.length === 0 ? (
+          {opsWorkers.length > 0 &&
+            opsWorkers.map((w) => {
+              const hb = w.last_heartbeat_at ? new Date(w.last_heartbeat_at).getTime() : 0;
+              const isOnline = hb > 0 && nowMs - hb <= 120 * 1000 && w.status !== 'offline';
+              const isBusy = isOnline && (w.status === 'busy' || Boolean(w.active_job_id));
+              return (
+                <span
+                  key={`wk-${w.host}`}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold font-mono-num border ${
+                    !isOnline
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : isBusy
+                      ? 'bg-amber-50 text-amber-800 border-amber-300'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      !isOnline ? 'bg-rose-500' : isBusy ? 'bg-amber-500 animate-ping' : 'bg-emerald-500'
+                    }`}
+                  />
+                  {w.host}:{' '}
+                  {!isOnline ? 'Offline' : isBusy ? `Job #${w.active_job_id || ''}` : 'Queue Ready'}
+                </span>
+              );
+            })}
+          {runners.length === 0 && opsWorkers.length === 0 ? (
             <span className="text-slate-500">Checking status...</span>
           ) : (
             runners.map((rn) => (
@@ -335,12 +429,12 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                       : 'bg-emerald-500'
                   }`}
                 />
-                {rn.name}:{' '}
+                GH {rn.name}:{' '}
                 {rn.status !== 'online' ? 'Offline' : rn.busy ? 'Running Job' : 'Ready'}
               </span>
             ))
           )}
-          {onlineRunners.length === 0 && runners.length > 0 && (
+          {onlineRunners.length === 0 && onlineWorkers.length === 0 && (runners.length > 0 || opsWorkers.length > 0) && (
             <span className="text-rose-700 font-semibold">
               (Office PC appears offline — jobs will wait in queue until PC wakes)
             </span>
@@ -362,6 +456,30 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
       {/* Live Job Progress Tracker Card (visible whenever triggered, running, or just completed) */}
       {showExpandedCard && (
         <div className="space-y-2">
+          {/* Queued Postgres ops_jobs waiting for pickup */}
+          {queuedOpsJobs.map((qjob, idx) => {
+            const waitSec = Math.max(0, (nowMs - new Date(qjob.created_at).getTime()) / 1000);
+            return (
+              <div
+                key={`qjob-${qjob.id}`}
+                className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950 shadow-2xs flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex flex-wrap items-center gap-2 font-bold">
+                  <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
+                  <span>
+                    Queued #{qjob.id} · {(qjob.channel || qjob.type).toUpperCase()} ({qjob.type})
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                    Position {idx + 1} · waiting for free profile/worker
+                  </span>
+                </div>
+                <span className="font-mono-num text-[11px] font-semibold text-amber-800">
+                  {formatElapsed(waitSec)}
+                </span>
+              </div>
+            );
+          })}
+
           {/* Supabase Realtime ops_runs cards (clickable for Live Run Panel) */}
           {activeOpsRuns.map((orun) => {
             const elapsedSec = Math.max(0, (nowMs - new Date(orun.started_at).getTime()) / 1000);

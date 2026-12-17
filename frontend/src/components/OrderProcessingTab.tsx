@@ -347,11 +347,13 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         });
         return;
       }
-      if (actionKey !== 'save_config' && data?.workflow) {
+      if (actionKey !== 'save_config' && (data?.workflow || data?.mode === 'queue')) {
         setActiveTrigger({
           key: actionKey,
           label: friendlyLabel(actionKey, payload),
-          workflow: String(data.workflow),
+          workflow: data?.workflow ? String(data.workflow) : undefined,
+          mode: data?.mode === 'queue' ? 'queue' : 'github',
+          jobId: typeof data?.jobId === 'number' ? data.jobId : undefined,
           startedAt: startedNow,
         });
       }
