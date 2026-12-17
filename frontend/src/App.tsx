@@ -23,7 +23,7 @@ import { SkuModal } from './components/SkuModal';
 import { AdsBudgetLogTab } from './components/AdsBudgetLogTab';
 import { OrderProcessingTab } from './components/OrderProcessingTab';
 import { isOrderProcessingLog } from './lib/logFilters';
-import { AmazonSessionModal } from './components/AmazonSessionModal';
+import { AmazonSessionModal, type PortalReloginTarget } from './components/AmazonSessionModal';
 import { AccessRequestsModal, type AccessRequestEntry } from './components/AccessRequestsModal';
 import type { PortalProfitsData } from './lib/portalProfit';
 
@@ -60,6 +60,7 @@ export function App() {
   });
   const [editingSku, setEditingSku] = useState<SkuCatalogItem | null>(null);
   const [phoneLoginOpen, setPhoneLoginOpen] = useState(false);
+  const [phoneLoginService, setPhoneLoginService] = useState<PortalReloginTarget>('amazon');
   const [accessModalOpen, setAccessModalOpen] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isOwner, setIsOwner] = useState(false);
@@ -544,7 +545,10 @@ export function App() {
             isLoading={isLoading}
             isDemoMode={demoMode}
             session={session}
-            onOpenPhoneLogin={() => setPhoneLoginOpen(true)}
+            onOpenPhoneLogin={(svc) => {
+              setPhoneLoginService(svc || 'amazon');
+              setPhoneLoginOpen(true);
+            }}
             onRefreshLogs={refreshAdsLogsOnly}
           />
         ) : activeTab === 'ads' ? (
@@ -621,6 +625,7 @@ export function App() {
         onClose={() => setPhoneLoginOpen(false)}
         activeWaitingLog={activeWaitingLoginLog}
         latestReloginError={latestReloginError}
+        initialService={phoneLoginService}
         onSessionUpdated={refreshAdsLogsOnly}
       />
 

@@ -1,5 +1,14 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import type { AdsBudgetLog, OmsOrder, OpsJob, OpsRun, OpsWorker, SkuCatalogItem } from '../types';
+import type {
+  AdsBudgetLog,
+  OmsOrder,
+  OpsAttentionItem,
+  OpsJob,
+  OpsRun,
+  OpsScheduleRow,
+  OpsWorker,
+  SkuCatalogItem,
+} from '../types';
 
 const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
@@ -132,4 +141,46 @@ export async function fetchOpsWorkersFromSupabase(): Promise<OpsWorker[]> {
     return [];
   }
   return (data as OpsWorker[]) || [];
+}
+
+export async function fetchOpsSchedulesFromSupabase(): Promise<OpsScheduleRow[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('ops_schedule')
+    .select('*')
+    .order('channel', { ascending: true });
+
+  if (error) {
+    console.warn('Could not load ops_schedule:', error.message);
+    return [];
+  }
+  return (data as OpsScheduleRow[]) || [];
+}
+
+export async function fetchOpsAttentionFromSupabase(status = 'open', limit = 30): Promise<OpsAttentionItem[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('ops_attention')
+    .select('*')
+    .eq('status', status)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error) {
+    console.warn('Could not load ops_attention:', error.message);
+    return [];
+  }
+  return (data as OpsAttentionItem[]) || [];
+}
+
+export async function fetchLatestOrderSyncTime(): Promise<string | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('oms_orders')
+    .select('synced_at')
+    .order('synced_at', { ascending: false })
+    .limit(1);
+
+  if (error || !data || !data[0]) return null;
+  return (data[0] as { synced_at?: string }).synced_at || null;
 }

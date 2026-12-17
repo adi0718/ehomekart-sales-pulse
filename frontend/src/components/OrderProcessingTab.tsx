@@ -4,28 +4,41 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  KeyRound,
-  MinusCircle,
+  Loader2,
   Package,
-  PauseCircle,
   Play,
-  Plus,
   RefreshCw,
-  Save,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Truck,
   X,
 } from 'lucide-react';
-import type { AdsBudgetLog, OpsRun } from '../types';
-import { fetchOpsRunsFromSupabase, supabase } from '../lib/supabase';
+import type {
+  AdsBudgetLog,
+  OpsAttentionItem,
+  OpsJob,
+  OpsRun,
+  OpsScheduleRow,
+  OpsWorker,
+} from '../types';
+import {
+  fetchLatestOrderSyncTime,
+  fetchOpsAttentionFromSupabase,
+  fetchOpsJobsFromSupabase,
+  fetchOpsRunsFromSupabase,
+  fetchOpsSchedulesFromSupabase,
+  fetchOpsWorkersFromSupabase,
+  supabase,
+} from '../lib/supabase';
 import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
 import { LiveRunPanel } from './LiveRunPanel';
-import {
-  formatIstDateShort,
-  formatIstTime,
-  getIstDateStr,
-  getIstHourMinute,
-} from '../lib/logFilters';
+import type { PortalReloginTarget } from './AmazonSessionModal';
+import { OrdersNeedsAttention } from './OrdersNeedsAttention';
+import { OrdersScheduleEditor } from './OrdersScheduleEditor';
+import { OrdersJobHistory } from './OrdersJobHistory';
+import { formatIstTime, getIstDateStr, getIstHourMinute } from '../lib/logFilters';
 
 export type ChannelKey = 'flex' | 'fc' | 'df' | 'flipkart';
 
@@ -58,7 +71,14 @@ interface OrderAutomationConfig {
     };
     oms_new?: Record<
       string,
-      { total?: number; today?: number; tomorrow?: number; future?: number; batches?: number }
+      {
+        total?: number;
+        today?: number;
+        tomorrow?: number;
+        future?: number;
+        unknown?: number;
+        batches?: number;
+      }
     >;
   };
   last_ran_slots?: Record<string, string>;
@@ -69,13 +89,10 @@ interface OrderProcessingTabProps {
   isLoading: boolean;
   isDemoMode: boolean;
   session: Session | null;
-  onOpenPhoneLogin: () => void;
+  onOpenPhoneLogin: (service?: PortalReloginTarget) => void;
   onRefreshLogs: () => void;
   onWorkflowDispatched?: () => void;
 }
-
-type LogWindow = 'today' | 'yesterday' | '7d';
-type StageFilter = 'all' | 'sellerflex' | 'flex' | 'df' | 'fc' | 'flipkart';
 
 const CHANNEL_META: {
   key: ChannelKey;
@@ -124,22 +141,22 @@ function createDefaultConfig(): OrderAutomationConfig {
     sellerflex_dates: { today: true, tomorrow: false, future: false, future_date: '' },
     channels: {
       flex: {
-        enabled: true,
+        enabled: false,
         times: ['09:00', '11:00', '13:00', '13:45', '14:15', '14:45', '15:30', '15:45'],
         dates: { today: true, tomorrow: false, future: false, future_date: '' },
       },
       fc: {
-        enabled: true,
+        enabled: false,
         times: ['09:05'],
         dates: { today: true, tomorrow: true, future: false, future_date: '' },
       },
       df: {
-        enabled: true,
+        enabled: false,
         times: ['09:10', '13:00', '13:45'],
         dates: { today: true, tomorrow: true, future: false, future_date: '' },
       },
       flipkart: {
-        enabled: true,
+        enabled: false,
         times: ['09:15', '11:30', '13:45'],
         dates: { today: true, tomorrow: true, future: false, future_date: '' },
       },
@@ -159,31 +176,58 @@ function format12h(hhmm: string): string {
   return `${h}:${m} ${ampm}`;
 }
 
-function getNextScheduledSlot(times: string[], nowHm: string): string {
-  if (!times || times.length === 0) return '—';
+function formatRelativeAge(iso: string | null | undefined, nowMs: number): string {
+  if (!iso) return 'Never';
+  const ms = new Date(iso).getTime();
+  if (Number.isNaN(ms)) return 'Never';
+  const mins = Math.max(0, Math.floor((nowMs - ms) / 60000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${rem}m ago` : `${hrs}h ago`;
+}
+
+function getNextSlotCountdown(
+  times: string[],
+  enabled: boolean,
+  istHour: number,
+  istMin: number
+): { text: string; paused: boolean } {
+  if (!enabled) return { text: 'Schedule paused', paused: true };
+  if (!times || times.length === 0) return { text: 'No slots set', paused: false };
   const sorted = [...times].sort();
+  const nowMin = istHour * 60 + istMin;
+  const nowHm = `${String(istHour).padStart(2, '0')}:${String(istMin).padStart(2, '0')}`;
   const upcoming = sorted.find((t) => t > nowHm);
-  return upcoming ? format12h(upcoming) : `${format12h(sorted[0])} (Tmr)`;
+  if (!upcoming) return { text: `Next: ${format12h(sorted[0])} (Tmr)`, paused: false };
+  const [uh, um] = upcoming.split(':').map((n) => parseInt(n, 10));
+  const diffMin = Math.max(1, uh * 60 + um - nowMin);
+  const dur =
+    diffMin >= 60
+      ? `${Math.floor(diffMin / 60)}h ${diffMin % 60}m`
+      : `${diffMin}m`;
+  return { text: `Next: ${format12h(upcoming)} · in ${dur}`, paused: false };
+}
+
+function describeSelectedDates(d: DateSelection): string {
+  const parts: string[] = [];
+  if (d.today) parts.push('Today');
+  if (d.tomorrow) parts.push('Tomorrow');
+  if (d.future) parts.push(d.future_date ? `Future (${d.future_date})` : 'Any Future Date');
+  return parts.length > 0 ? parts.join(' + ') : 'None selected';
 }
 
 export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   logs,
-  isLoading,
+  isLoading: _isLoading,
   isDemoMode,
   session,
   onOpenPhoneLogin,
   onRefreshLogs,
   onWorkflowDispatched,
 }) => {
-  const [windowFilter, setWindowFilter] = useState<LogWindow>('today');
-  const [stageFilter, setStageFilter] = useState<StageFilter>('all');
   const [config, setConfig] = useState<OrderAutomationConfig>(createDefaultConfig);
-  const [newTimeInputs, setNewTimeInputs] = useState<Record<ChannelKey, string>>({
-    flex: '16:30',
-    fc: '13:00',
-    df: '15:30',
-    flipkart: '15:30',
-  });
   const [hasGithubPat, setHasGithubPat] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
@@ -192,7 +236,17 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [actionBanner, setActionBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
   const [opsRuns, setOpsRuns] = useState<OpsRun[]>([]);
+  const [opsJobs, setOpsJobs] = useState<OpsJob[]>([]);
+  const [opsWorkers, setOpsWorkers] = useState<OpsWorker[]>([]);
+  const [attentionItems, setAttentionItems] = useState<OpsAttentionItem[]>([]);
+  const [opsSchedules, setOpsSchedules] = useState<OpsScheduleRow[]>([]);
+  const [lastOrderSyncAt, setLastOrderSyncAt] = useState<string | null>(null);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const [busyAttentionId, setBusyAttentionId] = useState<number | null>(null);
   const [selectedOpsRunId, setSelectedOpsRunId] = useState<number | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    null | { kind: 'activate_sf' } | { kind: 'process_ch'; channel: ChannelKey }
+  >(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const configRevRef = useRef<number>(0);
   const saveInFlightRef = useRef<number>(0);
@@ -224,13 +278,32 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   }, [loadConfig]);
 
   useEffect(() => {
+    const id = setInterval(() => setNowTickMs(Date.now()), 15000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
     if (isDemoMode || !session || !supabase) return;
     let mounted = true;
-    fetchOpsRunsFromSupabase(40).then((rows) => {
-      if (mounted) setOpsRuns(rows);
+    Promise.all([
+      fetchOpsRunsFromSupabase(40),
+      fetchOpsJobsFromSupabase(25),
+      fetchOpsWorkersFromSupabase(),
+      fetchOpsAttentionFromSupabase('open', 30),
+      fetchOpsSchedulesFromSupabase(),
+      fetchLatestOrderSyncTime(),
+    ]).then(([runs, jobs, workers, attn, scheds, syncAt]) => {
+      if (!mounted) return;
+      setOpsRuns(runs);
+      setOpsJobs(jobs);
+      setOpsWorkers(workers);
+      setAttentionItems(attn);
+      setOpsSchedules(scheds);
+      setLastOrderSyncAt(syncAt);
     });
+
     const channel = supabase
-      .channel('live-ops-runs-orders')
+      .channel('live-ops-dashboard-orders')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'ops_runs' },
@@ -246,6 +319,84 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           if (row.status === 'ok' || row.status === 'partial' || row.status === 'error') {
             if (saveInFlightRef.current === 0) loadConfig();
             onRefreshLogs();
+            if (row.job_type === 'sync') {
+              fetchLatestOrderSyncTime().then((ts) => {
+                if (mounted && ts) setLastOrderSyncAt(ts);
+              });
+            }
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ops_jobs' },
+        (payload) => {
+          const row = payload.new as OpsJob | undefined;
+          if (!row?.id) return;
+          setOpsJobs((prev) => {
+            const rest = prev.filter((j) => j.id !== row.id);
+            return [row, ...rest]
+              .sort((a, b) => b.id - a.id)
+              .slice(0, 25);
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ops_workers' },
+        (payload) => {
+          const row = payload.new as OpsWorker | undefined;
+          if (!row?.host) return;
+          setOpsWorkers((prev) => {
+            const rest = prev.filter((w) => w.host !== row.host);
+            return [row, ...rest].sort((a, b) => a.host.localeCompare(b.host));
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ops_attention' },
+        (payload) => {
+          const row = payload.new as OpsAttentionItem | undefined;
+          const oldRow = payload.old as { id?: number } | undefined;
+          if (payload.eventType === 'DELETE' && oldRow?.id) {
+            setAttentionItems((prev) => prev.filter((a) => a.id !== oldRow.id));
+            return;
+          }
+          if (!row?.id) return;
+          setAttentionItems((prev) => {
+            const rest = prev.filter((a) => a.id !== row.id);
+            if (row.status !== 'open') return rest;
+            return [row, ...rest].sort((a, b) => b.id - a.id).slice(0, 30);
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ops_schedule' },
+        (payload) => {
+          const row = payload.new as OpsScheduleRow | undefined;
+          if (!row?.channel) return;
+          setOpsSchedules((prev) => {
+            const rest = prev.filter((s) => s.channel !== row.channel);
+            return [...rest, row];
+          });
+          if (
+            saveInFlightRef.current === 0 &&
+            (row.channel === 'flex' || row.channel === 'fc' || row.channel === 'df' || row.channel === 'flipkart')
+          ) {
+            const chKey = row.channel as ChannelKey;
+            setConfig((prev) => ({
+              ...prev,
+              channels: {
+                ...prev.channels,
+                [chKey]: {
+                  enabled: Boolean(row.enabled),
+                  times: Array.isArray(row.time_slots) ? row.time_slots : prev.channels[chKey].times,
+                  dates: row.date_filter || prev.channels[chKey].dates,
+                },
+              },
+            }));
           }
         }
       )
@@ -467,10 +618,59 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     onWorkflowDispatched?.();
   };
 
-  const now = new Date();
+  const handleAttentionAction = async (
+    attentionId: number,
+    operation: 'mark_handled' | 'retry'
+  ) => {
+    if (isDemoMode || !session?.access_token) return;
+    setBusyAttentionId(attentionId);
+    try {
+      const resp = await fetch('/api/order-actions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          action: 'attention_action',
+          attention_id: attentionId,
+          operation,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setActionBanner({
+          tone: 'err',
+          text: data?.message || data?.error || `Attention action failed (HTTP ${resp.status})`,
+        });
+        return;
+      }
+      setAttentionItems((prev) => prev.filter((a) => a.id !== attentionId));
+      setActionBanner({
+        tone: 'ok',
+        text: data?.message || (operation === 'retry' ? 'Retry queued.' : 'Marked as handled.'),
+      });
+      if (operation === 'retry' && data?.mode === 'queue') {
+        setActiveTrigger({
+          key: 'attention_retry',
+          label: 'Attention Retry',
+          mode: 'queue',
+          jobId: typeof data?.jobId === 'number' ? data.jobId : undefined,
+          startedAt: Date.now(),
+        });
+      }
+    } catch (err: unknown) {
+      setActionBanner({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Network error.',
+      });
+    } finally {
+      setBusyAttentionId(null);
+    }
+  };
+
+  const now = new Date(nowTickMs);
   const todayIst = getIstDateStr(now);
-  const yesterdayIst = getIstDateStr(new Date(now.getTime() - 86400000));
-  const sevenDaysAgoIst = getIstDateStr(new Date(now.getTime() - 6 * 86400000));
   const { hour: istHour, minute: istMin } = getIstHourMinute(now);
   const nowHm = `${String(istHour).padStart(2, '0')}:${String(istMin).padStart(2, '0')}`;
 
@@ -481,32 +681,134 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const sfTomorrow = sfSnap.tomorrow ?? 0;
   const sfFuture = sfSnap.future ?? 0;
   const sfTotal = sfSnap.total ?? sfToday + sfTomorrow + sfFuture;
+  const sfUpdatedIso = sfSnap.updated_at || config.kpi_snapshot?.updated_at || null;
 
   const sfCheckedCount =
     (config.sellerflex_dates.today ? sfToday : 0) +
     (config.sellerflex_dates.tomorrow ? sfTomorrow : 0) +
     (config.sellerflex_dates.future ? sfFuture : 0);
 
+  const onlineWorkers = useMemo(
+    () =>
+      opsWorkers.filter((w) => {
+        const ms = new Date(w.last_heartbeat_at).getTime();
+        return !Number.isNaN(ms) && nowTickMs - ms < 120000;
+      }),
+    [opsWorkers, nowTickMs]
+  );
+
+  const queuedWaitingJobs = useMemo(
+    () =>
+      opsJobs
+        .filter((j) => j.status === 'queued')
+        .slice()
+        .sort((a, b) => b.priority - a.priority || a.id - b.id),
+    [opsJobs]
+  );
+
+  const activeJobs = useMemo(
+    () => opsJobs.filter((j) => j.status === 'queued' || j.status === 'running'),
+    [opsJobs]
+  );
+
+  const canDispatch = onlineWorkers.length > 0 || hasGithubPat;
+
+  const syncAgeInfo = useMemo(() => {
+    const latestSyncRun = opsRuns.find(
+      (r) => r.job_type === 'sync' && r.status === 'ok' && r.finished_at
+    );
+    const msA = lastOrderSyncAt ? new Date(lastOrderSyncAt).getTime() : 0;
+    const msB = latestSyncRun?.finished_at ? new Date(latestSyncRun.finished_at).getTime() : 0;
+    const bestMs = Math.max(Number.isNaN(msA) ? 0 : msA, Number.isNaN(msB) ? 0 : msB);
+    if (!bestMs) {
+      return {
+        label: 'Never synced',
+        cls: 'bg-rose-50 text-rose-700 border-rose-200',
+        dot: 'bg-rose-500',
+      };
+    }
+    const ageMin = Math.max(0, Math.floor((nowTickMs - bestMs) / 60000));
+    const ageText = ageMin < 1 ? 'just now' : ageMin < 60 ? `${ageMin}m ago` : `${Math.floor(ageMin / 60)}h ${ageMin % 60}m ago`;
+    if (ageMin < 10) {
+      return {
+        label: `Synced ${ageText}`,
+        cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        dot: 'bg-emerald-500',
+      };
+    }
+    if (ageMin <= 40) {
+      return {
+        label: `Synced ${ageText}`,
+        cls: 'bg-amber-50 text-amber-800 border-amber-200',
+        dot: 'bg-amber-500',
+      };
+    }
+    return {
+      label: `Stale sync (${ageText})`,
+      cls: 'bg-rose-50 text-rose-800 border-rose-200',
+      dot: 'bg-rose-500',
+    };
+  }, [lastOrderSyncAt, opsRuns, nowTickMs]);
+
+  const portalSessionChips = useMemo(() => {
+    const sixHoursMs = 6 * 3600 * 1000;
+    const checkPortal = (
+      label: string,
+      matchKeywords: string[],
+      reloginTarget: PortalReloginTarget
+    ) => {
+      const openAttn = attentionItems.find(
+        (a) =>
+          a.kind === 'session_expired' &&
+          matchKeywords.some((kw) => `${a.channel} ${a.summary}`.toLowerCase().includes(kw))
+      );
+      const recentWaitLog = logs.find((l) => {
+        const ms = new Date(l.run_at).getTime();
+        if (Number.isNaN(ms) || nowTickMs - ms > sixHoursMs) return false;
+        const text = `${l.account_name || ''} ${l.message || ''}`.toLowerCase();
+        return (
+          (l.status === 'waiting_login' || text.includes('session expired')) &&
+          matchKeywords.some((kw) => text.includes(kw))
+        );
+      });
+      const newerOkRun = opsRuns.find((r) => {
+        if (r.status !== 'ok' || !r.finished_at) return false;
+        const text = `${r.channel} ${r.job_type}`.toLowerCase();
+        const ms = new Date(r.finished_at).getTime();
+        if (recentWaitLog && ms <= new Date(recentWaitLog.run_at).getTime()) return false;
+        return matchKeywords.some((kw) => text.includes(kw));
+      });
+      const bad = Boolean(openAttn) || (Boolean(recentWaitLog) && !newerOkRun);
+      return { label, bad, reloginTarget };
+    };
+    return [
+      checkPortal('OMSGuru', ['omsguru', 'oms', 'df', 'firstcry', 'fc'], 'omsguru'),
+      checkPortal('Seller Flex', ['sellerflex', 'seller flex', 'qnmp'], 'sellerflex'),
+      checkPortal('Amazon', ['amazon', 'ads', 'sc'], 'amazon'),
+      checkPortal('Flipkart', ['flipkart', 'fk'], 'omsguru'),
+    ];
+  }, [attentionItems, logs, opsRuns, nowTickMs]);
+
+  const scheduleMeta = useMemo(() => {
+    let bestAt: string | null = null;
+    let bestBy: string | null = null;
+    let bestMs = 0;
+    for (const s of opsSchedules) {
+      if (!s.updated_at) continue;
+      const ms = new Date(s.updated_at).getTime();
+      if (!Number.isNaN(ms) && ms >= bestMs) {
+        bestMs = ms;
+        bestAt = s.updated_at;
+        bestBy = s.updated_by || null;
+      }
+    }
+    return { updatedAt: bestAt, updatedBy: bestBy };
+  }, [opsSchedules]);
+
   const todayLogs = useMemo(
     () => logs.filter((l) => l.run_date_ist === todayIst),
     [logs, todayIst]
   );
-
-  const filteredLogs = useMemo(() => {
-    return logs.filter((l) => {
-      if (windowFilter === 'today' && l.run_date_ist !== todayIst) return false;
-      if (windowFilter === 'yesterday' && l.run_date_ist !== yesterdayIst) return false;
-      if (windowFilter === '7d' && l.run_date_ist < sevenDaysAgoIst) return false;
-
-      const acct = `${l.account_name || ''} ${l.rule_label || ''}`.toLowerCase();
-      if (stageFilter === 'sellerflex') return l.mode === 'sellerflex_pick';
-      if (stageFilter === 'flex') return l.mode === 'oms_process' && acct.includes('flex');
-      if (stageFilter === 'df') return l.mode === 'oms_process' && (acct.includes('df') || acct.includes('direct'));
-      if (stageFilter === 'fc') return l.mode === 'oms_process' && acct.includes('firstcry');
-      if (stageFilter === 'flipkart') return l.mode === 'oms_process' && acct.includes('flipkart');
-      return true;
-    });
-  }, [logs, windowFilter, stageFilter, todayIst, yesterdayIst, sevenDaysAgoIst]);
 
   const getPackedTodayCount = (needle: string) =>
     todayLogs
@@ -519,98 +821,192 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       )
       .reduce((s, l) => s + (l.campaigns_count || 0), 0);
 
-  const renderStatusBadge = (status: string, dryRun: boolean) => {
-    if (status === 'error') {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700">
-          <AlertTriangle className="w-3 h-3" />
-          Error
-        </span>
-      );
+  const findActiveJobFor = (types: string[], channelKey: string): OpsJob | null =>
+    activeJobs.find((j) => types.includes(j.type) && j.channel.toLowerCase() === channelKey) || null;
+
+  const activeSfJob = findActiveJobFor(['pick', 'scan'], 'sellerflex') || findActiveJobFor(['pick'], 'flex');
+
+  const getChannelLiveInfo = (channelKey: ChannelKey) => {
+    const activeJob = findActiveJobFor(['process', 'scan'], channelKey);
+    const activeRun = activeJob
+      ? opsRuns.find((r) => r.job_id === activeJob.id) || null
+      : opsRuns.find(
+          (r) =>
+            (r.status === 'running' || r.status === 'queued') &&
+            r.job_type === 'process' &&
+            r.channel.toLowerCase() === channelKey
+        ) || null;
+
+    const lastFinishedRun =
+      opsRuns.find(
+        (r) =>
+          (r.status === 'ok' || r.status === 'partial' || r.status === 'error') &&
+          r.job_type === 'process' &&
+          r.channel.toLowerCase() === channelKey
+      ) || null;
+
+    let stateLabel = 'Idle';
+    let stateCls = 'bg-slate-100 text-slate-600 border-slate-200';
+    let clickRun: OpsRun | null = lastFinishedRun;
+
+    if (activeJob?.status === 'running' || activeRun?.status === 'running') {
+      const stepTxt = activeRun?.current_step ? `: ${activeRun.current_step}` : '';
+      stateLabel = `Running${stepTxt}`;
+      stateCls = 'bg-blue-50 text-blue-700 border-blue-200';
+      clickRun = activeRun || lastFinishedRun;
+    } else if (activeJob?.status === 'queued') {
+      const pos = queuedWaitingJobs.findIndex((q) => q.id === activeJob.id) + 1;
+      stateLabel = pos > 0 ? `Queued #${pos}` : 'Queued';
+      stateCls = 'bg-amber-50 text-amber-800 border-amber-200';
+      clickRun = activeRun || lastFinishedRun;
+    } else if (lastFinishedRun) {
+      if (lastFinishedRun.status === 'ok') {
+        stateLabel = 'Done';
+        stateCls = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+      } else if (lastFinishedRun.status === 'partial') {
+        stateLabel = 'Partial';
+        stateCls = 'bg-amber-50 text-amber-800 border-amber-200';
+      } else {
+        stateLabel = 'Failed';
+        stateCls = 'bg-rose-50 text-rose-700 border-rose-200';
+      }
     }
-    if (dryRun || status === 'dry_run') {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700">
-          Dry Run
-        </span>
-      );
+
+    let lastResultText = 'No runs yet';
+    if (lastFinishedRun) {
+      const hm = formatIstTime(lastFinishedRun.finished_at || lastFinishedRun.started_at);
+      const pj = lastFinishedRun.progress_json || {};
+      if (lastFinishedRun.status === 'error') {
+        lastResultText = `${hm} · Failed`;
+      } else if (lastFinishedRun.status === 'partial') {
+        const packed = typeof pj.packed === 'number' ? pj.packed : null;
+        const expected = typeof pj.expected === 'number' ? pj.expected : null;
+        const newCnt = typeof pj.new === 'number' ? pj.new : 0;
+        if (packed !== null && expected !== null) {
+          lastResultText = `${hm} · ${packed} of ${expected}${newCnt > 0 ? ` · ${newCnt} stuck` : ''}`;
+        } else {
+          lastResultText = `${hm} · Partial`;
+        }
+      } else {
+        const lbls =
+          typeof pj.label_pages === 'number'
+            ? pj.label_pages
+            : typeof pj.packed === 'number'
+            ? pj.packed
+            : null;
+        lastResultText = lbls !== null ? `${hm} · ${lbls} labels ✓` : `${hm} · Done ✓`;
+      }
+    } else {
+      const chLog = logs.find((l) => {
+        if (l.mode !== 'oms_process') return false;
+        const txt = `${l.account_name} ${l.message || ''}`.toLowerCase();
+        if (channelKey === 'fc') return txt.includes('firstcry');
+        if (channelKey === 'df') return txt.includes('df') || txt.includes('direct');
+        return txt.includes(channelKey);
+      });
+      if (chLog) {
+        lastResultText = `${formatIstTime(chLog.run_at)} · ${chLog.campaigns_count} ord`;
+      }
     }
-    if (status === 'success') {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
-          <CheckCircle2 className="w-3 h-3" />
-          Processed
-        </span>
-      );
-    }
-    if (status === 'no_action') {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
-          <MinusCircle className="w-3 h-3" />
-          0 Pending
-        </span>
-      );
-    }
-    if (status === 'waiting_login') {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700">
-          <KeyRound className="w-3 h-3" />
-          Waiting Login
-        </span>
-      );
-    }
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700">
-        <AlertTriangle className="w-3 h-3" />
-        Error
-      </span>
-    );
+
+    return { activeJob, activeRun, lastFinishedRun, clickRun, stateLabel, stateCls, lastResultText };
   };
 
   return (
     <div className="space-y-3">
-      {/* Compact Background Refresh & Action Strip */}
-      <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 shadow-2xs text-xs">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            Auto Refresh: Every 30 min (Seller Flex Dry Run + OMS &amp; Portals Sync)
+      {/* 1. TOP STATUS STRIP */}
+      <section className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Last Sync Age Chip */}
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold font-mono-num ${syncAgeInfo.cls}`}
+          >
+            <span className={`w-2 h-2 rounded-full ${syncAgeInfo.dot}`} />
+            {syncAgeInfo.label}
           </span>
-          {sfSnap.updated_at && (
-            <span className="text-[11px] font-mono-num text-slate-500">
-              Counts updated {formatIstTime(sfSnap.updated_at)}
+
+          {/* Worker Health Badge */}
+          {onlineWorkers.length > 0 ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px] font-semibold">
+              <Server className="w-3.5 h-3.5" />
+              <span>
+                {onlineWorkers.map((w) => w.host).join(' · ')}
+                {onlineWorkers.some((w) => w.active_job_id !== null)
+                  ? ' · Working'
+                  : ' · Online'}
+              </span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-rose-200 bg-rose-50 text-rose-800 text-[11px] font-semibold">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>
+                Office PC offline
+                {queuedWaitingJobs.length > 0 ? ` · ${queuedWaitingJobs.length} jobs waiting` : ''}
+              </span>
             </span>
           )}
+
+          {/* 4 Portal Session Chips */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {portalSessionChips.map((chip) => (
+              <span
+                key={chip.label}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                  chip.bad
+                    ? 'bg-rose-50 text-rose-800 border-rose-200'
+                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                {chip.bad ? (
+                  <ShieldAlert className="w-3 h-3 text-rose-600" />
+                ) : (
+                  <ShieldCheck className="w-3 h-3 text-emerald-600" />
+                )}
+                <span>{chip.label}</span>
+                {chip.bad && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPhoneLogin(chip.reloginTarget)}
+                    className="ml-1 underline font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
+                  >
+                    Re-login
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
         </div>
+
+        {/* Action Strip */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            disabled={busyAction !== null || !hasGithubPat}
+            disabled={busyAction !== null || !canDispatch}
             onClick={() => callOrderApi('refresh_counts', { action: 'refresh_counts' })}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'refresh_counts' ? 'animate-spin' : ''}`} />
             <span>{busyAction === 'refresh_counts' ? 'Scanning...' : 'Refresh Counts'}</span>
           </button>
           <button
             type="button"
-            disabled={busyAction !== null || !hasGithubPat}
+            disabled={busyAction !== null || !canDispatch}
             onClick={() => callOrderApi('oms_sync', { action: 'oms_sync' })}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-semibold text-blue-700 cursor-pointer disabled:opacity-50"
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-semibold text-blue-700 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'oms_sync' ? 'animate-spin' : ''}`} />
             <span>{busyAction === 'oms_sync' ? 'Syncing...' : 'Sync Portals'}</span>
           </button>
           <button
             type="button"
-            onClick={onOpenPhoneLogin}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-orange-50 hover:bg-orange-100 border border-orange-200 text-[11px] font-semibold text-orange-700 cursor-pointer"
+            onClick={() => onOpenPhoneLogin('amazon')}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-orange-50 hover:bg-orange-100 border border-orange-200 text-[11px] font-semibold text-orange-700 cursor-pointer"
           >
             <Smartphone className="w-3.5 h-3.5" />
             <span>Re-Login</span>
           </button>
         </div>
-      </div>
+      </section>
 
       <LiveRunnerBanner
         session={session}
@@ -646,134 +1042,43 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         </div>
       )}
 
-      {/* TOP 4 KPI CARDS: Orders Available to be Fetched */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {/* KPI 1: Seller Flex Ready to Fetch */}
-        <div className="bg-white rounded-xl border border-slate-200 border-l-4 border-l-orange-500 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
-            <span className="flex items-center gap-1.5">
-              <Truck className="w-3.5 h-3.5 text-orange-500" />
-              Seller Flex Ready to Fetch
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={busyAction !== null || !hasGithubPat}
-                onClick={triggerSyncFlexPanel}
-                title="Run Seller Flex dry-run to refresh Today / Tomorrow / Future counts"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-50 hover:bg-orange-100 border border-orange-200 text-[10px] font-semibold text-orange-700 cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-2.5 h-2.5 ${busyAction === 'sellerflex_inspect' ? 'animate-spin' : ''}`} />
-                <span>{busyAction === 'sellerflex_inspect' ? 'Syncing...' : 'Sync Flex'}</span>
-              </button>
-              <span className="px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 text-[10px] font-bold">
-                QNMP
-              </span>
-            </div>
-          </div>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-slate-900 font-mono-num">
-              {sfTotal}
-            </span>
-            <span className="text-[11px] text-slate-500">orders available</span>
-          </div>
-          <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-mono-num">
-            <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">
-              Today: {sfToday}
-            </span>
-            <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold">
-              Tmr: {sfTomorrow}
-            </span>
-            <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 font-semibold">
-              Fut: {sfFuture}
-            </span>
-          </div>
-        </div>
+      {/* 2. NEEDS ATTENTION BANNER (HIDDEN WHEN EMPTY) */}
+      <OrdersNeedsAttention
+        items={attentionItems}
+        busyId={busyAttentionId}
+        onAction={handleAttentionAction}
+        onRelogin={(target) => onOpenPhoneLogin(target)}
+      />
 
-        {/* KPI 2: Amazon DF Available */}
-        <div className="bg-white rounded-xl border border-slate-200 border-l-4 border-l-amber-500 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span className="flex items-center gap-1.5">
-              <Package className="w-3.5 h-3.5 text-amber-500" />
-              Amazon DF Pending
-            </span>
-            <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold">
-              OMSGuru
-            </span>
-          </div>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-slate-900 font-mono-num">
-              {omsSnap.df?.total ?? 0}
-            </span>
-            <span className="text-[11px] text-slate-500">New to fetch</span>
-          </div>
-          <p className="mt-2 text-[11px] text-slate-500 font-mono-num">
-            Today: {omsSnap.df?.today ?? 0} · Tmr: {omsSnap.df?.tomorrow ?? 0} · Packed: {getPackedTodayCount('df') + getPackedTodayCount('direct')}
-          </p>
-        </div>
-
-        {/* KPI 3: FirstCry Available */}
-        <div className="bg-white rounded-xl border border-slate-200 border-l-4 border-l-pink-500 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span className="flex items-center gap-1.5">
-              <Package className="w-3.5 h-3.5 text-pink-500" />
-              FirstCry Pending
-            </span>
-            <span className="px-2 py-0.5 rounded-full bg-pink-50 text-pink-700 text-[10px] font-bold">
-              OMSGuru
-            </span>
-          </div>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-slate-900 font-mono-num">
-              {omsSnap.fc?.total ?? 0}
-            </span>
-            <span className="text-[11px] text-slate-500">New to fetch</span>
-          </div>
-          <p className="mt-2 text-[11px] text-slate-500 font-mono-num">
-            Today: {omsSnap.fc?.today ?? 0} · Tmr: {omsSnap.fc?.tomorrow ?? 0} · Packed: {getPackedTodayCount('firstcry')}
-          </p>
-        </div>
-
-        {/* KPI 4: Flipkart Available */}
-        <div className="bg-white rounded-xl border border-slate-200 border-l-4 border-l-blue-500 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span className="flex items-center gap-1.5">
-              <Package className="w-3.5 h-3.5 text-blue-600" />
-              Flipkart Pending
-            </span>
-            <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[10px] font-bold">
-              OMSGuru
-            </span>
-          </div>
-          <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-slate-900 font-mono-num">
-              {omsSnap.flipkart?.total ?? 0}
-            </span>
-            <span className="text-[11px] text-slate-500">New to fetch</span>
-          </div>
-          <p className="mt-2 text-[11px] text-slate-500 font-mono-num">
-            Today: {omsSnap.flipkart?.today ?? 0} · Tmr: {omsSnap.flipkart?.tomorrow ?? 0} · Packed: {getPackedTodayCount('flipkart')}
-          </p>
-        </div>
-      </section>
-
-      {/* STEP 1: SINGLE SELLER FLEX PICKLIST BAR WITH TODAY / TOMORROW / ANY FUTURE DATE */}
-      <section className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 3. STEP 1 — SELLER FLEX PICKLIST CARD */}
+      <section className="bg-white rounded-xl border border-slate-200 border-l-4 border-l-orange-500 p-3.5 shadow-2xs space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
-              <Truck className="w-3.5 h-3.5 text-teal-600" />
-              Step 1 · Activate Seller Flex Picklist (QNMP)
+              <Truck className="w-4 h-4 text-orange-600" />
+              Step 1 · Seller Flex Picklist (QNMP)
+              <span className="ml-1 px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 text-[10px] font-bold normal-case font-mono-num">
+                {sfTotal} ready
+              </span>
             </h2>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Select which date tiles to activate. Once activated, orders sync into OMSGuru in ~1–2 mins — meanwhile process DF / FirstCry / Flipkart below.
+              as of {formatRelativeAge(sfUpdatedIso, nowTickMs)}
+              {sfUpdatedIso ? ` (${formatIstTime(sfUpdatedIso)})` : ''} · Select date tiles, preview with Dry Run, or Activate picklist before Step 2.
             </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {activeSfJob && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-semibold">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                {activeSfJob.status === 'running' ? 'Running' : 'Queued'}
+              </span>
+            )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer select-none text-xs font-semibold min-h-[40px]">
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer select-none text-xs font-semibold min-h-[42px]">
               <input
                 type="checkbox"
                 checked={config.sellerflex_dates.today}
@@ -784,7 +1089,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   };
                   persistConfig(next);
                 }}
-                className="w-4 h-4 accent-teal-600"
+                className="w-4 h-4 accent-orange-600"
               />
               <span>Today</span>
               <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-mono-num">
@@ -792,7 +1097,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               </span>
             </label>
 
-            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer select-none text-xs font-semibold min-h-[40px]">
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer select-none text-xs font-semibold min-h-[42px]">
               <input
                 type="checkbox"
                 checked={config.sellerflex_dates.tomorrow}
@@ -803,7 +1108,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   };
                   persistConfig(next);
                 }}
-                className="w-4 h-4 accent-teal-600"
+                className="w-4 h-4 accent-orange-600"
               />
               <span>Tomorrow</span>
               <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-mono-num">
@@ -811,7 +1116,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               </span>
             </label>
 
-            <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-lg border border-slate-200 bg-slate-50 min-h-[40px]">
+            <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-lg border border-slate-200 bg-slate-50 min-h-[42px]">
               <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-semibold">
                 <input
                   type="checkbox"
@@ -823,9 +1128,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     };
                     persistConfig(next);
                   }}
-                  className="w-4 h-4 accent-teal-600"
+                  className="w-4 h-4 accent-orange-600"
                 />
-                <span>Any Future Date</span>
+                <span>Future</span>
                 <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-mono-num">
                   {sfFuture} ord
                 </span>
@@ -847,67 +1152,57 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Low-friction default: Dry Run */}
             <button
               type="button"
-              disabled={busyAction !== null || !hasGithubPat}
+              disabled={busyAction !== null || !canDispatch || activeSfJob !== null}
               onClick={triggerSyncFlexPanel}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 disabled:opacity-50 text-orange-800 text-xs font-bold cursor-pointer transition-colors"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-orange-300 bg-orange-50 hover:bg-orange-100 disabled:opacity-50 text-orange-900 text-xs font-bold cursor-pointer transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'sellerflex_inspect' ? 'animate-spin' : ''}`} />
-              <span>{busyAction === 'sellerflex_inspect' ? 'Syncing Flex...' : 'Sync Flex Counts'}</span>
+              <span>{busyAction === 'sellerflex_inspect' ? 'Syncing Flex...' : 'Dry Run (Sync Counts)'}</span>
             </button>
+            {/* Confirmed Live Action: Activate Picklist */}
             <button
               type="button"
               disabled={
                 busyAction !== null ||
-                !hasGithubPat ||
+                !canDispatch ||
+                activeSfJob !== null ||
                 (!config.sellerflex_dates.today &&
                   !config.sellerflex_dates.tomorrow &&
                   !config.sellerflex_dates.future)
               }
-              onClick={() =>
-                callOrderApi('sellerflex_activate', {
-                  action: 'sellerflex_activate',
-                  sellerflex_dates: config.sellerflex_dates,
-                })
-              }
+              onClick={() => setPendingConfirm({ kind: 'activate_sf' })}
               className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
             >
               <Play className="w-3.5 h-3.5" />
               <span>
                 {busyAction === 'sellerflex_activate'
                   ? 'Activating...'
-                  : `Activate Seller Flex Picklist${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
+                  : `Activate Picklist${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
               </span>
             </button>
           </div>
         </div>
       </section>
 
-      {/* STEP 2: EDITABLE CHANNEL-WISE CHECK SCHEDULES + DATE CHECKBOXES + INSTANT PROCESS */}
-      <section className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 4. STEP 2 — PER-CHANNEL CARDS */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
           <div>
             <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-blue-600" />
-              Step 2 · Channel Check Schedules &amp; Order Processing (Editable)
+              <Package className="w-3.5 h-3.5 text-blue-600" />
+              Step 2 · Channel Order Processing (OMSGuru → Drive TO_PRINT)
             </h2>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Office PC runs each channel strictly at its saved IST times, packs matching Today/Tomorrow/Future SLA orders in OMSGuru, and saves bulk PDFs into timestamped Drive folders (<span className="font-mono-num font-semibold">YYYY-MM-DD\Channel_HH-MM</span>).
+              Today / Tomorrow / Future pending buckets, live worker state, and one-tap dispatch with confirmation.
             </p>
           </div>
-          {dirtySchedule && (
-            <button
-              type="button"
-              disabled={busyAction !== null}
-              onClick={() =>
-                persistConfig(config, 'Saved channel schedules & date filters to Supabase.')
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>Save Schedule</span>
-            </button>
+          {omsSnap && config.kpi_snapshot?.updated_at && (
+            <span className="text-[11px] font-mono-num text-slate-500">
+              OMSGuru snapshot {formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs)}
+            </span>
           )}
         </div>
 
@@ -915,189 +1210,125 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           {CHANNEL_META.map((meta) => {
             const chCfg = config.channels[meta.key];
             const snap = omsSnap[meta.key] || {};
-            const nextRunStr = getNextScheduledSlot(chCfg.times, nowHm);
+            const countdown = getNextSlotCountdown(chCfg.times, chCfg.enabled, istHour, istMin);
+            const liveInfo = getChannelLiveInfo(meta.key);
             const procBusyKey = `oms_process_${meta.key}`;
+            const isChBusy = liveInfo.activeJob !== null || busyAction !== null || !canDispatch;
+            const packedToday =
+              meta.key === 'df'
+                ? getPackedTodayCount('df') + getPackedTodayCount('direct')
+                : meta.key === 'fc'
+                ? getPackedTodayCount('firstcry')
+                : getPackedTodayCount(meta.key);
+            const unknownCount = snap.unknown ?? 0;
 
             return (
               <div
                 key={meta.key}
-                className={`rounded-xl border border-slate-200 border-t-4 ${meta.topBorder} bg-white p-3 flex flex-col justify-between gap-2.5`}
+                className={`rounded-xl border border-slate-200 border-t-4 ${meta.topBorder} bg-white p-3.5 shadow-2xs flex flex-col justify-between gap-3`}
               >
-                <div className="space-y-2">
-                  {/* Channel Header + Auto Toggle */}
-                  <div className="flex items-center justify-between gap-1">
+                <div className="space-y-2.5">
+                  {/* Card Header + Clickable Live State Chip */}
+                  <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="text-xs font-bold text-slate-900">{meta.title}</div>
-                      <div className="text-[11px] text-slate-500 font-mono-num">
-                        New: <b>{snap.total ?? 0}</b> · Next: {nextRunStr}
+                      <div className="text-sm font-bold text-slate-900">{meta.title}</div>
+                      <div className="text-[11px] font-mono-num text-slate-500 mt-0.5">
+                        New: <b className="text-slate-900">{snap.total ?? 0}</b> · Packed today:{' '}
+                        <b className="text-emerald-700">{packedToday}</b>
                       </div>
                     </div>
                     <button
                       type="button"
-                      disabled={busyAction !== null}
-                      onClick={() => {
-                        const next = {
-                          ...config,
-                          channels: {
-                            ...config.channels,
-                            [meta.key]: { ...chCfg, enabled: !chCfg.enabled },
-                          },
-                        };
-                        persistConfig(next);
-                      }}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer ${
-                        chCfg.enabled
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-slate-100 text-slate-500 border border-slate-200'
-                      }`}
+                      disabled={!liveInfo.clickRun}
+                      onClick={() => liveInfo.clickRun && setSelectedOpsRunId(liveInfo.clickRun.id)}
+                      title={liveInfo.clickRun ? 'Open Live Run Panel' : 'No run recorded yet'}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold max-w-[130px] truncate ${
+                        liveInfo.stateCls
+                      } ${liveInfo.clickRun ? 'cursor-pointer hover:opacity-85' : 'cursor-default'}`}
                     >
-                      {chCfg.enabled ? (
-                        <>
-                          <Play className="w-2.5 h-2.5" /> Auto ON
-                        </>
-                      ) : (
-                        <>
-                          <PauseCircle className="w-2.5 h-2.5" /> Paused
-                        </>
+                      {liveInfo.activeJob?.status === 'running' && (
+                        <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
                       )}
+                      <span className="truncate">{liveInfo.stateLabel}</span>
                     </button>
                   </div>
 
-                  {/* Per-Channel Today / Tomorrow / Future Date Checkboxes */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100 text-[11px]">
-                    {(['today', 'tomorrow', 'future'] as const).map((dk) => (
-                      <label
-                        key={dk}
-                        className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-slate-700"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={chCfg.dates[dk]}
-                          onChange={(e) => {
-                            const next = {
-                              ...config,
-                              channels: {
-                                ...config.channels,
-                                [meta.key]: {
-                                  ...chCfg,
-                                  dates: { ...chCfg.dates, [dk]: e.target.checked },
-                                },
-                              },
-                            };
-                            persistConfig(next);
-                          }}
-                          className="w-3.5 h-3.5 accent-blue-600"
-                        />
-                        <span>{dk === 'today' ? 'Today' : dk === 'tomorrow' ? 'Tmr' : 'Future'}</span>
-                      </label>
-                    ))}
-                  </div>
-
-                  {chCfg.dates.future && (
-                    <input
-                      type="date"
-                      value={chCfg.dates.future_date || ''}
-                      onChange={(e) => {
-                        const next = {
-                          ...config,
-                          channels: {
-                            ...config.channels,
-                            [meta.key]: {
-                              ...chCfg,
-                              dates: { ...chCfg.dates, future_date: e.target.value },
-                            },
-                          },
-                        };
-                        persistConfig(next);
-                      }}
-                      className="w-full text-[11px] font-mono-num rounded border border-slate-200 bg-slate-50 px-2 py-1 text-slate-700"
-                    />
-                  )}
-
-                  {/* Editable Schedule Time Chips */}
-                  <div className="flex flex-wrap gap-1 pt-0.5">
-                    {chCfg.times.map((t) => (
-                      <span
-                        key={t}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-mono-num text-slate-800"
-                      >
-                        {format12h(t)}
-                        <button
-                          type="button"
-                          title={`Remove ${format12h(t)}`}
-                          onClick={() => {
-                            const nextTimes = chCfg.times.filter((x) => x !== t);
-                            const next = {
-                              ...config,
-                              channels: {
-                                ...config.channels,
-                                [meta.key]: { ...chCfg, times: nextTimes },
-                              },
-                            };
-                            persistConfig(next);
-                          }}
-                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
+                  {/* Today / Tomorrow / Future (+ Unknown SLA) Counts */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-num">
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-semibold">
+                      Today: {snap.today ?? 0}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 font-semibold">
+                      Tmr: {snap.tomorrow ?? 0}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-semibold">
+                      Fut: {snap.future ?? 0}
+                    </span>
+                    {unknownCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-semibold">
+                        Unk: {unknownCount}
                       </span>
-                    ))}
+                    )}
                   </div>
 
-                  {/* Add Custom Time */}
-                  <div className="flex items-center gap-1 pt-0.5">
-                    <input
-                      type="time"
-                      value={newTimeInputs[meta.key]}
-                      onChange={(e) =>
-                        setNewTimeInputs((prev) => ({ ...prev, [meta.key]: e.target.value }))
-                      }
-                      className="flex-1 min-w-0 px-2 py-1 rounded border border-slate-200 bg-slate-50 text-[11px] font-mono-num text-slate-800"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const val = (newTimeInputs[meta.key] || '').trim();
-                        if (!val) return;
-                        const nextTimes = Array.from(new Set([...chCfg.times, val])).sort();
-                        const next = {
-                          ...config,
-                          channels: {
-                            ...config.channels,
-                            [meta.key]: { ...chCfg, times: nextTimes },
-                          },
-                        };
-                        persistConfig(next);
-                      }}
-                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" /> Add
-                    </button>
+                  {/* Next Slot Countdown & Last Result */}
+                  <div className="pt-2 border-t border-slate-100 space-y-1 text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      <Clock className="w-3 h-3 text-slate-400 shrink-0" />
+                      <span
+                        className={`font-medium ${
+                          countdown.paused ? 'text-amber-700' : 'text-slate-700'
+                        }`}
+                      >
+                        {countdown.text}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-slate-500">
+                      <CheckCircle2 className="w-3 h-3 text-slate-400 shrink-0" />
+                      <span className="truncate font-mono-num" title={liveInfo.lastResultText}>
+                        Last: {liveInfo.lastResultText}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Dates: {describeSelectedDates(chCfg.dates)}
+                    </div>
                   </div>
                 </div>
 
-                {/* Manual Instant Override Action */}
-                <div className="pt-1 space-y-1">
+                {/* Live Current Step Inline Notice or Process / Dry Run Buttons */}
+                <div className="space-y-1.5 pt-1">
+                  {liveInfo.activeJob && (
+                    <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-2.5 py-1.5 text-[11px] text-blue-900 flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {liveInfo.activeRun?.current_step || `${liveInfo.stateLabel}...`}
+                      </span>
+                      {liveInfo.clickRun && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedOpsRunId(liveInfo.clickRun!.id)}
+                          className="underline font-bold shrink-0 cursor-pointer"
+                        >
+                          View
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   <button
                     type="button"
-                    disabled={busyAction !== null || !hasGithubPat}
-                    onClick={() =>
-                      callOrderApi(procBusyKey, {
-                        action: 'oms_process',
-                        channel: meta.key,
-                        dates: chCfg.dates,
-                        dry_run: false,
-                      })
-                    }
-                    className={`w-full min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors ${meta.btnCls}`}
+                    disabled={isChBusy}
+                    onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
+                    className={`w-full min-h-[40px] rounded-lg px-3 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors ${meta.btnCls}`}
                   >
-                    {busyAction === procBusyKey
+                    {liveInfo.activeJob
+                      ? liveInfo.stateLabel
+                      : busyAction === procBusyKey
                       ? 'Queuing...'
                       : `Process ${meta.short} Now`}
                   </button>
                   <button
                     type="button"
-                    disabled={busyAction !== null || !hasGithubPat}
+                    disabled={isChBusy}
                     onClick={() =>
                       callOrderApi(`${procBusyKey}_dry`, {
                         action: 'oms_process',
@@ -1106,9 +1337,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                         dry_run: true,
                       })
                     }
-                    className="w-full py-1 text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                    className="w-full min-h-[34px] py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-[11px] font-semibold text-slate-600 cursor-pointer"
                   >
-                    Dry-Run Test ({meta.short})
+                    Dry-Run ({meta.short})
                   </button>
                 </div>
               </div>
@@ -1117,220 +1348,164 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         </div>
       </section>
 
-      {/* ORDER PROCESSING LOG */}
-      <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              Order Processing Log ({filteredLogs.length})
-            </h2>
-            <p className="text-[11px] text-slate-400">
-              30-min Dry Runs, Seller Flex picklists &amp; OMSGuru Pack/Dispatch runs with timestamped Drive paths
-            </p>
-          </div>
+      {/* 5. COLLAPSED-BY-DEFAULT SCHEDULE EDITOR */}
+      <OrdersScheduleEditor
+        channels={config.channels}
+        channelMeta={CHANNEL_META}
+        nowHm={nowHm}
+        hasActiveJob={activeJobs.length > 0}
+        busy={busyAction !== null}
+        dirty={dirtySchedule}
+        updatedAt={scheduleMeta.updatedAt}
+        updatedBy={scheduleMeta.updatedBy}
+        onUpdateChannels={(nextChannels, toast) =>
+          persistConfig({ ...config, channels: nextChannels }, toast)
+        }
+        onSaveClick={() =>
+          persistConfig(config, 'Saved channel schedules & date filters to Supabase.')
+        }
+      />
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium overflow-x-auto max-w-full">
-              {(
-                [
-                  ['all', 'All'],
-                  ['sellerflex', 'Seller Flex'],
-                  ['flex', 'Flex'],
-                  ['df', 'DF'],
-                  ['fc', 'FirstCry'],
-                  ['flipkart', 'Flipkart'],
-                ] as [StageFilter, string][]
-              ).map(([k, lbl]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setStageFilter(k)}
-                  className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
-                    stageFilter === k
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
+      {/* 6. JOB HISTORY TABLE (REPLACES OLD RAW LOG TABLE) */}
+      <OrdersJobHistory
+        jobs={opsJobs}
+        runs={opsRuns}
+        onSelectRun={(r) => setSelectedOpsRunId(r.id)}
+      />
+
+      {/* CONFIRMATION SHEET / MODAL FOR LIVE PACK & PICKLIST ACTIVATION */}
+      {pendingConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl p-4 sm:p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  {pendingConfirm.kind === 'activate_sf'
+                    ? 'Confirm Seller Flex Picklist Activation'
+                    : `Confirm ${
+                        CHANNEL_META.find((m) => m.key === pendingConfirm.channel)?.title
+                      } Processing`}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Review date tiles &amp; order counts before queueing a live run on the Office PC.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium">
-              {(
-                [
-                  ['today', 'Today'],
-                  ['yesterday', 'Yesterday'],
-                  ['7d', 'Last 7 Days'],
-                ] as [LogWindow, string][]
-              ).map(([k, lbl]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setWindowFilter(k)}
-                  className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
-                    windowFilter === k
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
+            {pendingConfirm.kind === 'activate_sf' ? (
+              <div className="rounded-xl bg-orange-50 border border-orange-200 p-3 space-y-2 text-xs">
+                <div className="font-bold text-orange-950">
+                  Seller Flex Tiles Selected ({sfCheckedCount} orders):
+                </div>
+                <div className="flex flex-wrap gap-1.5 font-mono-num">
+                  {config.sellerflex_dates.today && (
+                    <span className="px-2 py-0.5 rounded bg-white border border-orange-200 text-orange-900 font-semibold">
+                      Today: {sfToday} ord
+                    </span>
+                  )}
+                  {config.sellerflex_dates.tomorrow && (
+                    <span className="px-2 py-0.5 rounded bg-white border border-orange-200 text-orange-900 font-semibold">
+                      Tomorrow: {sfTomorrow} ord
+                    </span>
+                  )}
+                  {config.sellerflex_dates.future && (
+                    <span className="px-2 py-0.5 rounded bg-white border border-orange-200 text-orange-900 font-semibold">
+                      {config.sellerflex_dates.future_date
+                        ? `Future (${config.sellerflex_dates.future_date})`
+                        : 'Any Future'}
+                      : {sfFuture} ord
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-orange-800">
+                  Note: Picklist will become ready for OMSGuru sync (~1–2 mins).
+                </p>
+              </div>
+            ) : (
+              (() => {
+                const chKey = pendingConfirm.channel;
+                const chCfg = config.channels[chKey];
+                const snap = omsSnap[chKey] || {};
+                const selectedCount =
+                  (chCfg.dates.today ? snap.today ?? 0 : 0) +
+                  (chCfg.dates.tomorrow ? snap.tomorrow ?? 0 : 0) +
+                  (chCfg.dates.future ? snap.future ?? 0 : 0);
+                return (
+                  <div className="rounded-xl bg-blue-50 border border-blue-200 p-3 space-y-2 text-xs">
+                    <div className="font-bold text-blue-950">
+                      Matching OMSGuru SLA Buckets (~{selectedCount} new orders):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 font-mono-num">
+                      {chCfg.dates.today && (
+                        <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-900 font-semibold">
+                          Today: {snap.today ?? 0}
+                        </span>
+                      )}
+                      {chCfg.dates.tomorrow && (
+                        <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-900 font-semibold">
+                          Tomorrow: {snap.tomorrow ?? 0}
+                        </span>
+                      )}
+                      {chCfg.dates.future && (
+                        <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-900 font-semibold">
+                          Future: {snap.future ?? 0}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-blue-800">
+                      Selected Orders will be packed &amp; dispatched in OMSGuru and emitted to Drive{' '}
+                      <span className="font-mono-num font-semibold">TO_PRINT/</span>.
+                    </p>
+                  </div>
+                );
+              })()
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const current = pendingConfirm;
+                  setPendingConfirm(null);
+                  if (current.kind === 'activate_sf') {
+                    callOrderApi('sellerflex_activate', {
+                      action: 'sellerflex_activate',
+                      sellerflex_dates: config.sellerflex_dates,
+                    });
+                    onWorkflowDispatched?.();
+                  } else {
+                    const chKey = current.channel;
+                    callOrderApi(`oms_process_${chKey}`, {
+                      action: 'oms_process',
+                      channel: chKey,
+                      dates: config.channels[chKey].dates,
+                      dry_run: false,
+                    });
+                    onWorkflowDispatched?.();
+                  }
+                }}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+              >
+                Confirm &amp; Run Now
+              </button>
             </div>
           </div>
         </div>
-
-        {filteredLogs.length === 0 ? (
-          <div className="py-10 px-4 text-center text-xs text-slate-400">
-            No order processing runs recorded for this filter yet.
-          </div>
-        ) : (
-          <>
-            {/* Mobile Cards */}
-            <div className="md:hidden divide-y divide-slate-100">
-              {filteredLogs.map((log) => {
-                const logMs = new Date(log.run_at).getTime();
-                const matchedRun = opsRuns.find((r) => {
-                  const rMs = new Date(r.finished_at || r.started_at).getTime();
-                  if (Math.abs(rMs - logMs) > 180000) return false;
-                  const acct = log.account_name.toLowerCase();
-                  const ch = (r.channel || '').toLowerCase();
-                  return !ch || acct.includes(ch) || ch.includes('oms') && acct.includes('oms');
-                });
-                return (
-                <div
-                  key={log.id}
-                  onClick={() => matchedRun && setSelectedOpsRunId(matchedRun.id)}
-                  className={`p-3 space-y-1.5 ${matchedRun ? 'cursor-pointer active:bg-slate-50' : ''}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono-num font-bold text-xs text-slate-900">
-                        {formatIstTime(log.run_at)}
-                      </span>
-                      {windowFilter === '7d' && (
-                        <span className="text-[10px] text-slate-400">
-                          ({formatIstDateShort(log.run_date_ist)})
-                        </span>
-                      )}
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                          log.mode === 'sellerflex_pick'
-                            ? 'bg-teal-50 text-teal-700'
-                            : log.mode === 'oms_alert'
-                            ? 'bg-rose-50 text-rose-700'
-                            : 'bg-blue-50 text-blue-700'
-                        }`}
-                      >
-                        {log.account_name}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {matchedRun && (
-                        <span className="text-[10px] font-semibold text-blue-700 underline">
-                          Timeline
-                        </span>
-                      )}
-                      {renderStatusBadge(log.status, log.dry_run)}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-800">{log.budget_action}</span>
-                    <span className="font-mono-num font-bold text-slate-900">
-                      {log.campaigns_count} orders
-                    </span>
-                  </div>
-
-                  {log.message && <p className="text-[11px] text-slate-500 break-all">{log.message}</p>}
-                </div>
-              );
-              })}
-            </div>
-
-            {/* Desktop Table */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    <th className="py-2.5 pl-4 pr-2">Time (IST)</th>
-                    <th className="py-2.5 px-2">Stage</th>
-                    <th className="py-2.5 px-2">Channel / Account</th>
-                    <th className="py-2.5 px-2">Action Applied</th>
-                    <th className="py-2.5 px-2 text-right">Orders</th>
-                    <th className="py-2.5 px-2">Status</th>
-                    <th className="py-2.5 pl-2 pr-4">Batch &amp; Google Drive Path</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
-                  {filteredLogs.map((log) => {
-                    const logMs = new Date(log.run_at).getTime();
-                    const matchedRun = opsRuns.find((r) => {
-                      const rMs = new Date(r.finished_at || r.started_at).getTime();
-                      if (Math.abs(rMs - logMs) > 180000) return false;
-                      const acct = log.account_name.toLowerCase();
-                      const ch = (r.channel || '').toLowerCase();
-                      return !ch || acct.includes(ch) || (ch.includes('oms') && acct.includes('oms'));
-                    });
-                    return (
-                    <tr
-                      key={log.id}
-                      onClick={() => matchedRun && setSelectedOpsRunId(matchedRun.id)}
-                      className={`hover:bg-slate-50/70 ${matchedRun ? 'cursor-pointer' : ''}`}
-                    >
-                      <td className="py-2.5 pl-4 pr-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
-                        {formatIstTime(log.run_at)}
-                        {windowFilter === '7d' && (
-                          <span className="ml-1.5 text-[10px] font-normal text-slate-400">
-                            {formatIstDateShort(log.run_date_ist)}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-2 whitespace-nowrap">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                            log.mode === 'sellerflex_pick'
-                              ? 'bg-teal-50 text-teal-700'
-                              : log.mode === 'oms_alert'
-                              ? 'bg-rose-50 text-rose-700'
-                              : 'bg-blue-50 text-blue-700'
-                          }`}
-                        >
-                          {log.rule_label}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-2 text-slate-700 whitespace-nowrap font-medium">
-                        {log.account_name}
-                      </td>
-                      <td className="py-2.5 px-2 font-semibold text-slate-800 whitespace-nowrap">
-                        {log.budget_action}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono-num font-bold text-slate-900 tabular-nums">
-                        {log.campaigns_count.toLocaleString('en-IN')}
-                      </td>
-                      <td className="py-2.5 px-2 whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          {renderStatusBadge(log.status, log.dry_run)}
-                          {matchedRun && (
-                            <span className="text-[10px] font-semibold text-blue-700 underline">
-                              Timeline
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-2.5 pl-2 pr-4 text-[11px] text-slate-500">
-                        {log.message || '—'}
-                      </td>
-                    </tr>
-                  );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-      </section>
+      )}
 
       {selectedOpsRunId !== null && (
         <LiveRunPanel

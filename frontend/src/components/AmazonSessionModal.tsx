@@ -13,16 +13,19 @@ import {
 import { supabase } from '../lib/supabase';
 import type { AdsBudgetLog } from '../types';
 
+export type PortalReloginTarget = 'amazon' | 'sellerflex' | 'omsguru';
+
 interface AmazonSessionModalProps {
   open: boolean;
   onClose: () => void;
   activeWaitingLog: AdsBudgetLog | null;
   latestReloginError?: AdsBudgetLog | null;
+  initialService?: PortalReloginTarget;
   onSessionUpdated: () => void;
 }
 
 type ModalMode = 'cloud' | 'cookie';
-type ServiceTarget = 'amazon' | 'sellerflex' | 'omsguru';
+type ServiceTarget = PortalReloginTarget;
 
 const GITHUB_RELOGIN_WORKFLOW_URL =
   'https://github.com/adi0718/ehomekart-sales-pulse/actions/workflows/amazon_relogin.yml';
@@ -32,10 +35,11 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
   onClose,
   activeWaitingLog,
   latestReloginError,
+  initialService,
   onSessionUpdated,
 }) => {
   const [mode, setMode] = useState<ModalMode>('cloud');
-  const [service, setService] = useState<ServiceTarget>('amazon');
+  const [service, setService] = useState<ServiceTarget>(initialService || 'amazon');
   const [rawJson, setRawJson] = useState('');
   const [busy, setBusy] = useState(false);
   const [bootingSince, setBootingSince] = useState<number | null>(null);
@@ -45,6 +49,9 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
   const [needsVercelSetup, setNeedsVercelSetup] = useState(false);
 
   useEffect(() => {
+    if (open && initialService) {
+      setService(initialService);
+    }
     if (!open) {
       setStatusMsg(null);
       setErrorMsg(null);

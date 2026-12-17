@@ -369,6 +369,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
     _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
     run_id = _create_run_row(client, job, host)
     final_job_status = "error"
+    last_rc = 1
 
     try:
         cmds = _build_commands_for_job(job)
@@ -456,6 +457,81 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             print(f"[ops_worker:{host}] failed updating ops_jobs #{job_id}: {exc}", flush=True)
         _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=probe_busy_profiles())
 
+        # Bounded 90-min catch-up for Flex process jobs hitting PENDING_SYNC (rc == 3)
+        if last_rc == 3 and str(job.get("type") or "") == "process" and str(job.get("channel") or "").lower() == "flex":
+            params = job.get("params") if isinstance(job.get("params"), dict) else {}
+            now_epoch = time.time()
+            anchor_ts = params.get("retry_until_ts")
+            if anchor_ts is None:
+                try:
+                    c_iso = str(job.get("created_at") or "")
+                    c_epoch = datetime.fromisoformat(c_iso.replace("Z", "+00:00")).timestamp() if c_iso else now_epoch
+                except Exception:
+                    c_epoch = now_epoch
+                retry_until_ts = int(c_epoch + 90 * 60)
+            else:
+                retry_until_ts = int(anchor_ts)
+
+            raw_slot = str(job.get("slot_key") or f"manual_flex_{job_id}")
+            base_slot = raw_slot.split("|retry|")[0]
+            attempt_no = int(params.get("retry_attempt") or 0) + 1
+            if now_epoch <= retry_until_ts:
+                bucket_5m = int(now_epoch // 300)
+                retry_slot_key = f"{base_slot}|retry|{bucket_5m}"
+                retry_params = {
+                    "dates": str(params.get("dates") or "today,tomorrow"),
+                    "future_date": str(params.get("future_date") or ""),
+                    "wait_seconds": 0,
+                    "refresh_sf": True,
+                    "expect_batches": True,
+                    "retry_until_ts": retry_until_ts,
+                    "retry_attempt": attempt_no,
+                }
+                try:
+                    inserted_retry = _try_insert_slot_job(
+                        client,
+                        {
+                            "type": "process",
+                            "channel": "flex",
+                            "params": retry_params,
+                            "source": str(job.get("source") or "schedule"),
+                            "priority": 75,
+                            "status": "queued",
+                            "slot_key": retry_slot_key,
+                            "requested_by": str(job.get("requested_by") or f"retry:{host}"),
+                        },
+                    )
+                    if inserted_retry:
+                        print(f"[ops_worker:{host}] Scheduled 5m Flex catch-up retry #{attempt_no} ({retry_slot_key})", flush=True)
+                except Exception as r_exc:
+                    print(f"[ops_worker:{host}] Flex retry enqueue note: {r_exc}", flush=True)
+            else:
+                summary = f"Flex picklist never appeared in OMSGuru within 90m ({base_slot})."
+                print(f"[ops_worker:{host}] {summary}", flush=True)
+                record_attention(
+                    "worker_error",
+                    channel="flex",
+                    slot_key=base_slot,
+                    summary=summary,
+                    details={"job_id": job_id, "reason": "flex_90m_sync_timeout"},
+                    run_id=run_id,
+                )
+                try:
+                    from notify_ntfy import send_ntfy_card
+
+                    send_ntfy_card(
+                        title="Flex Picklist Sync Timeout (90m)",
+                        subtitle=f"Slot {base_slot}",
+                        status="error",
+                        metrics=[("Channel", "Amazon Flex"), ("Retries", str(attempt_no))],
+                        rows=[("Issue", "OMSGuru", "Activated picklist never synced within 90m")],
+                        footer="Logged to Needs Attention in Sales Pulse",
+                        click_url="https://ehomekart-sales-pulse.vercel.app/",
+                        priority="high",
+                    )
+                except Exception:
+                    pass
+
 
 def _dates_dict_to_arg(dates_dict: dict[str, Any] | None) -> tuple[str, str]:
     d = dates_dict if isinstance(dates_dict, dict) else {}
@@ -497,6 +573,12 @@ def _planner_tick(client: Any, host: str) -> None:
         ch_key = str(row.get("channel") or "").strip().lower()
         if not ch_key:
             continue
+        upd_ist: datetime | None = None
+        if row.get("updated_at"):
+            try:
+                upd_ist = datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00")).astimezone(IST)
+            except Exception:
+                upd_ist = None
         times = row.get("time_slots") or []
         dates_arg, future_date = _dates_dict_to_arg(row.get("date_filter"))
 
@@ -560,6 +642,9 @@ def _planner_tick(client: Any, host: str) -> None:
 
             # 3) Missed window: > 45 minutes late with no existing slot_key row
             elif diff_min > 45.0:
+                # Guard against firing missed alerts for morning slots when enabling a channel mid-day
+                if upd_ist is not None and (slot_dt + timedelta(minutes=45)) < upd_ist:
+                    continue
                 try:
                     inserted_missed = _try_insert_slot_job(
                         client,
@@ -630,8 +715,11 @@ def _planner_tick(client: Any, host: str) -> None:
                     if (now_utc - ref_dt).total_seconds() >= cadence_sec:
                         should_enqueue = True
             if should_enqueue:
+                sync_bucket = int(now_utc.timestamp() // cadence_sec)
+                sync_slot_key = f"sync|{sync_ch}|{sync_bucket}"
                 sync_params = {"days": "3"} if sync_ch == "amazon_sc" else ({"days": "1", "scan_counts": True} if sync_ch == "oms" else {})
-                client.table("ops_jobs").insert(
+                inserted_sync = _try_insert_slot_job(
+                    client,
                     {
                         "type": "sync",
                         "channel": sync_ch,
@@ -639,9 +727,12 @@ def _planner_tick(client: Any, host: str) -> None:
                         "source": "schedule",
                         "priority": 20,
                         "status": "queued",
+                        "slot_key": sync_slot_key,
                         "requested_by": f"planner:{host}",
-                    }
-                ).execute()
+                    },
+                )
+                if inserted_sync:
+                    print(f"[planner:{host}] Enqueued periodic sync {sync_slot_key}", flush=True)
         except Exception as exc:
             if "23505" not in str(exc):
                 print(f"[planner:{host}] periodic sync ({sync_ch}) skipped ({exc})", flush=True)

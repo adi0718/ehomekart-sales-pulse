@@ -140,6 +140,46 @@ export interface OpsWorker {
   meta_json?: Record<string, unknown>;
 }
 
+export interface OpsScheduleDateFilter {
+  today: boolean;
+  tomorrow: boolean;
+  future: boolean;
+  future_date: string;
+}
+
+export interface OpsScheduleRow {
+  channel: 'flex' | 'df' | 'fc' | 'flipkart' | string;
+  enabled: boolean;
+  time_slots: string[];
+  date_filter: OpsScheduleDateFilter;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface OpsAttentionItem {
+  id: number;
+  kind:
+    | 'stuck_new'
+    | 'hazmat_unavailable'
+    | 'session_expired'
+    | 'missed_slot'
+    | 'label_mismatch'
+    | 'worker_error'
+    | string;
+  channel: string;
+  batch_id: string;
+  shipment_id: string;
+  order_id: string;
+  slot_key: string;
+  summary: string;
+  details_json: Record<string, unknown>;
+  status: 'open' | 'handled' | 'retried' | string;
+  run_id: number | null;
+  created_at: string;
+  handled_at: string | null;
+  handled_by: string;
+}
+
 export type DashboardTab = 'sales' | 'orders' | 'ads';
 export type DateRangePreset = 'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom';
 export type StatusFilterMode = 'active' | 'all';

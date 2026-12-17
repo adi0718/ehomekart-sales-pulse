@@ -597,6 +597,9 @@ export default async function handler(req, res) {
         ? 'flipkart'
         : chRaw;
       const isPick = item.kind === 'hazmat_unavailable' || ch === 'sellerflex';
+      const rawBatch = String(item.batch_id || item.details_json?.oms_batch_id || '').trim();
+      const omsBatch = String(item.details_json?.oms_batch_id || '').trim();
+      const retryBatchId = /^\d+$/.test(rawBatch) ? rawBatch : (/^\d+$/.test(omsBatch) ? omsBatch : rawBatch);
       let dispatchMsg = '';
       let jobId = null;
 
@@ -608,7 +611,7 @@ export default async function handler(req, res) {
             ? { dry_run: false, dates: 'today,tomorrow' }
             : {
                 dates: 'today,tomorrow',
-                batch_id: String(item.details_json?.oms_batch_id || ''),
+                batch_id: retryBatchId,
                 refresh_sf: ch === 'flex',
               },
           priority: 100,
@@ -623,7 +626,7 @@ export default async function handler(req, res) {
           : {
               channel: ['flex', 'df', 'fc', 'flipkart'].includes(ch) ? ch : 'flex',
               dates: 'today,tomorrow',
-              batch_id: String(item.details_json?.oms_batch_id || ''),
+              batch_id: retryBatchId,
               scan_only: 'false',
               dry_run: 'false',
             };
