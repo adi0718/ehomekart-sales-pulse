@@ -569,7 +569,7 @@ def _read_batch_status(page: Page, batch_id: str) -> str:
     return page.evaluate(
         """() => {
           const t = (document.body?.innerText || '');
-          const m = t.match(/(Ready to ship\\s*:\\s*\\d+|Packed\\s*:\\s*\\d+|New\\s*:\\s*\\d+|Failed\\s*:\\s*\\d+)/ig);
+          const m = t.match(/(Ready to ship\\s*:\\s*\\d+|Packed\\s*:\\s*\\d+|Processing\\s*:\\s*\\d+|In Progress\\s*:\\s*\\d+|Cancel Init\\s*:\\s*\\d+|New\\s*:\\s*\\d+|Failed\\s*:\\s*\\d+)/ig);
           return m ? m.join(', ') : '';
         }"""
     )
@@ -982,7 +982,7 @@ def process_channel_orders(
                         bstat = _read_batch_status(page, new_batch_id)
                         print(f"Batch {batch_name} ({new_batch_id}) pack poll: {bstat}")
                         if ("packed" in bstat.lower() or "ready to ship" in bstat.lower()) and not re.search(
-                            r"\bNew\s*:\s*[1-9]", bstat, re.I
+                            r"\b(?:New|Processing|In Progress)\s*:\s*[1-9]", bstat, re.I
                         ):
                             post_status = bstat
                             pack_done = True
