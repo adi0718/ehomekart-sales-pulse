@@ -724,6 +724,41 @@ def _run_portfolio_check_on_page(
     return len(updated_names)
 
 
+def _recent_boost_cooldown_minutes(cooldown_min: int = 25) -> int | None:
+    """Return elapsed minutes if a live non-dry-run boost succeeded within cooldown_min, else None."""
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not url or not key:
+        return None
+    try:
+        from supabase import create_client
+
+        client = create_client(url, key)
+        res = (
+            client.table("ads_budget_logs")
+            .select("id,run_at,campaigns_count")
+            .eq("mode", "boost")
+            .eq("status", "success")
+            .eq("dry_run", False)
+            .gt("campaigns_count", 0)
+            .order("id", desc=True)
+            .limit(1)
+            .execute()
+        )
+        if not res.data:
+            return None
+        run_at = res.data[0].get("run_at")
+        if not run_at:
+            return None
+        dt_prev = datetime.fromisoformat(str(run_at).replace("Z", "+00:00"))
+        age_min = (datetime.now(timezone.utc) - dt_prev).total_seconds() / 60.0
+        if 0 <= age_min < cooldown_min:
+            return int(age_min)
+        return None
+    except Exception:
+        return None
+
+
 def _has_reset_run_today_ist() -> bool:
     url = os.getenv("SUPABASE_URL", "").strip()
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
@@ -770,6 +805,26 @@ def run(
         mode, boost_pct, rule_label = resolve_effective_mode_and_pct(
             "boost", boost_pct_override, portfolio_inc=portfolio_inc
         )
+
+    if mode == "boost" and not dry_run and boost_pct_override is None:
+        cool_age = _recent_boost_cooldown_minutes(25)
+        if cool_age is not None:
+            msg = f"Skipped +{int(boost_pct)}% boost — last boost succeeded {cool_age}m ago (25m Amazon OOB settle cooldown)."
+            print(f"[COOLDOWN] {msg}")
+            if record_log:
+                log_to_supabase(
+                    mode="boost",
+                    rule_label=rule_label,
+                    budget_action="Boost Cooldown (25m)",
+                    campaigns_count=0,
+                    status="no_action",
+                    message=msg,
+                    dry_run=False,
+                )
+            if not (with_portfolio_if_due and _is_portfolio_check_due()):
+                return
+            mode = "portfolio"
+            rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
 
     print(f"[{now_ist_str()}] Amazon Ads Bot | mode={mode} | rule='{rule_label}' | dry_run={dry_run}")
 

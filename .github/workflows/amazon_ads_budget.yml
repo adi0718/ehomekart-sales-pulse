@@ -4,9 +4,9 @@ on:
   schedule:
     # 12:01 AM IST daily reset = 18:31 UTC
     - cron: '31 18 * * *'
-    # Every 30 mins IST (+10% before 2:00 PM IST, +6% from 2:00 PM IST onwards)
-    - cron: '0,30 0-17,19-23 * * *'
-    - cron: '0 18 * * *'
+    # Every 30 mins IST staggered off :00/:30 (+10% before 2:00 PM IST, +6% from 2:00 PM IST onwards)
+    - cron: '17,47 0-17,19-23 * * *'
+    - cron: '17 18 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -31,7 +31,7 @@ on:
         type: boolean
 
 concurrency:
-  group: amazon-ads-budget
+  group: ehk-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'sched' }}
   cancel-in-progress: false
 
 jobs:

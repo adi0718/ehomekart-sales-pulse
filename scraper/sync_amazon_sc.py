@@ -25,11 +25,16 @@ DEFAULT_SESSION_PATH = SCRAPER_DIR / "amazon_session_slim.json"
 DEFAULT_FULL_SESSION_PATH = SCRAPER_DIR / "amazon_session.json"
 
 
-def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> list[dict[str, Any]]:
-    """Fetch Pending + All recent orders via Seller Central's /orders-api/search endpoint."""
+def fetch_seller_central_orders(session_path: Path, max_orders: int = 500) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch Pending + All recent orders via Seller Central's /orders-api/search endpoint.
+
+    Returns (orders, fetch_complete). If any API request fails or the offset cap is hit before
+    exhausting total results, fetch_complete is False so stale Pending cleanup won't wipe rows.
+    """
     from playwright.sync_api import sync_playwright
 
     captured_orders: dict[str, dict[str, Any]] = {}
+    fetch_complete = True
 
     with sync_playwright() as p:
         try:
@@ -113,6 +118,8 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
                         api_url,
                     )
                     if not isinstance(data, dict) or data.get("error"):
+                        print(f"[WARN] Seller Central API error on {order_status_filter} offset={offset}: {data}")
+                        fetch_complete = False
                         break
                     batch = data.get("orders") or []
                     for o in batch:
@@ -123,6 +130,14 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
                     offset += len(batch)
                     if not batch or offset >= total:
                         break
+                else:
+                    # Hit offset >= max_orders while more orders may still remain
+                    if total > offset:
+                        print(f"[WARN] Seller Central {order_status_filter} hit max_orders cap ({offset}/{total}); marking partial.")
+                        fetch_complete = False
+        except Exception as exc:
+            print(f"[WARN] Seller Central fetch exception: {exc}")
+            fetch_complete = False
         finally:
             close_portal_context(
                 browser,
@@ -133,7 +148,7 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 200) -> li
                 persist_cloud=logged_in_ok,
             )
 
-    return list(captured_orders.values())
+    return list(captured_orders.values()), fetch_complete
 
 
 def transform_sc_orders(
@@ -213,7 +228,7 @@ def transform_sc_orders(
     return records, list(seen_skus.values())
 
 
-def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int) -> None:
+def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int, fetch_complete: bool = True) -> None:
     """Deduplicate against OMSGuru, remove stale Pending rows, and upsert current SC orders."""
     from supabase import create_client
 
@@ -267,8 +282,11 @@ def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int) -> None:
         oid = row["channel_order_id"]
         if oid in existing_omsguru_oids:
             stale_amzsc_ids.append(sub_id)
-        elif row.get("order_status") == "Pending" and sub_id not in current_sc_sub_ids:
+        elif fetch_complete and row.get("order_status") == "Pending" and sub_id not in current_sc_sub_ids:
             stale_amzsc_ids.append(sub_id)
+
+    if not fetch_complete:
+        print("[WARN] Partial Seller Central fetch (cap or API error); preserving unmatched AMZSC_ Pending rows.")
 
     if stale_amzsc_ids:
         for i in range(0, len(stale_amzsc_ids), 100):
@@ -310,19 +328,19 @@ def main() -> None:
     load_office_env(SCRAPER_DIR.parent / ".env")
     parser = argparse.ArgumentParser(description="Sync Amazon Seller Central orders to Supabase.")
     parser.add_argument("--days", type=int, default=3, help="Lookback days (default: 3)")
-    parser.add_argument("--max-orders", type=int, default=200, help="Max orders per query (default: 200)")
+    parser.add_argument("--max-orders", type=int, default=500, help="Max orders per query (default: 500)")
     parser.add_argument("--session", type=str, default=str(DEFAULT_SESSION_PATH))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    raw = fetch_seller_central_orders(Path(args.session), max_orders=args.max_orders)
+    raw, fetch_complete = fetch_seller_central_orders(Path(args.session), max_orders=args.max_orders)
     if args.dry_run:
         records, _ = transform_sc_orders(raw, days=args.days, mapper=SkuMapper([]))
         total_val = sum(r["total"] for r in records)
-        print(f"[DRY RUN] Seller Central fetched: {len(raw)} orders -> {len(records)} items (₹{total_val:,.2f})")
+        print(f"[DRY RUN] Seller Central fetched: {len(raw)} orders (complete={fetch_complete}) -> {len(records)} items (₹{total_val:,.2f})")
         return
 
-    sync_sc_to_supabase(raw, days=args.days)
+    sync_sc_to_supabase(raw, days=args.days, fetch_complete=fetch_complete)
 
 
 if __name__ == "__main__":

@@ -14,8 +14,11 @@ import argparse
 import io
 import math
 import os
+import re
 import sys
 import tempfile
+import time
+import urllib.parse
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -212,15 +215,18 @@ def transform_orders(df: pd.DataFrame) -> tuple[list[dict[str, Any]], list[dict[
     return list(orders_by_id.values()), list(seen_skus.values())
 
 
-def _trigger_export_and_download(page: Any, export_url: str, notifications_url: str, download_dir: Path, tag: str) -> Path:
-    """Navigate to an OMSGuru orders tab, click Export, and download via Notifications."""
-    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+def _is_export_notification(txt: str) -> bool:
+    t = (txt or "").lower()
+    return "export" in t and not any(bad in t for bad in ("packing", "manifest", "label", "invoice"))
 
+
+def _trigger_export_and_download(page: Any, export_url: str, notifications_url: str, download_dir: Path, tag: str) -> Path:
+    """Navigate to an OMSGuru orders tab, click Export, and fetch the export via context HTTP API."""
     page.goto(export_url, wait_until="domcontentloaded", timeout=60000)
     export_btn = page.locator("#exportOrders a, a[title='Export Orders']").first
     export_btn.wait_for(state="visible", timeout=30000)
 
-    # Record existing download hrefs before triggering so we grab the newly created one
+    # Record existing download hrefs before triggering so we grab ONLY the newly created export link
     page.goto(notifications_url, wait_until="domcontentloaded", timeout=60000)
     prev_hrefs = {
         a.get_attribute("href")
@@ -234,36 +240,65 @@ def _trigger_export_and_download(page: Any, export_url: str, notifications_url: 
     export_btn.click()
     page.wait_for_timeout(3000)
 
-    download_link = None
+    target_href: str | None = None
     for attempt in range(24):
         page.goto(notifications_url, wait_until="domcontentloaded", timeout=60000)
-        for a in page.locator("a[href*='/orders/download/']").all():
-            href = a.get_attribute("href")
-            if href and href not in prev_hrefs and a.is_visible():
-                download_link = a
+        rows = page.evaluate(
+            """() => Array.from(document.querySelectorAll('table tbody tr, .list-group-item')).slice(0, 25).map(row => {
+              const a = row.querySelector('a[href*="/orders/download/"]');
+              if (!a) return null;
+              return {
+                txt: (row.innerText || '').replace(/\\s+/g, ' ').trim(),
+                href: a.getAttribute('href') || ''
+              };
+            }).filter(Boolean)"""
+        )
+        for row in rows:
+            href = (row.get("href") or "").strip()
+            txt = row.get("txt") or ""
+            if href and href not in prev_hrefs and _is_export_notification(txt):
+                target_href = href
                 break
-        if download_link is not None:
+        if target_href:
             break
         if attempt >= 4:
-            unseen = page.locator("tr:has-text('Unseen') a[href*='/orders/download/']").first
-            if unseen.count() > 0 and unseen.is_visible():
-                download_link = unseen
-                break
+            for row in rows:
+                href = (row.get("href") or "").strip()
+                txt = row.get("txt") or ""
+                if href and "unseen" in txt.lower() and _is_export_notification(txt):
+                    target_href = href
+                    break
+        if target_href:
+            break
         page.wait_for_timeout(5000)
 
-    if download_link is None:
+    if not target_href:
         raise RuntimeError(f"Timed out waiting for OMSGuru Export notification link ({tag}).")
 
-    try:
-        with page.expect_download(timeout=120000) as download_info:
-            download_link.click()
-        download = download_info.value
-        dest = download_dir / f"{tag}_{download.suggested_filename or 'order_info.csv.zip'}"
-        download.save_as(str(dest))
-        print(f"Downloaded OMSGuru {tag} export: {dest}")
-        return dest
-    except PlaywrightTimeoutError as exc:
-        raise RuntimeError(f"Timed out waiting for OMSGuru {tag} download: {exc}") from exc
+    full_url = urllib.parse.urljoin(OMSGURU_BASE_URL + "/", target_href)
+    last_err: Exception | None = None
+    for dl_try in range(2):
+        try:
+            resp = page.context.request.get(full_url, timeout=120000)
+            if not resp.ok:
+                raise RuntimeError(f"HTTP {resp.status} downloading {full_url}")
+            body = resp.body()
+            if not body:
+                raise RuntimeError(f"Empty export body from {full_url}")
+            cd = resp.headers.get("content-disposition", "") if resp.headers else ""
+            m_fn = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', cd, re.I)
+            raw_fn = m_fn.group(1).strip() if m_fn else ("order_info.csv.zip" if body[:2] == b"PK" else "order_info.csv")
+            safe_fn = re.sub(r'[<>:"/\\|?*]+', "_", Path(raw_fn).name) or "order_info.csv.zip"
+            dest = download_dir / f"{tag}_{safe_fn}"
+            dest.write_bytes(body)
+            print(f"Downloaded OMSGuru {tag} export ({len(body)} bytes): {dest}")
+            return dest
+        except Exception as exc:
+            last_err = exc
+            print(f"[WARN] OMSGuru {tag} download attempt {dl_try + 1} failed ({exc}); retrying...")
+            time.sleep(2.0)
+
+    raise RuntimeError(f"Failed downloading OMSGuru {tag} export after 2 attempts: {last_err}")
 
 
 def fetch_omsguru_exports(

@@ -40,7 +40,7 @@ def main() -> None:
     py = sys.executable
     steps = [
         ("OMSGuru", [py, str(SCRAPER_DIR / "sync_oms.py"), "--days", str(days)]),
-        ("Amazon SC", [py, str(SCRAPER_DIR / "sync_amazon_sc.py"), "--days", "3", "--max-orders", "200"]),
+        ("Amazon SC", [py, str(SCRAPER_DIR / "sync_amazon_sc.py"), "--days", "3", "--max-orders", "500"]),
         ("Flipkart", [py, str(SCRAPER_DIR / "sync_flipkart.py")]),
     ]
     for label, cmd in steps:

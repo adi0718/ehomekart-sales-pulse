@@ -465,6 +465,10 @@ def open_portal_context(
                             marker.write_text(str(time.time()), encoding="utf-8")
                     except Exception as exc:
                         print(f"Note: could not sync newer cloud cookies into {profile_name}: {exc}")
+            try:
+                setattr(context, "_ehk_cloud_loaded_ts", float(cloud_ts) if client is not None and cloud_object_name else 0.0)
+            except Exception:
+                pass
             return None, context, f"office-profile:{profile_name}", profile_dir
         except Exception as exc:
             lock.release()
@@ -488,6 +492,12 @@ def open_portal_context(
     if user_agent:
         ctx_opts["user_agent"] = user_agent
     context = browser.new_context(**ctx_opts)
+    try:
+        client = _get_supabase_client()
+        loaded_ts = _get_cloud_object_updated_ts(client, cloud_object_name) if (client is not None and cloud_object_name) else 0.0
+        setattr(context, "_ehk_cloud_loaded_ts", float(loaded_ts))
+    except Exception:
+        pass
     return browser, context, source, None
 
 
@@ -502,6 +512,21 @@ def close_portal_context(
     allow_ephemeral_persist: bool = False,
 ) -> None:
     can_persist = persist_cloud and cloud_object_name and (profile_dir is not None or allow_ephemeral_persist or os.name != "nt")
+    if can_persist:
+        try:
+            loaded_ts = float(getattr(context, "_ehk_cloud_loaded_ts", 0.0) or 0.0)
+            if loaded_ts > 0:
+                client = _get_supabase_client()
+                if client is not None:
+                    cur_cloud_ts = _get_cloud_object_updated_ts(client, cloud_object_name)
+                    if cur_cloud_ts > loaded_ts + 2.0:
+                        print(
+                            f"Skipping {cloud_object_name} upload: cloud session is newer than run start "
+                            "(preserving Phone/Web Re-Login cookies)."
+                        )
+                        can_persist = False
+        except Exception:
+            pass
     if can_persist:
         try:
             saved_bytes = save_cloud_session(cloud_object_name, context.storage_state(), domain_filter=domain_filter)

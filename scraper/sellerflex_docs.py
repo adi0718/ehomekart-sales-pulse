@@ -230,6 +230,12 @@ def fetch_missing_sellerflex_docs(
                     return result
                 raise
 
+            deduped_rows: dict[str, dict[str, str]] = {}
+            for r in sf_rows:
+                rsid = (r.get("shipment_id") or "").strip()
+                if rsid and rsid not in deduped_rows:
+                    deduped_rows[rsid] = r
+            sf_rows = list(deduped_rows.values())
             result["sf_rows"] = sf_rows
             result["sf_total"] = len(sf_rows)
 
@@ -320,6 +326,16 @@ def fetch_missing_sellerflex_docs(
                         zpl_text = str(lbl_payload.get("printableShipLabel") or "").strip()
 
                     if zpl_text:
+                        save_channel_doc(
+                            channel_label,
+                            f"{picklist_name}_SellerFlex_{sid}_{sku_safe}_ShippingLabel.zpl",
+                            zpl_text.encode("utf-8"),
+                            date_ist=date_ist,
+                            run_tag=run_tag,
+                            batch_id=picklist_name,
+                            source="sellerflex_fallback",
+                            sids=[sid],
+                        )
                         try:
                             lbl_pdf = _zpl_to_pdf(zpl_text)
                             pg_cnt = count_pdf_pages(lbl_pdf)
@@ -336,16 +352,6 @@ def fetch_missing_sellerflex_docs(
                             result["saved_paths"].append(out_lbl)
                             result["fetched_labels"] += max(1, pg_cnt)
                         except Exception as exc:
-                            save_channel_doc(
-                                channel_label,
-                                f"{picklist_name}_SellerFlex_{sid}_{sku_safe}_ShippingLabel.zpl",
-                                zpl_text.encode("utf-8"),
-                                date_ist=date_ist,
-                                run_tag=run_tag,
-                                batch_id=picklist_name,
-                                source="sellerflex_fallback",
-                                sids=[sid],
-                            )
                             result["errors"].append(f"{sid} ({sku_safe}) label PDF convert failed: {exc}")
                     else:
                         err_detail = captured.get("label_err") or "Seller Flex did not return shipping label data."

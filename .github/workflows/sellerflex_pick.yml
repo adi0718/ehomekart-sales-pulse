@@ -2,8 +2,8 @@ name: eHomeKart Seller Flex Picklist Bot
 
 on:
   schedule:
-    # Refresh Seller Flex Dry-Run KPI counts every 30 mins (8:30 AM - 11:00 PM IST = 03:00 - 17:30 UTC)
-    - cron: '0,30 3-17 * * *'
+    # Refresh Seller Flex Dry-Run KPI counts every 30 mins staggered off :00/:30 (8:30 AM - 11:00 PM IST)
+    - cron: '12,42 3-17 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -33,7 +33,7 @@ on:
         type: boolean
 
 concurrency:
-  group: sellerflex-pick-bot
+  group: ehk-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'sched' }}
   cancel-in-progress: false
 
 jobs:

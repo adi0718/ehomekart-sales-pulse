@@ -9,6 +9,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
@@ -31,9 +32,10 @@ _FEED_MARKER = "--- ROLLING RUN FEED (NEWEST FIRST, MAX 30) ---"
 _MAX_LOG_ENTRIES = 30
 _MAX_LOG_BYTES = 120 * 1024
 _RUN_RECORDS: list[dict[str, Any]] = []
+CHILD_TIMEOUT_SEC = int(os.getenv("CHILD_TIMEOUT_SEC", "420") or "420")
 
 
-def _run_py(script_name: str, args: list[str]) -> int:
+def _run_py(script_name: str, args: list[str], *, timeout_sec: int | None = None) -> int:
     cmd = [sys.executable, str(SCRAPER_DIR / script_name), *args]
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
@@ -42,6 +44,7 @@ def _run_py(script_name: str, args: list[str]) -> int:
     print("+", cmd_str, flush=True)
 
     t0 = time.time()
+    eff_timeout = max(30, int(timeout_sec if timeout_sec is not None else CHILD_TIMEOUT_SEC))
     tail_buf: deque[str] = deque(maxlen=40)
     proc = subprocess.Popen(
         cmd,
@@ -54,7 +57,10 @@ def _run_py(script_name: str, args: list[str]) -> int:
         errors="replace",
         bufsize=1,
     )
-    if proc.stdout is not None:
+
+    def _drain_stdout() -> None:
+        if proc.stdout is None:
+            return
         for raw_line in proc.stdout:
             try:
                 sys.stdout.write(raw_line)
@@ -65,7 +71,24 @@ def _run_py(script_name: str, args: list[str]) -> int:
             stripped = raw_line.rstrip("\r\n")
             if stripped.strip():
                 tail_buf.append(stripped)
-    rc = proc.wait()
+
+    reader_t = threading.Thread(target=_drain_stdout, daemon=True)
+    reader_t.start()
+    try:
+        rc = proc.wait(timeout=eff_timeout)
+    except subprocess.TimeoutExpired:
+        print(f"TIMEOUT: {script_name} exceeded {eff_timeout}s; terminating child process.", flush=True)
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+        tail_buf.append(f"TIMEOUT: {script_name} killed after {eff_timeout}s")
+        rc = 124
+    reader_t.join(timeout=3.0)
     _RUN_RECORDS.append(
         {
             "script": script_name,
@@ -257,7 +280,7 @@ def _cleanup_temp_files() -> None:
             pass
 
 
-def _log_oms_expiry_throttled() -> None:
+def _log_sync_failure_throttled(summary: str, *, action: str = "Sync Failed") -> None:
     try:
         from supabase import create_client
 
@@ -279,7 +302,7 @@ def _log_oms_expiry_throttled() -> None:
             dt_prev = datetime.fromisoformat(str(latest[0]["run_at"]).replace("Z", "+00:00"))
             if datetime.now(timezone.utc) - dt_prev < timedelta(hours=2):
                 return
-        ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        ist = datetime.now(IST)
         c.table("ads_budget_logs").insert(
             {
                 "run_at": datetime.now(timezone.utc).isoformat(),
@@ -287,15 +310,37 @@ def _log_oms_expiry_throttled() -> None:
                 "account_name": "OMSGuru",
                 "mode": "oms_alert",
                 "rule_label": "OMSGuru Sync Alert",
-                "budget_action": "Session Expired",
+                "budget_action": action,
                 "campaigns_count": 0,
                 "status": "error",
-                "message": "OMSGuru session expired — open Phone Re-Login -> OMSGuru to sign in.",
+                "message": summary[:450],
                 "dry_run": False,
             }
         ).execute()
+        try:
+            from notify_ntfy import send_ntfy_card
+
+            send_ntfy_card(
+                title=f"Sales Sync Alert: {action}",
+                subtitle="Background sync failure",
+                status="error",
+                metrics=[("Status", "ERROR")],
+                rows=[("Detail", summary[:180], "Check GitHub Actions")],
+                footer="Throttled to max once per 2 hours",
+                click_url="https://ehomekart-sales-pulse.vercel.app/",
+                priority="high",
+            )
+        except Exception:
+            pass
     except Exception as exc:
-        print(f"Note: could not log OMSGuru alert ({exc})")
+        print(f"Note: could not log sync alert ({exc})")
+
+
+def _log_oms_expiry_throttled() -> None:
+    _log_sync_failure_throttled(
+        "OMSGuru session expired — open Phone Re-Login -> OMSGuru to sign in.",
+        action="Session Expired",
+    )
 
 
 def job_sellerflex() -> int:
@@ -336,7 +381,7 @@ def job_ads() -> int:
 
         rc = _run_py("ads_budget_bot.py", args)
         if rc == 0 and not dry_run:
-            sc_rc = _run_py("sync_amazon_sc.py", ["--days", "3", "--max-orders", "200"])
+            sc_rc = _run_py("sync_amazon_sc.py", ["--days", "3", "--max-orders", "500"])
             if sc_rc != 0:
                 print(f"[WARN] Seller Central sync exited with {sc_rc} (non-fatal)")
         return rc
@@ -352,7 +397,7 @@ def job_oms() -> int:
 
         if input_days:
             days = input_days
-        elif schedule_expr == "0 20,22,0,2 * * *":
+        elif schedule_expr in ("0 20,22,0,2 * * *", "7 20,22,0,2 * * *"):
             days = "7"
         else:
             days = "1"
@@ -369,7 +414,7 @@ def job_oms() -> int:
                 _log_oms_expiry_throttled()
 
         if ev_name == "workflow_dispatch":
-            sc_rc = _run_py("sync_amazon_sc.py", ["--days", "3", "--max-orders", "200"])
+            sc_rc = _run_py("sync_amazon_sc.py", ["--days", "3", "--max-orders", "500"])
             if sc_rc != 0:
                 print(f"[WARN] Manual Seller Central sync exited with {sc_rc}")
 
@@ -377,8 +422,13 @@ def job_oms() -> int:
         if fk_rc != 0:
             print(f"[WARN] Flipkart sync exited with {fk_rc}")
 
-        # Keep job green if at least one marketplace succeeded (unless scheduled slot execution failed)
-        if oms_rc != 0 and fk_rc != 0:
+        failed_parts: list[str] = []
+        if oms_rc != 0:
+            failed_parts.append(f"OMSGuru (exit {oms_rc})")
+        if fk_rc != 0:
+            failed_parts.append(f"Flipkart (exit {fk_rc})")
+        if failed_parts:
+            _log_sync_failure_throttled(f"Sync failed for: {', '.join(failed_parts)}")
             return 1
         return sched_rc
     finally:
@@ -451,12 +501,13 @@ def _find_due_channels(cfg: dict, now_dt: datetime) -> list[tuple[str, str, str,
 
 
 def _run_scheduled_order_cycle(*, quiet_if_none: bool = False) -> int:
-    """Check due T-10m Flex prepick & channel processing slots under a non-blocking cross-process lock."""
-    ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    """Check due T-10m Flex prepick, bounded pending-sync Flex retry, & channel slots under ProfileLock."""
+    ist = datetime.now(IST)
     cfg = read_order_config()
     prepick_due = _find_due_prepick_slots(cfg, ist)
     due = _find_due_channels(cfg, ist)
-    if not prepick_due and not due:
+    pending_sync_raw = str((cfg.get("last_ran_slots") or {}).get("flex_pending_sync") or "").strip()
+    if not prepick_due and not due and not pending_sync_raw:
         if not quiet_if_none:
             print(f"No pre-pick (T-10m) or channel slot due near {ist.strftime('%H:%M IST')}. Skipping cleanly (<1s).")
         return 0
@@ -470,20 +521,61 @@ def _run_scheduled_order_cycle(*, quiet_if_none: bool = False) -> int:
 
     try:
         # Re-read config after acquiring lock so we don't repeat a slot just completed by sibling runner
-        ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        ist = datetime.now(IST)
         cfg = read_order_config()
-        prepick_due = _find_due_prepick_slots(cfg, ist)
-        due = _find_due_channels(cfg, ist)
-        if not prepick_due and not due:
-            return 0
-
-        overall_rc = 0
-        completed_updates: dict[str, str] = {}
         last_ran = dict(cfg.get("last_ran_slots") or {})
         today_str = ist.strftime("%Y-%m-%d")
+        overall_rc = 0
+
+        # Step 0: Bounded 90-min catch-up check for previously activated Seller Flex picklists not yet in OMSGuru
+        pending_sync_raw = str(last_ran.get("flex_pending_sync") or "").strip()
+        if pending_sync_raw:
+            parts = pending_sync_raw.split("|")
+            pend_token = parts[0] if len(parts) >= 1 else ""
+            pend_ts = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else int(time.time())
+            pend_cnt = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 1
+            age_sec = max(0, int(time.time()) - pend_ts)
+            if last_ran.get("flex") == pend_token and pend_token:
+                last_ran["flex_pending_sync"] = ""
+                update_last_ran_slot({"flex_pending_sync": ""})
+            elif age_sec > 90 * 60 or not pend_token.startswith(today_str):
+                print(f"[TIMEOUT] Flex pending sync '{pend_token}' ({pend_cnt} ord) exceeded 90m; clearing and alerting.")
+                last_ran["flex_pending_sync"] = ""
+                update_last_ran_slot({"flex_pending_sync": ""})
+                try:
+                    from notify_ntfy import send_ntfy_card
+
+                    send_ntfy_card(
+                        title="Flex Picklist Sync Timeout (90m)",
+                        subtitle=f"Slot {pend_token} • {pend_cnt} activated order(s)",
+                        status="error",
+                        metrics=[("Slot", pend_token), ("Activated", str(pend_cnt))],
+                        rows=[("Issue", "OMSGuru", "Picklist never appeared on OMSGuru within 90m")],
+                        footer="Open OMSGuru & Seller Flex manually to verify",
+                        click_url="https://ehomekart-sales-pulse.vercel.app/",
+                        priority="high",
+                    )
+                except Exception:
+                    pass
+            else:
+                flex_dates_arg, flex_future = _dates_dict_to_arg(((cfg.get("channels") or {}).get("flex") or {}).get("dates"))
+                print(f"[Flex Pending Sync] Fast non-blocking check for {pend_token} ({pend_cnt} ord, age={age_sec // 60}m/90m)...")
+                chk_args = ["--channel", "flex", "--dates", flex_dates_arg, "--wait-seconds", "0", "--expect-batches"]
+                if flex_future:
+                    chk_args.extend(["--future-date", flex_future])
+                chk_rc = _run_py("oms_process_orders.py", chk_args)
+                if chk_rc == 0:
+                    last_ran["flex"] = pend_token
+                    last_ran["flex_pending_sync"] = ""
+                    update_last_ran_slot({"flex": pend_token, "flex_pending_sync": ""})
+                elif chk_rc != 3:
+                    overall_rc = chk_rc
+
+        prepick_due = _find_due_prepick_slots(cfg, ist)
+        due = _find_due_channels(cfg, ist)
 
         # Phase 1: Activate Seller Flex picklist FIRST (~20s) so OMSGuru sync starts immediately in background.
-        sf_activated_slots: dict[str, float] = {}  # slot_token -> activation timestamp
+        sf_activated_slots: dict[str, tuple[float, int]] = {}  # slot_token -> (activation ts, act_cnt)
         flex_due_item = next((item for item in due if item[0] == "flex"), None)
 
         for slot_hhmm, dates_arg, future_date in prepick_due:
@@ -492,12 +584,15 @@ def _run_scheduled_order_cycle(*, quiet_if_none: bool = False) -> int:
             if sf_rc == 0:
                 prepick_token = f"{today_str} {slot_hhmm}"
                 last_ran["flex_prepick"] = prepick_token
-                completed_updates["flex_prepick"] = prepick_token
-                update_last_ran_slot({"flex_prepick": prepick_token})
                 cfg_after = read_order_config()
                 act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
+                slot_patch: dict[str, str] = {"flex_prepick": prepick_token}
                 if act_cnt > 0:
-                    sf_activated_slots[prepick_token] = time.time()
+                    pending_val = f"{prepick_token}|{int(time.time())}|{act_cnt}"
+                    last_ran["flex_pending_sync"] = pending_val
+                    slot_patch["flex_pending_sync"] = pending_val
+                    sf_activated_slots[prepick_token] = (time.time(), act_cnt)
+                update_last_ran_slot(slot_patch)
             else:
                 overall_rc = sf_rc
 
@@ -512,19 +607,21 @@ def _run_scheduled_order_cycle(*, quiet_if_none: bool = False) -> int:
                 sf_rc = _run_sellerflex_prepick(sf_dates_arg, sf_future_date)
                 if sf_rc == 0:
                     last_ran["flex_prepick"] = flex_token
-                    completed_updates["flex_prepick"] = flex_token
-                    update_last_ran_slot({"flex_prepick": flex_token})
                     cfg_after = read_order_config()
                     act_cnt = int(((cfg_after.get("kpi_snapshot") or {}).get("sellerflex") or {}).get("last_activated_count") or 0)
+                    slot_patch = {"flex_prepick": flex_token}
                     if act_cnt > 0:
-                        sf_activated_slots[flex_token] = time.time()
+                        pending_val = f"{flex_token}|{int(time.time())}|{act_cnt}"
+                        last_ran["flex_pending_sync"] = pending_val
+                        slot_patch["flex_pending_sync"] = pending_val
+                        sf_activated_slots[flex_token] = (time.time(), act_cnt)
+                    update_last_ran_slot(slot_patch)
                 else:
                     overall_rc = sf_rc
                     print(f"[WARN] On-time Seller Flex activation exited {sf_rc}; continuing ready channels first.")
 
         # Phase 2: Process all due ready channels (fc, df, flipkart) WITHOUT waiting on Seller Flex -> OMSGuru sync!
-        # Re-read schedule after Phase 1 in case another slot ticked past its minute mark during SF activation.
-        now_phase2 = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        now_phase2 = datetime.now(IST)
         due_phase2 = _find_due_channels(read_order_config(), now_phase2)
         for ch_key, slot_hhmm, dates_arg, future_date in due_phase2:
             if ch_key == "flex":
@@ -539,7 +636,6 @@ def _run_scheduled_order_cycle(*, quiet_if_none: bool = False) -> int:
             rc = _run_py("oms_process_orders.py", oms_args)
             if rc == 0:
                 last_ran[ch_key] = slot_token
-                completed_updates[ch_key] = slot_token
                 update_last_ran_slot({ch_key: slot_token})
             else:
                 overall_rc = rc
@@ -548,43 +644,51 @@ def _run_scheduled_order_cycle(*, quiet_if_none: bool = False) -> int:
         for slot_hhmm, dates_arg, future_date in prepick_due:
             prepick_token = f"{today_str} {slot_hhmm}"
             if prepick_token in sf_activated_slots and last_ran.get("flex") != prepick_token:
-                elapsed = int(time.time() - sf_activated_slots[prepick_token])
+                act_ts, _ = sf_activated_slots[prepick_token]
+                elapsed = int(time.time() - act_ts)
                 wait_rem = max(90, 420 - elapsed)
                 print(f"Checking OMSGuru for pre-picked Flex {slot_hhmm} (wait={wait_rem}s, elapsed={elapsed}s)...")
-                oms_args = ["--channel", "flex", "--dates", dates_arg, "--wait-seconds", str(wait_rem), "--refresh-sf"]
+                oms_args = [
+                    "--channel", "flex", "--dates", dates_arg,
+                    "--wait-seconds", str(wait_rem), "--refresh-sf", "--expect-batches",
+                ]
                 if future_date:
                     oms_args.extend(["--future-date", future_date])
                 oms_rc = _run_py("oms_process_orders.py", oms_args)
                 if oms_rc == 0:
                     last_ran["flex"] = prepick_token
-                    completed_updates["flex"] = prepick_token
-                    update_last_ran_slot({"flex": prepick_token})
-                else:
+                    last_ran["flex_pending_sync"] = ""
+                    update_last_ran_slot({"flex": prepick_token, "flex_pending_sync": ""})
+                elif oms_rc != 3:
                     overall_rc = oms_rc
 
         if flex_due_item:
             _, slot_hhmm, dates_arg, future_date = flex_due_item
             slot_token = f"{today_str} {slot_hhmm}"
             if last_ran.get("flex") != slot_token:
+                has_activated = slot_token in sf_activated_slots or str(last_ran.get("flex_pending_sync") or "").startswith(f"{slot_token}|")
                 if slot_token in sf_activated_slots:
-                    elapsed = int(time.time() - sf_activated_slots[slot_token])
+                    act_ts, _ = sf_activated_slots[slot_token]
+                    elapsed = int(time.time() - act_ts)
                     wait_sec = str(max(90, 420 - elapsed))
                 else:
                     wait_sec = "90"
-                print(f"Scheduled slot due: flex @ {slot_hhmm} IST (dates={dates_arg}, wait={wait_sec}s)")
+                print(f"Scheduled slot due: flex @ {slot_hhmm} IST (dates={dates_arg}, wait={wait_sec}s, expect_batches={has_activated})")
                 oms_args = ["--channel", "flex", "--dates", dates_arg, "--wait-seconds", wait_sec, "--refresh-sf"]
+                if has_activated:
+                    oms_args.append("--expect-batches")
                 if future_date:
                     oms_args.extend(["--future-date", future_date])
                 rc = _run_py("oms_process_orders.py", oms_args)
                 if rc == 0:
                     last_ran["flex"] = slot_token
-                    completed_updates["flex"] = slot_token
-                    update_last_ran_slot({"flex": slot_token})
-                else:
+                    if str(last_ran.get("flex_pending_sync") or "").startswith(f"{slot_token}|"):
+                        last_ran["flex_pending_sync"] = ""
+                        update_last_ran_slot({"flex": slot_token, "flex_pending_sync": ""})
+                    else:
+                        update_last_ran_slot({"flex": slot_token})
+                elif rc != 3:
                     overall_rc = rc
-
-        if completed_updates:
-            update_last_ran_slot(completed_updates)
 
         try:
             from drive_docs import rebuild_daily_merged_pdfs

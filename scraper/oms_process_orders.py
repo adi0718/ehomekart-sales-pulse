@@ -125,12 +125,17 @@ def _read_batch_details(page: Page, batch_id: str) -> dict[str, Any]:
           const shipmentIds = new Set();
           const readyShipmentIds = new Set();
           const newShipmentIds = new Set();
+          const sidToOrderId = {};
           for (const tr of document.querySelectorAll('table tbody tr')) {
             const t = (tr.innerText || '').replace(/\\s+/g, ' ').trim();
             const m = t.match(/SubOrderID\\s+[A-Za-z0-9]+_([A-Za-z0-9]{6,15})/);
             if (!m) continue;
             const sid = m[1];
             shipmentIds.add(sid);
+            const oidMatch = t.match(/\\b(\\d{3}-\\d{7}-\\d{7})\\b/);
+            if (oidMatch) {
+              sidToOrderId[sid] = oidMatch[1];
+            }
             if (/\\b(Ready to ship|Packed|Shipped|Dispatched)\\b/i.test(t)) {
               readyShipmentIds.add(sid);
             } else {
@@ -147,6 +152,7 @@ def _read_batch_details(page: Page, batch_id: str) -> dict[str, Any]:
             shipmentIds: Array.from(shipmentIds),
             readyShipmentIds: Array.from(readyShipmentIds),
             newShipmentIds: Array.from(newShipmentIds),
+            sidToOrderId,
             statusLine: stMatches ? stMatches.join(', ') : '',
           };
         }"""
@@ -331,21 +337,31 @@ def _bulk_submit_until_settled(
     return total_submitted, latest_status
 
 
-def _extract_ids_in_pdf(pdf_path: Path, candidate_sids: set[str]) -> tuple[bool, set[str]]:
-    """Return (has_searchable_text, matched_sids) for a saved PDF."""
+def _extract_ids_in_pdf(
+    pdf_path: Path,
+    candidate_sids: set[str],
+    sid_to_order_id: dict[str, str] | None = None,
+) -> tuple[bool, set[str], set[str]]:
+    """Return (has_searchable_text, matched_sids_or_order_ids, pure_sid_matches) for a saved PDF."""
     if not pdf_path.exists() or pdf_path.suffix.lower() != ".pdf" or not candidate_sids:
-        return False, set()
+        return False, set(), set()
     try:
         from pypdf import PdfReader  # type: ignore
 
         reader = PdfReader(io.BytesIO(pdf_path.read_bytes()))
         full_txt = "\n".join((pg.extract_text() or "") for pg in reader.pages)
         if not full_txt.strip():
-            return False, set()
-        found = {sid for sid in candidate_sids if sid in full_txt}
-        return True, found
+            return False, set(), set()
+        pure_sids = {sid for sid in candidate_sids if sid in full_txt}
+        found = set(pure_sids)
+        if sid_to_order_id:
+            for sid in candidate_sids:
+                oid = sid_to_order_id.get(sid, "")
+                if oid and oid in full_txt:
+                    found.add(sid)
+        return True, found, pure_sids
     except Exception:
-        return False, set()
+        return False, set(), set()
 
 
 def _audit_and_recover_docs(
@@ -360,6 +376,7 @@ def _audit_and_recover_docs(
     date_ist: str,
     target_drive_dir: Path,
     oms_new_shipment_ids: set[str] | None = None,
+    oms_sid_to_order_id: dict[str, str] | None = None,
     emit_packet: bool = True,
 ) -> dict[str, Any]:
     """Verify saved label/invoice docs per Shipment ID, fallback to Seller Flex if short, and emit immutable TO_PRINT delta packets."""
@@ -369,42 +386,63 @@ def _audit_and_recover_docs(
     sf_note = ""
     sf_errors: list[str] = []
     new_sids = set(oms_new_shipment_ids or set())
+    sid_oid_map = dict(oms_sid_to_order_id or {})
     final_expected = expected_orders + oms_short
 
     # Exact per-SID inspection on searchable PDFs so multi-box (2 pages for 1 order) cannot mask missing orders,
     # and 1 missing label does NOT trigger redundant downloads of all 25 shipments.
     found_lbl_sids: set[str] = set()
     found_inv_sids: set[str] = set()
+    pure_inv_sids: set[str] = set()
     lbl_text_ok = False
     inv_text_ok = False
     if oms_shipment_ids:
         for fpath in saved_files:
             nm = fpath.name.lower()
-            has_txt, sids_in_f = _extract_ids_in_pdf(fpath, oms_shipment_ids)
+            is_inv_doc = "invoice" in nm and "label" not in nm
+            is_pack_slip = "packing_slip" in nm
+            has_txt, sids_in_f, pure_in_f = _extract_ids_in_pdf(
+                fpath,
+                oms_shipment_ids,
+                sid_to_order_id=(sid_oid_map if (is_inv_doc or is_pack_slip) else None),
+            )
             if not has_txt:
                 continue
             if "shippinglabel" in nm or ("label" in nm and "invoice" not in nm):
                 lbl_text_ok = True
                 found_lbl_sids |= sids_in_f
-            elif "invoice" in nm:
+            elif is_inv_doc:
                 inv_text_ok = True
                 found_inv_sids |= sids_in_f
-            elif "packing_slip" in nm:
+                pure_inv_sids |= pure_in_f
+            elif is_pack_slip:
                 lbl_text_ok = True
                 inv_text_ok = True
                 found_lbl_sids |= sids_in_f
                 found_inv_sids |= sids_in_f
+                pure_inv_sids |= pure_in_f
 
     missing_lbl_sids: set[str] = (
         (oms_shipment_ids - found_lbl_sids)
         if (lbl_text_ok and oms_shipment_ids and found_lbl_sids)
         else (set(oms_shipment_ids) if (oms_shipment_ids and lbl_pg < max(1, final_expected)) else set())
     )
-    missing_inv_sids: set[str] = (
-        (oms_shipment_ids - found_inv_sids)
-        if (inv_text_ok and oms_shipment_ids and found_inv_sids)
-        else (set(oms_shipment_ids) if (oms_shipment_ids and inv_pg < max(1, final_expected)) else set())
-    )
+    if (
+        inv_pg >= max(1, final_expected)
+        and oms_shipment_ids
+        and (
+            not sid_oid_map
+            or (len(pure_inv_sids) < 0.25 * len(oms_shipment_ids) and len(found_inv_sids) < 0.25 * len(oms_shipment_ids))
+        )
+    ):
+        # Flex bulk Invoices.pdf often omits Shipment IDs; avoid incidental pure-SID matches forcing Seller Flex invoice recovery
+        missing_inv_sids = set()
+    else:
+        missing_inv_sids = (
+            (oms_shipment_ids - found_inv_sids)
+            if (inv_text_ok and oms_shipment_ids and found_inv_sids)
+            else (set(oms_shipment_ids) if (oms_shipment_ids and inv_pg < max(1, final_expected)) else set())
+        )
 
     is_flex = "flex" in channel_label.lower()
     needs_sf_fallback = is_flex and batch_name.upper().startswith("P") and (
@@ -960,6 +998,7 @@ def _select_specific_ids_and_submit(
     target_ids: set[str],
     action_value: str,
     skipped_out: list[str] | None = None,
+    modal_msg_out: list[str] | None = None,
 ) -> int:
     _maximize_page_size(page)
     checked = 0
@@ -974,7 +1013,11 @@ def _select_specific_ids_and_submit(
     if checked == 0:
         return 0
     page.wait_for_timeout(400)
-    _click_bulk_action_and_confirm(page, action_value, skipped_out=skipped_out)
+    msg = _click_bulk_action_and_confirm(page, action_value, skipped_out=skipped_out)
+    if modal_msg_out is not None and msg:
+        modal_msg_out.append(msg)
+    if msg.startswith(("MISSING_DIMENSIONS:", "ERROR:", "SKIPPED_ALL_MISSING_DIMS:")):
+        return 0
     return checked
 
 
@@ -1017,10 +1060,12 @@ def process_channel_orders(
         print(f"Loaded OMSGuru session from {source}")
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.on("dialog", lambda d: d.accept())
+        logged_in_ok = True
 
         try:
             rows = _scan_channel_rows(page, "newOrders", channel_id)
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
+                logged_in_ok = False
                 _log_process_run(
                     channel_label=channel_label,
                     action="Session Expired",
@@ -1106,12 +1151,30 @@ def process_channel_orders(
                 page.wait_for_timeout(1500)
                 target_set = set(matched_ids)
                 skipped_ch_orders: list[str] = []
+                pack_msgs: list[str] = []
                 packed_cnt = _select_specific_ids_and_submit(
                     page,
                     target_set,
                     "Pack Orders",
                     skipped_out=skipped_ch_orders,
+                    modal_msg_out=pack_msgs,
                 )
+                pack_err = next(
+                    (m for m in pack_msgs if m.startswith(("MISSING_DIMENSIONS:", "ERROR:", "SKIPPED_ALL_MISSING_DIMS:"))),
+                    "",
+                )
+                if pack_err or packed_cnt <= 0:
+                    err_detail = pack_err or "Pack Orders did not submit any matched rows."
+                    print(f"[FAST_FAIL] {channel_label} Pack Orders aborted: {err_detail}")
+                    _log_process_run(
+                        channel_label=channel_label,
+                        action="Pack Failed",
+                        count=0,
+                        status="error",
+                        message=f"{channel_label} [{dates_desc}]: {err_detail}"[:450],
+                        dry_run=dry_run,
+                    )
+                    return 1
                 print(f"Submitted Pack Orders for {packed_cnt} {channel_label} order(s); waiting for Pack/Batch sync...")
 
                 new_batch_id = ""
@@ -1157,8 +1220,14 @@ def process_channel_orders(
                 pack_url = f"{OMS_BASE}/orders/packOrders?filter={pack_filter_qs}"
                 page.goto(pack_url, wait_until="domcontentloaded", timeout=35000)
                 page.wait_for_timeout(1500)
-                disp_cnt = _select_specific_ids_and_submit(page, target_set, "Dispatch Orders")
-                if disp_cnt > 0:
+                disp_msgs: list[str] = []
+                disp_cnt = _select_specific_ids_and_submit(
+                    page, target_set, "Dispatch Orders", modal_msg_out=disp_msgs
+                )
+                disp_err = next((m for m in disp_msgs if m.startswith(("MISSING_DIMENSIONS:", "ERROR:"))), "")
+                if disp_err:
+                    print(f"[FAST_FAIL] {channel_label} Dispatch Orders error: {disp_err}")
+                if disp_cnt > 0 and not disp_err:
                     print(f"Submitted Dispatch Orders for {disp_cnt} {channel_label} order(s) (pack_done={pack_done})...")
                     deadline_d = time.time() + 45
                     while time.time() < deadline_d:
@@ -1234,7 +1303,7 @@ def process_channel_orders(
 
                 need_channel_audit = True
                 expected_unique = _extract_status_count(post_status, len(matched_ids))
-                ch_ready_ok = "ready to ship" in post_status.lower() or "packed" in post_status.lower() or disp_cnt > 0
+                ch_ready_ok = bool(re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I))
         finally:
             close_portal_context(
                 browser,
@@ -1242,7 +1311,7 @@ def process_channel_orders(
                 cloud_object_name=OMS_OBJECT_NAME,
                 domain_filter="omsguru",
                 profile_dir=profile_dir,
-                persist_cloud=(not dry_run and not bool(recover_ids)),
+                persist_cloud=(logged_in_ok and not dry_run and not bool(recover_ids)),
             )
 
     if recover_ids:
@@ -1430,12 +1499,14 @@ def process_batch_id(
         print(f"Loaded OMSGuru session from {source}")
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.on("dialog", lambda d: d.accept())
+        logged_in_ok = True
 
         try:
             # 1) Inspect batch details first
             page.goto(f"{OMS_BASE}/invoice_pack_logs/view/{batch_id}", wait_until="domcontentloaded", timeout=35000)
             page.wait_for_timeout(1500)
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
+                logged_in_ok = False
                 print("SESSION_EXPIRED: OMSGuru redirected to login.")
                 _log_process_run(
                     channel_label=channel_label,
@@ -1454,6 +1525,7 @@ def process_batch_id(
             oms_short = int(batch_meta.get("shortCount") or 0)
             oms_shipment_ids: set[str] = set(batch_meta.get("readyShipmentIds") or batch_meta.get("shipmentIds") or [])
             oms_new_shipment_ids: set[str] = set(batch_meta.get("newShipmentIds") or [])
+            oms_sid_to_order_id: dict[str, str] = dict(batch_meta.get("sidToOrderId") or {})
             audit_result: dict[str, Any] = {"ok": False, "expected": 0, "label_pages": 0, "invoice_pages": 0, "summary": ""}
 
             # 2) Check New Orders & Packed Orders filtered by this batch
@@ -1539,7 +1611,7 @@ def process_batch_id(
                     pass
                 is_dispatch_only = True
                 should_audit_batch = True
-                batch_ready_ok = "ready to ship" in post_status.lower() or "packed" in post_status.lower()
+                batch_ready_ok = bool(re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I))
             else:
                 if dry_run:
                     _log_process_run(
@@ -1565,7 +1637,7 @@ def process_batch_id(
                         "Pack Orders",
                         batch_id,
                         batch_name,
-                        r"\bNew\s*:\s*[1-9]",
+                        r"\b(?:New|Processing|In Progress)\s*:\s*[1-9]",
                         max_wait_sec=22,
                         skipped_out=skipped_batch_orders,
                     )
@@ -1597,6 +1669,8 @@ def process_batch_id(
                         oms_short = int(post_det.get("shortCount") or oms_short)
                         oms_shipment_ids = set(post_det.get("readyShipmentIds") or post_det.get("shipmentIds") or oms_shipment_ids)
                         oms_new_shipment_ids = set(post_det.get("newShipmentIds") or [])
+                        if isinstance(post_det.get("sidToOrderId"), dict):
+                            oms_sid_to_order_id.update(post_det["sidToOrderId"])
                     except Exception:
                         pass
 
@@ -1624,7 +1698,7 @@ def process_batch_id(
                 except Exception:
                     pass
                 should_audit_batch = True
-                batch_ready_ok = "ready to ship" in post_status.lower() or "packed" in post_status.lower()
+                batch_ready_ok = bool(re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I))
         finally:
             close_portal_context(
                 browser,
@@ -1632,7 +1706,7 @@ def process_batch_id(
                 cloud_object_name=OMS_OBJECT_NAME,
                 domain_filter="omsguru",
                 profile_dir=profile_dir,
-                persist_cloud=not dry_run,
+                persist_cloud=(logged_in_ok and not dry_run),
             )
 
     if not should_audit_batch:
@@ -1649,6 +1723,7 @@ def process_batch_id(
         date_ist=day_str,
         target_drive_dir=target_drive_dir,
         oms_new_shipment_ids=oms_new_shipment_ids,
+        oms_sid_to_order_id=oms_sid_to_order_id,
         emit_packet=(defer_emit_collector is None),
     )
     saved_files = audit_result["saved_files"]
@@ -1695,7 +1770,7 @@ def process_batch_id(
     except Exception as exc:
         print(f"Note: ntfy card skipped ({exc})")
 
-    return 0 if audit_result.get("ok") else 1
+    return 0 if ok_batch else 1
 
 
 def main() -> None:
@@ -1713,6 +1788,11 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--wait-seconds", type=int, default=0, help="Wait up to N seconds for newly activated Flex batch")
     parser.add_argument("--refresh-sf", action="store_true", help="Hard-refresh Seller Flex /pick alongside OMSGuru while waiting")
+    parser.add_argument(
+        "--expect-batches",
+        action="store_true",
+        help="Exit 3 (PENDING_SYNC) if --channel flex finds 0 pending batches and none were cooled down",
+    )
     args = parser.parse_args()
 
     batch_run_tag = make_run_timestamp(now_ist())
@@ -1843,14 +1923,26 @@ def main() -> None:
                         if cooled_skipped
                         else ""
                     )
-                    _log_process_run(
-                        channel_label="Amazon Flex",
-                        action="0 pending batches",
-                        count=0,
-                        status="no_action",
-                        message=f"Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found.{skip_note}",
-                        dry_run=args.dry_run,
-                    )
+                    if args.expect_batches and not cooled_skipped:
+                        print("PENDING_SYNC: Activated Flex picklist not yet visible in OMSGuru (exit 3).")
+                        _log_process_run(
+                            channel_label="Amazon Flex",
+                            action="Pending OMSGuru Sync",
+                            count=0,
+                            status="no_action",
+                            message="Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found yet (retrying bounded check).",
+                            dry_run=args.dry_run,
+                        )
+                        overall_rc = 3
+                    else:
+                        _log_process_run(
+                            channel_label="Amazon Flex",
+                            action="0 pending batches",
+                            count=0,
+                            status="no_action",
+                            message=f"Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found.{skip_note}",
+                            dry_run=args.dry_run,
+                        )
                 else:
                     collector: list[Path] | None = [] if len(batches) > 1 else None
                     for b in batches:
