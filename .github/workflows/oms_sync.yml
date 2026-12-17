@@ -1,13 +1,14 @@
 name: eHomeKart OMSGuru Sync
 
 on:
-  schedule:
-    # Daytime IST (9:00 AM - 1:00 AM IST = 03:30 - 19:30 UTC): every 10 mins staggered off :00/:30 (--days 1)
-    - cron: '37-59/10 3 * * *'
-    - cron: '7-59/10 4-18 * * *'
-    - cron: '7,17,27 19 * * *'
-    # Nighttime IST (1:00 AM - 9:00 AM IST = 19:30 - 03:30 UTC): every 2 hours staggered (--days 7)
-    - cron: '7 20,22,0,2 * * *'
+  # Paused in favor of local ops_worker.py periodic syncs; workflow_dispatch remains active as cloud fallback.
+  # schedule:
+  #   # Daytime IST (9:00 AM - 1:00 AM IST = 03:30 - 19:30 UTC): every 10 mins staggered off :00/:30 (--days 1)
+  #   - cron: '37-59/10 3 * * *'
+  #   - cron: '7-59/10 4-18 * * *'
+  #   - cron: '7,17,27 19 * * *'
+  #   # Nighttime IST (1:00 AM - 9:00 AM IST = 19:30 - 03:30 UTC): every 2 hours staggered (--days 7)
+  #   - cron: '7 20,22,0,2 * * *'
   workflow_dispatch:
     inputs:
       days:

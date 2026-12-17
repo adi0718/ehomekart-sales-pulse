@@ -1,4 +1,4 @@
-import { BUCKET_NAME, getSupabaseEnv, verifyAuthorizedUser } from './_auth.js';
+import { BUCKET_NAME, getSupabaseEnv, readBucketJson, verifyAuthorizedUser } from './_auth.js';
 
 const GITHUB_REPO = 'adi0718/ehomekart-sales-pulse';
 
@@ -122,10 +122,31 @@ export default async function handler(req, res) {
     return res.status(200).json({
       hasServiceKey: true,
       hasGithubPat: Boolean(githubPat),
+      isOwner: Boolean(auth.isOwner),
+    });
+  }
+
+  if (action === 'get_relogin_link') {
+    if (!auth.isOwner) {
+      return res.status(403).json({ error: 'Restricted to account owner.' });
+    }
+    const data = await readBucketJson(supabaseUrl, serviceKey, `relogin_active_${service}.json`, null);
+    const expiresMs = data?.expires_at ? new Date(data.expires_at).getTime() : 0;
+    const isUnexpired = !data?.expires_at || (!Number.isNaN(expiresMs) && expiresMs > Date.now());
+    const active = Boolean(data?.active && data?.vnc_url && isUnexpired);
+    return res.status(200).json({
+      active,
+      service,
+      vncUrl: active ? String(data.vnc_url) : null,
+      vncPass: active ? String(data.vnc_pass || '') : null,
+      expiresAt: active ? data.expires_at || null : null,
     });
   }
 
   if (action === 'start_cloud_relogin') {
+    if (!auth.isOwner) {
+      return res.status(403).json({ error: 'Only the account owner can start a cloud re-login browser.' });
+    }
     if (!githubPat) {
       return res.status(503).json({
         error: 'MISSING_GITHUB_PAT',
@@ -146,6 +167,9 @@ export default async function handler(req, res) {
   }
 
   if (action === 'upload_cookies') {
+    if (!auth.isOwner) {
+      return res.status(403).json({ error: 'Only the account owner can upload session cookies.' });
+    }
     let parsed;
     try {
       parsed = typeof body.rawJson === 'string' ? JSON.parse(body.rawJson) : body.rawJson;
@@ -222,7 +246,10 @@ export default async function handler(req, res) {
     let triggered = false;
     if (githubPat) {
       if (service === 'amazon') {
-        triggered = await triggerGithubWorkflow(githubPat, 'amazon_ads_budget.yml', { mode: 'auto' });
+        triggered = await triggerGithubWorkflow(githubPat, 'amazon_ads_budget.yml', {
+          mode: 'auto',
+          dry_run: 'true',
+        });
       } else if (service === 'sellerflex') {
         triggered = await triggerGithubWorkflow(githubPat, 'sellerflex_pick.yml', { dry_run: 'true' });
       } else {

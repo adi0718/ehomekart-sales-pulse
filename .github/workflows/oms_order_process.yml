@@ -1,9 +1,10 @@
 name: eHomeKart Order Processing Bot
 
 on:
-  schedule:
-    # 5-min IST slot checker staggered off :00/:30 (8:30 AM - 10:30 PM IST = 03:00 - 17:00 UTC)
-    - cron: '2-59/5 3-17 * * *'
+  # Paused in favor of local ops_worker.py slot planner (public.ops_schedule); workflow_dispatch remains active as cloud fallback.
+  # schedule:
+  #   # 5-min IST slot checker staggered off :00/:30 (8:30 AM - 10:30 PM IST = 03:00 - 17:00 UTC)
+  #   - cron: '2-59/5 3-17 * * *'
   workflow_dispatch:
     inputs:
       channel:

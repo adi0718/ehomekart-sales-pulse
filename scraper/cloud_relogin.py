@@ -45,7 +45,37 @@ def _supabase_client():
     return create_client(url, key)
 
 
-def _insert_waiting_log(client, service: str, vnc_url: str, vnc_pass: str) -> int | None:
+def _write_relogin_link_state(client, service: str, payload_dict: dict) -> None:
+    import json
+
+    obj_name = f"relogin_active_{service}.json"
+    raw = json.dumps(payload_dict, separators=(",", ":")).encode("utf-8")
+    try:
+        buckets = [b.name for b in client.storage.list_buckets()]
+        if "bot-sessions" not in buckets:
+            client.storage.create_bucket("bot-sessions", options={"public": False})
+        client.storage.from_("bot-sessions").upload(
+            obj_name,
+            raw,
+            {"content-type": "application/json", "upsert": "true"},
+        )
+    except Exception as exc:
+        print(f"Note: could not update {obj_name}: {exc}")
+
+
+def _clear_relogin_link_state(client, service: str) -> None:
+    _write_relogin_link_state(
+        client,
+        service,
+        {
+            "active": False,
+            "service": service,
+            "cleared_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+
+
+def _insert_waiting_log(client, service: str) -> int | None:
     dt = datetime.now(IST)
     account_name, label, target_name = SERVICE_META.get(service, SERVICE_META["amazon"])
     res = (
@@ -57,10 +87,10 @@ def _insert_waiting_log(client, service: str, vnc_url: str, vnc_pass: str) -> in
                 "account_name": account_name,
                 "mode": "relogin",
                 "rule_label": label,
-                "budget_action": vnc_url,
+                "budget_action": "Waiting for owner cloud login",
                 "campaigns_count": 0,
                 "status": "waiting_login",
-                "message": f"Tap 'Open {target_name} Login' within 4 mins & sign in (Code: {vnc_pass}).",
+                "message": f"Cloud {target_name} login browser active (owner-only link).",
                 "dry_run": False,
             }
         )
@@ -123,8 +153,21 @@ def main() -> None:
 
     vnc_url = f"{tunnel_url}/mobile.html?password={vnc_pass}"
     client = _supabase_client()
-    row_id = _insert_waiting_log(client, service, vnc_url, vnc_pass or "none")
-    print(f"Posted {service} Phone Cloud Login link to ads_budget_logs id={row_id} ({tunnel_url})")
+    now_utc = datetime.now(timezone.utc)
+    _write_relogin_link_state(
+        client,
+        service,
+        {
+            "active": True,
+            "service": service,
+            "vnc_url": vnc_url,
+            "vnc_pass": vnc_pass or "",
+            "created_at": now_utc.isoformat(),
+            "expires_at": (now_utc + timedelta(seconds=timeout_sec)).isoformat(),
+        },
+    )
+    row_id = _insert_waiting_log(client, service)
+    print(f"Posted {service} owner-only relogin state + safe status row id={row_id}")
 
     if service == "omsguru":
         start_url, obj_name, dom_filter = OMSGURU_URL, OMS_OBJECT_NAME, "omsguru"
@@ -230,6 +273,8 @@ def main() -> None:
     except Exception as exc:
         _finalize_log(client, row_id, service, "error", "Phone Login Failed", str(exc)[:350])
         raise
+    finally:
+        _clear_relogin_link_state(client, service)
 
 
 if __name__ == "__main__":

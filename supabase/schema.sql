@@ -123,6 +123,7 @@ RETURNS BOOLEAN
 LANGUAGE SQL
 SECURITY DEFINER
 STABLE
+SET search_path = public
 AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.allowed_users
@@ -178,6 +179,7 @@ CREATE POLICY "Allowed users update sku_catalog"
 -- 4. Explicit Role Grants (required for PostgREST / service_role & authenticated)
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 GRANT ALL ON TABLE public.oms_orders, public.sku_catalog, public.sku_mapping, public.allowed_users TO service_role;
+REVOKE ALL ON TABLE public.allowed_users FROM anon, authenticated;
 REVOKE INSERT, UPDATE, DELETE ON TABLE public.oms_orders, public.sku_mapping FROM authenticated;
 GRANT SELECT ON TABLE public.oms_orders, public.sku_mapping TO authenticated;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.sku_catalog TO authenticated;
@@ -197,13 +199,14 @@ DROP POLICY IF EXISTS "Authenticated upload access for sku-images" ON storage.ob
 CREATE POLICY "Authenticated upload access for sku-images"
     ON storage.objects FOR INSERT
     TO authenticated
-    WITH CHECK (bucket_id = 'sku-images');
+    WITH CHECK (bucket_id = 'sku-images' AND public.is_allowed_user());
 
 DROP POLICY IF EXISTS "Authenticated update access for sku-images" ON storage.objects;
 CREATE POLICY "Authenticated update access for sku-images"
     ON storage.objects FOR UPDATE
     TO authenticated
-    USING (bucket_id = 'sku-images');
+    USING (bucket_id = 'sku-images' AND public.is_allowed_user())
+    WITH CHECK (bucket_id = 'sku-images' AND public.is_allowed_user());
 
 -- 5. Seed Initial SKU Catalog Rows (from OMSGuru sample CSV)
 INSERT INTO public.sku_catalog (product_sku_code, display_name, category_name, image_url, unit_cogs)

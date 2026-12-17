@@ -32,6 +32,9 @@ export function resolveOrderUnitProfit(
   portalProfits: PortalProfitsData | null,
   skuCatalog: Record<string, SkuCatalogItem>
 ): { unitProfit: number; matchedSheet: boolean } {
+  if ((order.total || 0) <= 0) {
+    return { unitProfit: 0, matchedSheet: false };
+  }
   const portalKey = detectPortalKey(order.channel_name || '');
   const sheet = portalKey ? portalProfits?.portals?.[portalKey] : undefined;
 

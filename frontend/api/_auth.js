@@ -87,6 +87,9 @@ export async function verifyAuthorizedUser(req, supabaseUrl, serviceKey, { requi
   if (!user || !user.email) {
     return { ok: false, status: 401, error: 'Unauthorized. Sign in to Sales Pulse first.' };
   }
+  if (!user.email_confirmed_at) {
+    return { ok: false, status: 403, error: 'Please confirm your email address first.' };
+  }
   const email = String(user.email).trim().toLowerCase();
   if (requireOwner && email !== OWNER_EMAIL) {
     return { ok: false, status: 403, error: `Restricted to owner (${OWNER_EMAIL}).` };

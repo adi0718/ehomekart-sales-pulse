@@ -239,6 +239,16 @@ export default async function handler(req, res) {
 
     const reqData = await readBucketJson(supabaseUrl, serviceKey, ACCESS_REQUESTS_OBJECT, { requests: [] });
     const list = Array.isArray(reqData?.requests) ? reqData.requests : [];
+    const oneHourAgo = Date.now() - 60 * 60 * 1000;
+    const recentPendingCount = list.filter(
+      (r) =>
+        r.status === 'pending' &&
+        r.requestedAt &&
+        new Date(r.requestedAt).getTime() >= oneHourAgo
+    ).length;
+    if (recentPendingCount >= 10) {
+      return res.status(429).json({ error: 'Too many access requests. Try again later.' });
+    }
     const recentSame = list.find(
       (r) =>
         String(r.email || '').toLowerCase() === email &&

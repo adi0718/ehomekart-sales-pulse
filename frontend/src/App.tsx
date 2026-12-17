@@ -270,7 +270,8 @@ export function App() {
   }, [adsLogs]);
 
   const dateFilteredOrders = useMemo(() => {
-    if (datePreset === 'all') return orders;
+    const cleanOrders = orders.filter((o) => !/^S\d{2}-/i.test((o.channel_order_id || '').trim()));
+    if (datePreset === 'all') return cleanOrders;
 
     const now = new Date();
     const todayStr = getIstDateString(now);
@@ -278,7 +279,7 @@ export function App() {
     const sevenDaysAgoStr = getIstDateString(new Date(now.getTime() - 6 * 86400000));
     const thirtyDaysAgoStr = getIstDateString(new Date(now.getTime() - 29 * 86400000));
 
-    return orders.filter((o) => {
+    return cleanOrders.filter((o) => {
       if (!o.order_date) return false;
       const ordDateStr = getIstDateString(new Date(o.order_date));
       if (datePreset === 'today') return ordDateStr === todayStr;

@@ -507,6 +507,9 @@ export default async function handler(req, res) {
   const action = String(body.action || '').trim();
 
   if (action === 'save_config' || action === 'set_auto_config') {
+    if (!auth.isOwner) {
+      return res.status(403).json({ error: 'Only the account owner can modify automation schedules & date filters.' });
+    }
     const merged = await loadSplitConfig(supabaseUrl, serviceKey);
     if (body.sellerflex_dates && typeof body.sellerflex_dates === 'object') {
       merged.sellerflex_dates = { ...merged.sellerflex_dates, ...body.sellerflex_dates };
@@ -667,6 +670,9 @@ export default async function handler(req, res) {
 
   if (action === 'sellerflex_activate' || action === 'sellerflex_inspect') {
     const isDry = action === 'sellerflex_inspect';
+    if (!isDry && !auth.isOwner) {
+      return res.status(403).json({ error: 'Only the account owner can activate live Seller Flex picklists.' });
+    }
     const { dates, future_date } = datesToArg(body.sellerflex_dates);
     if (useQueue) {
       const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
@@ -876,6 +882,9 @@ export default async function handler(req, res) {
   if (action === 'ads_run') {
     const mode = ['boost', 'portfolio', 'reset'].includes(body.mode) ? body.mode : 'boost';
     const isDry = Boolean(body.dry_run);
+    if (mode === 'reset' && !isDry && !auth.isOwner) {
+      return res.status(403).json({ error: 'Only the account owner can trigger live ₹100 Midnight Ads resets.' });
+    }
     if (useQueue) {
       const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
         type: 'ads',

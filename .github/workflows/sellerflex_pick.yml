@@ -1,9 +1,10 @@
 name: eHomeKart Seller Flex Picklist Bot
 
 on:
-  schedule:
-    # Refresh Seller Flex Dry-Run KPI counts every 30 mins staggered off :00/:30 (8:30 AM - 11:00 PM IST)
-    - cron: '12,42 3-17 * * *'
+  # Paused in favor of local ops_worker.py T-10m pre-pick planner; workflow_dispatch remains active as cloud fallback.
+  # schedule:
+  #   # Refresh Seller Flex Dry-Run KPI counts every 30 mins staggered off :00/:30 (8:30 AM - 11:00 PM IST)
+  #   - cron: '12,42 3-17 * * *'
   workflow_dispatch:
     inputs:
       dry_run:

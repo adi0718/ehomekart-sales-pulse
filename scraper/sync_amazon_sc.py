@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,9 +25,10 @@ IST = ZoneInfo("Asia/Kolkata")
 SCRAPER_DIR = Path(__file__).resolve().parent
 DEFAULT_SESSION_PATH = SCRAPER_DIR / "amazon_session_slim.json"
 DEFAULT_FULL_SESSION_PATH = SCRAPER_DIR / "amazon_session.json"
+_STD_AMZ_OID_RE = re.compile(r"^\d{3}-\d{7}-\d{7}$")
 
 
-def fetch_seller_central_orders(session_path: Path, max_orders: int = 500) -> tuple[list[dict[str, Any]], bool]:
+def fetch_seller_central_orders(session_path: Path, max_orders: int = 800) -> tuple[list[dict[str, Any]], bool]:
     """Fetch Pending + All recent orders via Seller Central's /orders-api/search endpoint.
 
     Returns (orders, fetch_complete). If any API request fails or the offset cap is hit before
@@ -191,7 +193,13 @@ def transform_sc_orders(
 
     for o in raw_orders:
         oid = str(o.get("amazonOrderId") or "").strip()
-        if not oid:
+        if not oid or not _STD_AMZ_OID_RE.match(oid):
+            # Exclude Amazon FBA Removal / Disposal / MCF orders (e.g. S02-xxxxxxx-xxxxxxx)
+            continue
+
+        sales_ch = str(o.get("salesChannel") or "").strip().lower()
+        order_type_str = str(o.get("orderType") or "").strip().lower()
+        if "non-amazon" in sales_ch or "removal" in order_type_str or "disposal" in order_type_str:
             continue
 
         epoch = o.get("orderDate")
@@ -202,8 +210,13 @@ def transform_sc_orders(
             continue
 
         status = str(o.get("orderFulfillmentStatus") or "Pending").strip()
-        if status.lower() == "canceled":
+        if status.lower() in ("canceled", "cancelled"):
             status = "Cancelled"
+        if status.lower() == "shipping" and all(
+            float((it.get("unitPrice") or {}).get("Amount") or 0.0) <= 0.0
+            for it in (o.get("orderItems") or [])
+        ):
+            continue
         badges = o.get("badgeList") or []
         order_type = "COD" if "COD" in badges else "PrePaid"
         channel_name = "ARK TRADERS - Amazon Flex"
@@ -302,12 +315,14 @@ def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int, fetch_compl
             if not row["channel_sub_order_id"].startswith("AMZSC_"):
                 existing_omsguru_oids.add(row["channel_order_id"])
 
-    # Clean up AMZSC_ placeholders that are now in OMSGuru OR vanished from SC Pending/All
+    # Clean up AMZSC_ placeholders that are now in OMSGuru, vanished from SC, or are non-order removal IDs (S02-...)
     stale_amzsc_ids: list[str] = []
     for row in existing_amzsc_res.data or []:
         sub_id = row["channel_sub_order_id"]
-        oid = row["channel_order_id"]
-        if oid in existing_omsguru_oids:
+        oid = str(row.get("channel_order_id") or "")
+        if not _STD_AMZ_OID_RE.match(oid):
+            stale_amzsc_ids.append(sub_id)
+        elif oid in existing_omsguru_oids:
             stale_amzsc_ids.append(sub_id)
         elif fetch_complete and row.get("order_status") == "Pending" and sub_id not in current_sc_sub_ids:
             stale_amzsc_ids.append(sub_id)
@@ -335,6 +350,23 @@ def sync_sc_to_supabase(raw_orders: list[dict[str, Any]], days: int, fetch_compl
     if reconciled:
         print(f"Reconciled exact order_date timestamps for {reconciled} existing Amazon order(s).")
 
+    # Reconcile Cancelled status from Seller Central onto already-synced OMSGuru rows
+    sc_cancelled_oids = sorted(
+        {
+            r["channel_order_id"]
+            for r in records
+            if r.get("channel_order_id") in existing_omsguru_oids and r.get("order_status") == "Cancelled"
+        }
+    )
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for i in range(0, len(sc_cancelled_oids), 100):
+        chunk_oids = sc_cancelled_oids[i : i + 100]
+        client.table("oms_orders").update({"order_status": "Cancelled", "synced_at": now_iso}).in_(
+            "channel_order_id", chunk_oids
+        ).neq("order_status", "Cancelled").execute()
+    if sc_cancelled_oids:
+        print(f"Reconciled Cancelled status for {len(sc_cancelled_oids)} existing Amazon order(s).")
+
     to_upsert = [r for r in records if r["channel_order_id"] not in existing_omsguru_oids]
     if not to_upsert:
         print("All Seller Central orders are already covered by OMSGuru.")
@@ -355,7 +387,7 @@ def main() -> None:
     load_office_env(SCRAPER_DIR.parent / ".env")
     parser = argparse.ArgumentParser(description="Sync Amazon Seller Central orders to Supabase.")
     parser.add_argument("--days", type=int, default=3, help="Lookback days (default: 3)")
-    parser.add_argument("--max-orders", type=int, default=500, help="Max orders per query (default: 500)")
+    parser.add_argument("--max-orders", type=int, default=800, help="Max orders per query (default: 800)")
     parser.add_argument("--session", type=str, default=str(DEFAULT_SESSION_PATH))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()

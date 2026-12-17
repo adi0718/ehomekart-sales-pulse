@@ -689,7 +689,7 @@ def _planner_tick(client: Any, host: str) -> None:
             if should_enqueue:
                 sync_bucket = int(now_utc.timestamp() // cadence_sec)
                 sync_slot_key = f"sync|{sync_ch}|{sync_bucket}"
-                sync_params = {"days": "3"} if sync_ch == "amazon_sc" else ({"days": "1", "scan_counts": True} if sync_ch == "oms" else {})
+                sync_params = {"days": "3"} if sync_ch == "amazon_sc" else ({"days": "3", "scan_counts": True} if sync_ch == "oms" else {})
                 inserted_sync = _try_insert_slot_job(
                     client,
                     {

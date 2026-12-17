@@ -47,6 +47,12 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [needsVercelSetup, setNeedsVercelSetup] = useState(false);
+  const [reloginLink, setReloginLink] = useState<{
+    active: boolean;
+    vncUrl: string | null;
+    vncPass: string | null;
+    expiresAt: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (open && initialService) {
@@ -57,16 +63,17 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
       setErrorMsg(null);
       setBootingSince(null);
       setElapsedSec(0);
+      setReloginLink(null);
     }
-  }, [open]);
+  }, [open, initialService]);
 
-  // Auto-stop spinner once activeWaitingLog arrives from Supabase
+  // Auto-stop spinner once owner-only relogin link arrives from private Storage
   useEffect(() => {
-    if (activeWaitingLog && bootingSince) {
+    if (reloginLink?.active && reloginLink.vncUrl && bootingSince) {
       setBootingSince(null);
       setStatusMsg('Remote login screen is ready below! Tap Open Remote Login Screen.');
     }
-  }, [activeWaitingLog, bootingSince]);
+  }, [reloginLink, bootingSince]);
 
   // Stop spinner immediately if cloud workflow logged an error after we started booting
   useEffect(() => {
@@ -79,15 +86,41 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
     }
   }, [latestReloginError, bootingSince]);
 
-  // Poll ads_budget_logs every 2.5s while modal is open (fallback when Supabase Realtime is off)
+  // Poll owner-only relogin link & logs every 2.5s while modal is open
   useEffect(() => {
     if (!open) return;
-    onSessionUpdated();
-    const pollId = setInterval(() => {
+    let cancelled = false;
+    const pollLink = async () => {
       onSessionUpdated();
-    }, 2500);
-    return () => clearInterval(pollId);
-  }, [open, onSessionUpdated]);
+      if (!supabase) return;
+      try {
+        const { data: sData } = await supabase.auth.getSession();
+        const token = sData.session?.access_token;
+        if (!token) return;
+        const resp = await fetch('/api/amazon-session', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ action: 'get_relogin_link', service }),
+        });
+        if (!resp.ok || cancelled) return;
+        const linkData = await resp.json().catch(() => null);
+        if (!cancelled && linkData) {
+          setReloginLink(linkData.active && linkData.vncUrl ? linkData : null);
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    pollLink();
+    const pollId = setInterval(pollLink, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(pollId);
+    };
+  }, [open, service, onSessionUpdated]);
 
   // 1s live timer while waiting for GitHub Actions + cloudflared tunnel to boot (~45-60s)
   useEffect(() => {
@@ -285,20 +318,23 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
         </div>
 
         <div className="p-4 space-y-3 overflow-y-auto text-xs">
-          {activeWaitingLog && (
+          {reloginLink?.active && reloginLink.vncUrl ? (
             <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-emerald-900 flex items-center gap-1.5">
                   <KeyRound className="w-4 h-4 text-emerald-600" />
-                  Remote Amazon Login Screen Ready!
+                  Remote Login Screen Ready!
                 </span>
                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-200/80 text-emerald-900">
                   4-min window
                 </span>
               </div>
-              <p className="text-[11px] text-emerald-800">{activeWaitingLog.message}</p>
+              <p className="text-[11px] text-emerald-800">
+                Owner-only private session ready
+                {reloginLink.vncPass ? ` · Code: ${reloginLink.vncPass}` : ''}.
+              </p>
               <a
-                href={activeWaitingLog.budget_action}
+                href={reloginLink.vncUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2 shadow-xs"
@@ -307,7 +343,11 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 Open Remote Login Screen (Phone / Web)
               </a>
             </div>
-          )}
+          ) : activeWaitingLog ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-[11px] text-emerald-800">
+              Cloud login browser is starting — fetching your owner-only link...
+            </div>
+          ) : null}
 
           {mode === 'cloud' ? (
             <div className="space-y-3">
