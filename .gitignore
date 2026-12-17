@@ -14,3 +14,4 @@ Data_and_CSVs/
 __pycache__/
 *.pyc
 .DS_Store
+scripts/start_ops_worker_silent.vbs

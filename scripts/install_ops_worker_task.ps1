@@ -39,11 +39,12 @@ New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 $HostArg = if ($WorkerHost) { "--host `"$WorkerHost`"" } else { "" }
 $LauncherVbs = Join-Path $PSScriptRoot "start_ops_worker_silent.vbs"
 $CmdLine = "`"$PythonExe`" `"$WorkerScript`" $HostArg >> `"$LogDir\ops_worker.log`" 2>&1"
+$VbsCmd = ("cmd.exe /c `"$CmdLine`"").Replace('"', '""')
 
 @"
 Set WshShell = CreateObject("WScript.Shell")
 WshShell.CurrentDirectory = "$RepoRoot"
-WshShell.Run "cmd.exe /c $CmdLine", 0, False
+WshShell.Run "$VbsCmd", 0, False
 "@ | Set-Content -Path $LauncherVbs -Encoding ASCII
 
 $Action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$LauncherVbs`"" -WorkingDirectory $RepoRoot
