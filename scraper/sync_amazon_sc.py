@@ -52,8 +52,12 @@ def fetch_seller_central_orders(session_path: Path, max_orders: int = 800) -> tu
                 headless=True,
                 viewport={"width": 1366, "height": 860},
                 user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    None
+                    if os.name == "nt"
+                    else (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    )
                 ),
                 args=["--disable-blink-features=AutomationControlled"],
             )

@@ -21,6 +21,7 @@ from amazon_session_store import (
     close_portal_context,
     open_portal_context,
 )
+from auto_relogin import try_auto_relogin
 from drive_docs import save_channel_doc, zpl_blocks_to_pdf_bytes
 
 SCRAPER_DIR = Path(__file__).resolve().parent
@@ -225,10 +226,15 @@ def fetch_missing_sellerflex_docs(
                 sf_rows = _open_picklist_rows(page, picklist_name)
             except RuntimeError as auth_err:
                 if "SELLERFLEX_AUTH_REQUIRED" in str(auth_err):
-                    logged_in_ok = False
-                    result["errors"].append("Seller Flex session expired while fetching missing labels.")
-                    return result
-                raise
+                    relogin_ok, _ = try_auto_relogin(page, "sellerflex")
+                    if relogin_ok:
+                        sf_rows = _open_picklist_rows(page, picklist_name)
+                    else:
+                        logged_in_ok = False
+                        result["errors"].append("Seller Flex session expired while fetching missing labels.")
+                        return result
+                else:
+                    raise
 
             deduped_rows: dict[str, dict[str, str]] = {}
             for r in sf_rows:

@@ -1085,7 +1085,7 @@ def _process_channel_orders_impl(
             headless=True,
             viewport={"width": 1440, "height": 900},
             accept_downloads=True,
-            ephemeral=dry_run,
+            ephemeral=(dry_run and os.name != "nt"),
         )
         print(f"Loaded OMSGuru session from {source}")
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -1608,7 +1608,7 @@ def _process_batch_id_impl(
             headless=True,
             viewport={"width": 1440, "height": 900},
             accept_downloads=True,
-            ephemeral=dry_run,
+            ephemeral=(dry_run and os.name != "nt"),
         )
         print(f"Loaded OMSGuru session from {source}")
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -2029,7 +2029,7 @@ def main() -> None:
                         tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
                         domain_filter="omsguru",
                         headless=True,
-                        ephemeral=True,
+                        ephemeral=(os.name != "nt"),
                     )
                     try:
                         pg = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -2086,7 +2086,7 @@ def main() -> None:
                         tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
                         domain_filter="omsguru",
                         headless=True,
-                        ephemeral=True,
+                        ephemeral=(os.name != "nt"),
                     )
                     try:
                         pg = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -2108,7 +2108,7 @@ def main() -> None:
                                         tmp_out=SCRAPER_DIR / "_tmp_sellerflex_refresh.json",
                                         domain_filter="amazon.",
                                         headless=True,
-                                        ephemeral=True,
+                                        ephemeral=(os.name != "nt"),
                                     )
                                     try:
                                         pg_sf = c_sf.pages[0] if c_sf.pages else c_sf.new_page()
