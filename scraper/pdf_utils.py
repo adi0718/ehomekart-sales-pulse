@@ -302,3 +302,163 @@ def compact_orphan_invoice_pages(pdf_path: str | Path) -> dict[str, Any]:
                 pass
 
     return stats
+
+
+def filter_firstcry_invoices(pdf_path: str | Path) -> dict[str, Any]:
+    """
+    Drop generic OMSGuru non-QR FirstCry invoice pages and keep ONLY FirstCry portal invoices (with QR).
+    Safety guard: never leaves a 0-page PDF (skips filtering if 0 pages would remain).
+    """
+    path = Path(pdf_path)
+    stats: dict[str, Any] = {
+        "path": str(path),
+        "available": False,
+        "original_pages": 0,
+        "final_pages": 0,
+        "dropped_pages": 0,
+    }
+    if not path.exists() or path.suffix.lower() != ".pdf":
+        return stats
+
+    try:
+        try:
+            import pymupdf as fitz  # type: ignore
+        except Exception:
+            import fitz  # type: ignore
+    except Exception:
+        return stats
+
+    stats["available"] = True
+    src = fitz.open(str(path))
+    out = fitz.open()
+    tmp_path = path.with_name(f".{path.stem}.fcfilter.tmp.pdf")
+
+    try:
+        n_pages = len(src)
+        stats["original_pages"] = n_pages
+        keep_indices: list[int] = []
+        drop_indices: list[int] = []
+        for idx in range(n_pages):
+            txt = src[idx].get_text("text") or ""
+            is_omsguru_generic = (
+                "Tax Invoice/Bill of Supply/Cash Memo" in txt
+                and "Portal:" in txt
+                and "FirstCry" in txt
+                and "Dispatch Through:" in txt
+            )
+            if is_omsguru_generic:
+                drop_indices.append(idx)
+            else:
+                keep_indices.append(idx)
+
+        if not drop_indices or not keep_indices:
+            stats["final_pages"] = n_pages
+            return stats
+
+        for idx in keep_indices:
+            out.insert_pdf(src, from_page=idx, to_page=idx)
+
+        stats["dropped_pages"] = len(drop_indices)
+        stats["final_pages"] = len(out)
+        out.save(str(tmp_path), garbage=3, deflate=True)
+        out.close()
+        src.close()
+        os.replace(str(tmp_path), str(path))
+        print(
+            f"[PDF] Dropped {stats['dropped_pages']} non-QR FirstCry invoice page(s) in {path.name} "
+            f"({stats['original_pages']} -> {stats['final_pages']} pages)"
+        )
+        return stats
+    finally:
+        try:
+            out.close()
+        except Exception:
+            pass
+        try:
+            src.close()
+        except Exception:
+            pass
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except Exception:
+                pass
+
+
+_CHANNEL_SORT_ORDER = ("amazon_flex", "flex", "amazon_df", "df", "firstcry", "fc", "flipkart", "fk")
+
+
+def _channel_rank(filename: str) -> tuple[int, str]:
+    low = filename.lower()
+    for idx, tok in enumerate(_CHANNEL_SORT_ORDER):
+        if f"_{tok}_" in low or low.startswith(f"{tok}_"):
+            return idx, low
+    return len(_CHANNEL_SORT_ORDER), low
+
+
+def rebuild_master_print_pdfs(to_print_dir: str | Path, date_str: str) -> dict[str, Any]:
+    """
+    Merge all channel PDFs in `<to_print_dir>/BY_CHANNEL/` into two master print-ready files:
+      - `ALL_SHIPPING_LABELS_<date_str>.pdf`
+      - `ALL_INVOICES_<date_str>.pdf`
+    Written atomically via `.tmp.pdf` -> `os.replace`.
+    """
+    tp_dir = Path(to_print_dir)
+    by_ch = tp_dir / "BY_CHANNEL"
+    res: dict[str, Any] = {
+        "labels_path": None,
+        "labels_pages": 0,
+        "invoices_path": None,
+        "invoices_pages": 0,
+    }
+    if not by_ch.exists():
+        return res
+
+    try:
+        try:
+            import pymupdf as fitz  # type: ignore
+        except Exception:
+            import fitz  # type: ignore
+    except Exception:
+        return res
+
+    pdfs = sorted(by_ch.glob("*.pdf"), key=lambda p: _channel_rank(p.name))
+    lbl_files = [p for p in pdfs if "label" in p.name.lower() and "invoice" not in p.name.lower()]
+    inv_files = [p for p in pdfs if "invoice" in p.name.lower() and "label" not in p.name.lower()]
+
+    for kind_key, files, out_name in (
+        ("labels", lbl_files, f"ALL_SHIPPING_LABELS_{date_str}.pdf"),
+        ("invoices", inv_files, f"ALL_INVOICES_{date_str}.pdf"),
+    ):
+        if not files:
+            continue
+        out_path = tp_dir / out_name
+        tmp_path = tp_dir / f".{out_name}.tmp.pdf"
+        merged = fitz.open()
+        try:
+            for f in files:
+                try:
+                    sub = fitz.open(str(f))
+                    merged.insert_pdf(sub)
+                    sub.close()
+                except Exception as exc:
+                    print(f"[WARN] Skipping unreadable PDF {f.name} in master merge: {exc}")
+            if len(merged) > 0:
+                merged.save(str(tmp_path), garbage=3, deflate=True)
+                pg_cnt = len(merged)
+                merged.close()
+                os.replace(str(tmp_path), str(out_path))
+                res[f"{kind_key}_path"] = str(out_path)
+                res[f"{kind_key}_pages"] = pg_cnt
+                print(f"[PDF] Master {out_name}: {pg_cnt} page(s) from {len(files)} file(s)")
+        finally:
+            try:
+                merged.close()
+            except Exception:
+                pass
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except Exception:
+                    pass
+    return res

@@ -50,7 +50,7 @@ from drive_docs import (
     save_channel_doc,
 )
 from ops_journal import OpsRunJournal, finish_run, heartbeat, record_attention, resolve_attention, start_run, step
-from pdf_utils import compact_orphan_invoice_pages
+from pdf_utils import compact_orphan_invoice_pages, filter_firstcry_invoices, rebuild_master_print_pdfs
 from profile_lock import ProfileLock
 from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
@@ -516,6 +516,22 @@ def _audit_and_recover_docs(
                 date_ist=date_ist,
                 run_tag=run_tag,
             )
+            em_paths = list(delta_info.get("emitted_files") or [])
+            by_ch_dir = Path(delta_info.get("to_print_dir") or (target_drive_dir.parent.parent / "TO_PRINT")) / "BY_CHANNEL"
+            if em_paths:
+                by_ch_dir.mkdir(parents=True, exist_ok=True)
+                moved_paths: list[Path] = []
+                for em_p in em_paths:
+                    em_low = em_p.name.lower()
+                    if "firstcry" in channel_label.lower() and "invoice" in em_low:
+                        filter_firstcry_invoices(em_p)
+                    if ("invoice" in em_low or "packing_slip" in em_low) and "label" not in em_low:
+                        compact_orphan_invoice_pages(em_p)
+                    dest_p = by_ch_dir / em_p.name
+                    os.replace(str(em_p), str(dest_p))
+                    moved_paths.append(dest_p)
+                delta_info["emitted_files"] = moved_paths
+                rebuild_master_print_pdfs(by_ch_dir.parent, date_ist)
             em_names = [p.name for p in (delta_info.get("emitted_files") or [])]
             skip_n = int(delta_info.get("skipped_duplicate_pages") or 0)
             if em_names:
