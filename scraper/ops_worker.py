@@ -300,7 +300,7 @@ def _build_commands_for_job(job: dict[str, Any]) -> list[tuple[str, list[str], i
         args.extend(["--target-date", target_date])
         if params.get("expect_batches"):
             args.append("--expect-batches")
-        timeout_sec = max(600, wait_sec + 720)
+        timeout_sec = max(900, wait_sec + 720)
         return [("oms_process_orders.py", args, timeout_sec)]
 
     if jtype == "sync":

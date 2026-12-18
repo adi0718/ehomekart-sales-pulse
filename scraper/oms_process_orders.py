@@ -528,12 +528,14 @@ def _audit_and_recover_docs(
         sf_errors = list(sf_res.get("errors") or [])
 
     # Compact trailing single-footer orphan pages on Tax Invoices before emitting to TO_PRINT/
+    _t_comp = time.time()
     compacted_total = 0
     for fpath in saved_files:
         nm = fpath.name.lower()
         if fpath.suffix.lower() == ".pdf" and ("invoice" in nm or "packing_slip" in nm) and "label" not in nm:
             comp_res = compact_orphan_invoice_pages(fpath)
             compacted_total += int(comp_res.get("compacted_pairs") or 0)
+    print(f"[TIMING] compact_orphan_invoice_pages({batch_name}) took {time.time() - _t_comp:.1f}s (compacted={compacted_total})")
     if compacted_total > 0:
         counts = count_saved_docs(saved_files)
         lbl_pg = counts["label_pages"]
@@ -543,6 +545,7 @@ def _audit_and_recover_docs(
     delta_note = ""
     delta_err = ""
     if emit_packet:
+        _t_emit = time.time()
         try:
             delta_info = emit_delta_print_packet(
                 channel_name=channel_label,
@@ -550,9 +553,11 @@ def _audit_and_recover_docs(
                 date_ist=date_ist,
                 run_tag=run_tag,
             )
+            print(f"[TIMING] emit_delta_print_packet({batch_name}) took {time.time() - _t_emit:.1f}s")
             em_paths = list(delta_info.get("emitted_files") or [])
             by_ch_dir = Path(delta_info.get("to_print_dir") or (target_drive_dir.parent.parent / "TO_PRINT")) / "BY_CHANNEL"
             if em_paths:
+                _t_m = time.time()
                 by_ch_dir.mkdir(parents=True, exist_ok=True)
                 moved_paths: list[Path] = []
                 for em_p in em_paths:
@@ -566,6 +571,7 @@ def _audit_and_recover_docs(
                     moved_paths.append(dest_p)
                 delta_info["emitted_files"] = moved_paths
                 rebuild_master_print_pdfs(by_ch_dir.parent, date_ist)
+                print(f"[TIMING] post_emit_compact_and_rebuild_master({batch_name}) took {time.time() - _t_m:.1f}s")
             em_names = [p.name for p in (delta_info.get("emitted_files") or [])]
             skip_n = int(delta_info.get("skipped_duplicate_pages") or 0)
             if em_names:
