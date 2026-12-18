@@ -314,9 +314,12 @@ CREATE TABLE IF NOT EXISTS public.ops_jobs (
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_ops_jobs_slot_key
     ON public.ops_jobs (slot_key) WHERE slot_key IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_ops_jobs_active_channel
+DROP INDEX IF EXISTS public.uq_ops_jobs_active_channel;
+DROP INDEX IF EXISTS public.uq_ops_jobs_active_sync;
+CREATE UNIQUE INDEX uq_ops_jobs_active_channel
     ON public.ops_jobs (type, channel)
-    WHERE status IN ('queued', 'running') AND type IN ('pick', 'process');
+    WHERE type IN ('pick', 'process', 'scan', 'sync', 'ads')
+      AND status IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS idx_ops_jobs_claim
     ON public.ops_jobs (status, priority DESC, created_at ASC);
 

@@ -15,6 +15,8 @@ interface OrdersJobHistoryProps {
   jobs: OpsJob[];
   runs: OpsRun[];
   onSelectRun: (run: OpsRun) => void;
+  onCancelJob?: (jobId: number) => void;
+  busyCancelId?: number | null;
 }
 
 type ChannelFilter = 'all' | 'sellerflex' | 'flex' | 'df' | 'fc' | 'flipkart' | 'ads';
@@ -92,6 +94,8 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
   jobs,
   runs,
   onSelectRun,
+  onCancelJob,
+  busyCancelId,
 }) => {
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -314,11 +318,34 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                       <td className="py-2.5 pl-2 pr-4 text-[11px] text-slate-600">
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate max-w-md">{summarizeRunResult(job, run)}</span>
-                          {run && (
-                            <span className="text-[10px] font-semibold text-blue-700 underline shrink-0">
-                              Inspect →
-                            </span>
-                          )}
+                          <div className="flex items-center gap-2 shrink-0">
+                            {job.status === 'queued' && onCancelJob && (
+                              <button
+                                type="button"
+                                disabled={busyCancelId === job.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onCancelJob(job.id);
+                                }}
+                                className="px-2 py-0.5 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[10px] font-semibold text-rose-700 cursor-pointer disabled:opacity-50"
+                              >
+                                {busyCancelId === job.id ? 'Cancelling...' : 'Cancel'}
+                              </button>
+                            )}
+                            {job.status === 'running' && (
+                              <span
+                                title="Running jobs cannot be cancelled in Phase 1"
+                                className="text-[10px] text-slate-400"
+                              >
+                                In progress
+                              </span>
+                            )}
+                            {run && (
+                              <span className="text-[10px] font-semibold text-blue-700 underline">
+                                Inspect →
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
                     </tr>

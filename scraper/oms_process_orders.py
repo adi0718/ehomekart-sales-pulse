@@ -1009,9 +1009,9 @@ def scan_all_channel_counts(page: Page) -> dict[str, dict[str, int]]:
             batches = _find_pending_flex_batches(page)
             pending_cnt = 0
             for b in batches:
-                m = re.search(r"\b(?:New|Packed)\s+(\d+)", b.get("summary", ""), re.I)
-                if m:
-                    pending_cnt += int(m.group(1))
+                pending_cnt += sum(
+                    int(x) for x in re.findall(r"\b(?:New|Packed)\s+(\d+)", b.get("summary", ""), re.I)
+                )
             summary["flex"] = {"total": pending_cnt, "today": pending_cnt, "tomorrow": 0, "future": 0, "batches": len(batches)}
             continue
 
@@ -1030,6 +1030,10 @@ def scan_all_channel_counts(page: Page) -> dict[str, dict[str, int]]:
     return summary
 
 
+def _status_failed_count(post_status: str) -> int:
+    return sum(int(x) for x in re.findall(r"\bFailed\s*:\s*(\d+)", post_status or "", re.I))
+
+
 def _select_specific_ids_and_submit(
     page: Page,
     target_ids: set[str],
@@ -1037,25 +1041,52 @@ def _select_specific_ids_and_submit(
     skipped_out: list[str] | None = None,
     modal_msg_out: list[str] | None = None,
 ) -> int:
-    _maximize_page_size(page)
-    checked = 0
-    cbs = page.locator("input.orders_cb_select")
-    for idx in range(cbs.count()):
-        cb = cbs.nth(idx)
-        val = (cb.get_attribute("value") or "").strip()
-        if val in target_ids:
-            if not cb.is_checked():
-                cb.check(force=True)
-            checked += 1
-    if checked == 0:
-        return 0
-    page.wait_for_timeout(400)
-    msg = _click_bulk_action_and_confirm(page, action_value, skipped_out=skipped_out)
-    if modal_msg_out is not None and msg:
-        modal_msg_out.append(msg)
-    if msg.startswith(("MISSING_DIMENSIONS:", "ERROR:", "SKIPPED_ALL_MISSING_DIMS:")):
-        return 0
-    return checked
+    remaining = set(target_ids)
+    total_checked = 0
+    no_progress = 0
+
+    for _ in range(20):
+        if not remaining:
+            break
+        _maximize_page_size(page)
+        submitted_this_pass: set[str] = set()
+        cbs = page.locator("input.orders_cb_select")
+        for idx in range(cbs.count()):
+            cb = cbs.nth(idx)
+            val = (cb.get_attribute("value") or "").strip()
+            if val in remaining:
+                if not cb.is_checked():
+                    cb.check(force=True)
+                submitted_this_pass.add(val)
+
+        if not submitted_this_pass:
+            no_progress += 1
+            if no_progress >= 2:
+                break
+            next_btn = page.locator(
+                "li.next:not(.disabled) a, a[rel='next']:not(.disabled), .pagination a:has-text('Next'):not(.disabled)"
+            ).first
+            if next_btn.count() > 0 and next_btn.is_visible():
+                try:
+                    next_btn.click(timeout=8000)
+                    page.wait_for_timeout(1200)
+                    continue
+                except Exception:
+                    break
+            break
+
+        no_progress = 0
+        page.wait_for_timeout(400)
+        msg = _click_bulk_action_and_confirm(page, action_value, skipped_out=skipped_out)
+        if modal_msg_out is not None and msg:
+            modal_msg_out.append(msg)
+        if msg.startswith(("MISSING_DIMENSIONS:", "ERROR:", "SKIPPED_ALL_MISSING_DIMS:")):
+            return total_checked
+        total_checked += len(submitted_this_pass)
+        remaining -= submitted_this_pass
+        if "/orders/neworders" not in (page.url or "").lower():
+            break
+    return total_checked
 
 
 def process_channel_orders(
@@ -1588,7 +1619,7 @@ def _process_channel_orders_impl(
         rc_rec = 0
         for idx, rid in enumerate(recover_ids):
             rtag = effective_tag if idx == 0 else f"{effective_tag}_{idx + 1}"
-            rc_rec = process_batch_id(rid, channel_label=channel_label, dry_run=False, run_tag=rtag)
+            rc_rec = max(rc_rec, process_batch_id(rid, channel_label=channel_label, dry_run=False, run_tag=rtag))
         return rc_rec
 
     if locals().get("need_channel_audit"):
@@ -1635,17 +1666,45 @@ def _process_channel_orders_impl(
             message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}.{skip_note} {audit['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
             dry_run=False,
         )
-        ch_status = ("partial" if skipped_ch_orders else "ok") if ok_flag else "error"
+        packed_order_ids = [
+            str(r.get("orderCell") or "").split()[0].strip()
+            for r in matched_rows
+            if str(r.get("orderCell") or "").strip()
+        ][:50]
+        ch_failed_cnt = _status_failed_count(post_status)
+        has_ch_partial = bool(skipped_ch_orders) or ch_failed_cnt > 0
+        ch_status = ("partial" if has_ch_partial else "ok") if ok_flag else "error"
+        if ch_failed_cnt > 0:
+            record_attention(
+                "pack_failed",
+                channel=channel_key,
+                batch_id=batch_name,
+                summary=f"{channel_label} {batch_name}: {ch_failed_cnt} order(s) Failed in OMSGuru",
+                details={"oms_batch_id": new_batch_id, "failed_count": ch_failed_cnt, "order_ids": packed_order_ids},
+                run_id=jr.run_id if jr else None,
+            )
         if ok_flag:
             resolve_attention(
                 channel=channel_key,
-                kinds=("label_mismatch", "dispatch_pending", "pack_failed", "missed_slot", "worker_error"),
+                kinds=("missed_slot", "worker_error"),
                 resolved_by="auto_resolved",
             )
+            if packed_order_ids:
+                resolve_attention(
+                    channel=channel_key,
+                    kinds=("label_mismatch", "dispatch_pending"),
+                    order_ids=packed_order_ids,
+                    resolved_by="auto_resolved",
+                )
             resolve_attention(channel="omsguru", kinds=("session_expired",), resolved_by="auto_resolved")
         else:
-            if docs_saved_ok:
-                resolve_attention(channel=channel_key, kinds=("label_mismatch",), resolved_by="auto_resolved")
+            if docs_saved_ok and packed_order_ids:
+                resolve_attention(
+                    channel=channel_key,
+                    kinds=("label_mismatch",),
+                    order_ids=packed_order_ids,
+                    resolved_by="auto_resolved",
+                )
             record_attention(
                 "dispatch_pending" if docs_saved_ok else "label_mismatch",
                 channel=channel_key,
@@ -1656,6 +1715,7 @@ def _process_channel_orders_impl(
                     "expected": audit["expected"],
                     "label_pages": audit["label_pages"],
                     "invoice_pages": audit["invoice_pages"],
+                    "order_ids": packed_order_ids,
                 },
                 run_id=jr.run_id if jr else None,
             )
@@ -1783,7 +1843,6 @@ def process_batch_id(
     channel_label: str = "Amazon Flex",
     dry_run: bool = False,
     run_tag: str | None = None,
-    defer_emit_collector: list[Path] | None = None,
 ) -> int:
     with start_run(
         "scan" if dry_run else "process",
@@ -1796,7 +1855,6 @@ def process_batch_id(
             channel_label=channel_label,
             dry_run=dry_run,
             run_tag=run_tag,
-            defer_emit_collector=defer_emit_collector,
             jr=jr,
         )
 
@@ -1807,7 +1865,6 @@ def _process_batch_id_impl(
     channel_label: str = "Amazon Flex",
     dry_run: bool = False,
     run_tag: str | None = None,
-    defer_emit_collector: list[Path] | None = None,
     jr: OpsRunJournal | None = None,
 ) -> int:
     run_dt = now_ist()
@@ -2160,11 +2217,9 @@ def _process_batch_id_impl(
         target_drive_dir=target_drive_dir,
         oms_new_shipment_ids=oms_new_shipment_ids,
         oms_sid_to_order_id=oms_sid_to_order_id,
-        emit_packet=(defer_emit_collector is None),
+        emit_packet=True,
     )
     saved_files = audit_result["saved_files"]
-    if defer_emit_collector is not None and saved_files:
-        defer_emit_collector.extend(saved_files)
     processed_orders = audit_result["expected"]
     print(f"Saved {len(saved_files)} document(s) to Drive:", [str(p) for p in saved_files])
 
@@ -2192,18 +2247,29 @@ def _process_batch_id_impl(
 
     docs_batch_ok = bool(audit_result["ok"])
     ok_batch = docs_batch_ok and batch_ready_ok
-    has_partial = bool(oms_new_shipment_ids) or bool(locals().get("skipped_batch_orders"))
+    batch_failed_cnt = _status_failed_count(locals().get("post_status") or "")
+    has_partial = bool(oms_new_shipment_ids) or bool(locals().get("skipped_batch_orders")) or batch_failed_cnt > 0
     batch_run_status = ("partial" if has_partial else "ok") if ok_batch else "error"
     att_ch = "flex" if "flex" in channel_label.lower() else channel_label
+    if batch_failed_cnt > 0:
+        record_attention(
+            "pack_failed",
+            channel=att_ch,
+            batch_id=batch_name,
+            summary=f"{channel_label} {batch_name}: {batch_failed_cnt} order(s) Failed in OMSGuru",
+            details={"oms_batch_id": batch_id, "failed_count": batch_failed_cnt},
+            run_id=jr.run_id if jr else None,
+        )
     if ok_batch:
-        resolve_kinds = ("label_mismatch", "dispatch_pending", "pack_failed", "missed_slot", "worker_error")
+        resolve_attention(channel=att_ch, kinds=("missed_slot", "worker_error"), resolved_by="auto_resolved")
+        resolve_kinds: tuple[str, ...] = ("label_mismatch", "dispatch_pending")
         if not has_partial:
             resolve_kinds = resolve_kinds + ("stuck_new",)
-        resolve_attention(channel=att_ch, kinds=resolve_kinds, resolved_by="auto_resolved")
+        resolve_attention(channel=att_ch, kinds=resolve_kinds, batch_id=batch_name, resolved_by="auto_resolved")
         resolve_attention(channel="omsguru", kinds=("session_expired",), resolved_by="auto_resolved")
     else:
         if docs_batch_ok:
-            resolve_attention(channel=att_ch, kinds=("label_mismatch",), resolved_by="auto_resolved")
+            resolve_attention(channel=att_ch, kinds=("label_mismatch",), batch_id=batch_name, resolved_by="auto_resolved")
         record_attention(
             "dispatch_pending" if docs_batch_ok else "label_mismatch",
             channel=att_ch,
@@ -2376,7 +2442,7 @@ def main() -> None:
                         while True:
                             attempt += 1
                             heartbeat(jr_wait, {"wait_attempt": attempt})
-                            if args.refresh_sf and args.wait_seconds > 0 and (time.time() - last_sf_refresh) >= 60.0:
+                            if args.refresh_sf and (time.time() - last_sf_refresh) >= 60.0:
                                 last_sf_refresh = time.time()
                                 try:
                                     from amazon_session_store import SELLERFLEX_OBJECT_NAME
@@ -2401,6 +2467,8 @@ def main() -> None:
                                         close_portal_context(b_sf, c_sf, profile_dir=sf_dir, persist_cloud=False)
                                 except Exception as sf_exc:
                                     print(f"Note: Seller Flex hard-refresh skipped ({sf_exc})")
+                                if int(args.wait_seconds or 0) <= 0:
+                                    pg.wait_for_timeout(15000)
 
                             cooled_skipped.clear()
                             batches = _find_pending_flex_batches(pg, skipped_out=cooled_skipped)
@@ -2433,7 +2501,7 @@ def main() -> None:
                                 overall_rc = 2
                                 break
                             if batches or time.time() >= deadline:
-                                if not batches:
+                                if not batches and not args.expect_batches:
                                     try:
                                         scan_all_channel_counts(pg)
                                     except Exception:
@@ -2477,30 +2545,24 @@ def main() -> None:
                         )
                         finish_run(jr_wait, status="ok", current_step="0 pending batches")
                 else:
-                    finish_run(jr_wait, status="ok", current_step=f"found {len(batches)} Flex batch(es)", progress={"batches": len(batches)})
-                    collector: list[Path] | None = [] if len(batches) > 1 else None
+                    step(jr_wait, f"found {len(batches)} Flex batch(es)", {"batches": len(batches)})
+                    worst_rc = 0
                     for b in batches:
                         rc = process_batch_id(
                             b["batch_id"],
                             channel_label="Amazon Flex",
                             dry_run=args.dry_run,
                             run_tag=batch_run_tag,
-                            defer_emit_collector=collector,
                         )
                         if rc != 0:
-                            overall_rc = rc
-                    if collector:
-                        delta = emit_delta_print_packet(
-                            channel_name="Amazon Flex",
-                            raw_paths=collector,
-                            date_ist=now_ist().strftime("%Y-%m-%d"),
-                            run_tag=batch_run_tag,
-                        )
-                        print(
-                            f"Consolidated {len(batches)} Flex batch(es) into TO_PRINT: "
-                            f"+{delta['label_pages']} lbl, +{delta['invoice_pages']} inv "
-                            f"(skipped {delta['skipped_duplicate_pages']} dup) -> {[p.name for p in delta['emitted_files']]}"
-                        )
+                            worst_rc = max(worst_rc, rc)
+                            overall_rc = max(overall_rc, rc)
+                    finish_run(
+                        jr_wait,
+                        status="ok" if worst_rc == 0 else "error",
+                        current_step="completed Flex batches" if worst_rc == 0 else "Flex batch error",
+                        progress={"batches": len(batches), "worst_rc": worst_rc},
+                    )
             else:
                 rc = process_channel_orders(
                     ch_key,

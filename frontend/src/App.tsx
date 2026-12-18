@@ -40,6 +40,13 @@ export function App() {
   const [orders, setOrders] = useState<OmsOrder[]>([]);
   const [adsLogs, setAdsLogs] = useState<AdsBudgetLog[]>([]);
   const [activeTab, setActiveTab] = useState<DashboardTab>('sales');
+  const [profitUnlocked, setProfitUnlocked] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('ehk_profit_unlocked') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [skuCatalog, setSkuCatalog] = useState<Record<string, SkuCatalogItem>>(SEEDED_SKUS);
   const [isLoading, setIsLoading] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -436,12 +443,16 @@ export function App() {
               }
             })
             .catch(() => {});
-          fetch('/api/portal-profits', { headers })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((d) => {
-              if (d && d.portals) setPortalProfits(d as PortalProfitsData);
-            })
-            .catch(() => {});
+          if (profitUnlocked) {
+            fetch('/api/portal-profits', { headers })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => {
+                if (d && d.portals) setPortalProfits(d as PortalProfitsData);
+              })
+              .catch(() => {});
+          } else {
+            setPortalProfits(null);
+          }
         } else {
           setPortalProfits(null);
         }
@@ -449,7 +460,39 @@ export function App() {
     } catch {
       // ignore network blips
     }
+  }, [profitUnlocked]);
+
+  const toggleProfitUnlocked = useCallback(() => {
+    setProfitUnlocked((prev) => {
+      const next = !prev;
+      try {
+        if (next) sessionStorage.setItem('ehk_profit_unlocked', 'true');
+        else sessionStorage.removeItem('ehk_profit_unlocked');
+      } catch {}
+      if (!next) {
+        setPortalProfits(null);
+        setEditingSku(null);
+      }
+      return next;
+    });
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        toggleProfitUnlocked();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggleProfitUnlocked]);
+
+  useEffect(() => {
+    if (!profitUnlocked && String(activeTab).toLowerCase().includes('profit')) {
+      setActiveTab('sales');
+    }
+  }, [profitUnlocked, activeTab]);
 
   useEffect(() => {
     if (session && !demoMode) {
@@ -470,13 +513,14 @@ export function App() {
   }
 
   const pendingAccessCount = accessRequests.filter((r) => r.status === 'pending').length;
-  const canViewProfit = demoMode || isOwner;
+  const canViewProfit = (demoMode || isOwner) && profitUnlocked;
 
   return (
     <div className="min-h-screen flex flex-col">
       <TopHeader
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        onToggleProfitLock={toggleProfitUnlocked}
         orderLogsTodayCount={orderLogsTodayCount}
         adsLogsTodayCount={adsLogsTodayCount}
         lastSyncedAt={lastSyncedAt}

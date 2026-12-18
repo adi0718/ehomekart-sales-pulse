@@ -269,12 +269,14 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [syncOkByChannel, setSyncOkByChannel] = useState<Record<string, string | null>>({});
   const [realtimeStatus, setRealtimeStatus] = useState<string>('SUBSCRIBED');
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const [isOwner, setIsOwner] = useState<boolean>(true);
+  const [trackedJobId, setTrackedJobId] = useState<number | null>(null);
+  const [busyCancelId, setBusyCancelId] = useState<number | null>(null);
   const [busyAttentionId, setBusyAttentionId] = useState<number | null>(null);
   const [selectedOpsRunId, setSelectedOpsRunId] = useState<number | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
-    null | { kind: 'activate_sf' } | { kind: 'process_ch'; channel: ChannelKey }
+    null | { kind: 'activate_sf' } | { kind: 'activate_chain' } | { kind: 'process_ch'; channel: ChannelKey }
   >(null);
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const configRevRef = useRef<number>(0);
   const saveInFlightRef = useRef<number>(0);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -295,6 +297,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         setDirtySchedule(false);
       }
       if (typeof data?.hasGithubPat === 'boolean') setHasGithubPat(data.hasGithubPat);
+      if (typeof data?.isOwner === 'boolean') setIsOwner(data.isOwner);
     } catch {
       // ignore blip
     }
@@ -450,7 +453,11 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         }
       )
       .subscribe((status) => {
-        if (mounted) setRealtimeStatus(status);
+        if (!mounted) return;
+        setRealtimeStatus(status);
+        if (status === 'SUBSCRIBED') {
+          refetchOpsSnapshot();
+        }
       });
     return () => {
       mounted = false;
@@ -479,10 +486,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     if (newer) {
       setPendingAction(null);
       pendingMetaRef.current = null;
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
       setActionBanner({
         tone: newer.status === 'error' ? 'err' : 'ok',
         text: `Completed: ${newer.account_name} — ${newer.message || newer.budget_action}`,
@@ -491,10 +494,17 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   }, [latestLogId, logs, pendingAction, pendingBaselineId, loadConfig]);
 
   useEffect(() => {
-    return () => {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-    };
-  }, []);
+    if (trackedJobId === null) return;
+    const job = opsJobs.find((j) => j.id === trackedJobId);
+    if (!job) return;
+    if (['ok', 'partial', 'error', 'cancelled', 'missed'].includes(job.status)) {
+      setTrackedJobId(null);
+      setPendingAction(null);
+      pendingMetaRef.current = null;
+      onRefreshLogs();
+      loadConfig();
+    }
+  }, [trackedJobId, opsJobs, onRefreshLogs, loadConfig]);
 
   const callOrderApi = async (
     actionKey: string,
@@ -517,6 +527,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     const friendlyLabel = (key: string, p: Record<string, unknown>) => {
       if (key === 'sellerflex_inspect') return 'Sync Seller Flex Panel';
       if (key === 'sellerflex_activate') return 'Activate Seller Flex Picklist';
+      if (key === 'flex_chain') return 'Activate & Process Seller Flex';
+      if (key === 'scan_oms') return 'Refresh OMS Counts';
       if (key === 'refresh_counts') return 'Refresh Available Counts';
       if (key === 'oms_sync') return 'Sync Portals & Sales';
       const ch = String(p.channel || '').toUpperCase();
@@ -585,21 +597,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         };
         setPendingBaselineId(maxIdBefore);
         setPendingAction(actionKey);
-        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-        let ticks = 0;
-        pollTimerRef.current = setInterval(() => {
-          ticks += 1;
-          onRefreshLogs();
-          loadConfig();
-          if (ticks >= 32) {
-            if (pollTimerRef.current) {
-              clearInterval(pollTimerRef.current);
-              pollTimerRef.current = null;
-            }
-            pendingMetaRef.current = null;
-            setPendingAction(null);
-          }
-        }, 5000);
+        if (typeof data?.jobId === 'number') {
+          setTrackedJobId(data.jobId);
+        }
       }
     } catch (err: unknown) {
       if (actionKey !== 'save_config') setActiveTrigger(null);
@@ -615,7 +615,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const persistConfig = (
     nextCfg: OrderAutomationConfig,
     toastText?: string,
-    opts?: { datesOnly?: boolean }
+    opts?: { datesOnly?: boolean; changedChannel?: ChannelKey }
   ) => {
     const rev = ++configRevRef.current;
     setConfig(nextCfg);
@@ -629,7 +629,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           sellerflex_dates: nextCfg.sellerflex_dates,
         };
         if (!opts?.datesOnly) {
-          payloadBody.channels = nextCfg.channels;
+          payloadBody.channels = opts?.changedChannel
+            ? { [opts.changedChannel]: nextCfg.channels[opts.changedChannel] }
+            : nextCfg.channels;
         }
         const resp = await fetch('/api/order-actions', {
           method: 'POST',
@@ -804,9 +806,26 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         dot: 'bg-rose-500',
       };
     }
-    const ageMin = Math.max(0, Math.floor((nowTickMs - worstMs) / 60000));
-    const ageText = fmtAge(ageMin);
-    if (ageMin < 35) {
+    const isDayIst = istHour >= 8 && istHour < 22;
+    const cadenceMap: Record<string, number> = isDayIst
+      ? { oms: 30, flipkart: 45, amazon_sc: 60 }
+      : { oms: 120, flipkart: 120, amazon_sc: 120 };
+    const missingAny = ages.length < 3;
+    const worstRatio = ages.reduce((mx, a) => {
+      const cad = cadenceMap[a.ch] || 60;
+      return Math.max(mx, a.ageMin / cad);
+    }, 0);
+    const worstAgeMin = ages.length > 0 ? Math.max(...ages.map((a) => a.ageMin)) : 0;
+    const ageText = fmtAge(worstAgeMin);
+    if (missingAny || worstRatio >= 2.2) {
+      return {
+        label: missingAny && ages.length === 0 ? 'Never synced' : `Stale sync (${missingAny ? 'missing channel' : ageText})`,
+        title,
+        cls: 'bg-rose-50 text-rose-800 border-rose-200',
+        dot: 'bg-rose-500',
+      };
+    }
+    if (worstRatio < 1.3) {
       return {
         label: `Synced ${ageText}`,
         title,
@@ -814,58 +833,58 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         dot: 'bg-emerald-500',
       };
     }
-    if (ageMin <= 75) {
-      return {
-        label: `Synced ${ageText}`,
-        title,
-        cls: 'bg-amber-50 text-amber-800 border-amber-200',
-        dot: 'bg-amber-500',
-      };
-    }
     return {
-      label: `Stale sync (${ageText})`,
+      label: `Synced ${ageText}`,
       title,
-      cls: 'bg-rose-50 text-rose-800 border-rose-200',
-      dot: 'bg-rose-500',
+      cls: 'bg-amber-50 text-amber-800 border-amber-200',
+      dot: 'bg-amber-500',
     };
-  }, [syncOkByChannel, lastOrderSyncAt, opsRuns, nowTickMs]);
+  }, [syncOkByChannel, lastOrderSyncAt, opsRuns, nowTickMs, istHour]);
 
   const portalSessionChips = useMemo(() => {
     const sixHoursMs = 6 * 3600 * 1000;
     const checkPortal = (
       label: string,
-      matchKeywords: string[],
+      attnChannels: string[],
+      acctPrefixes: string[],
+      runChannels: string[],
       reloginTarget: PortalReloginTarget | null
     ) => {
       const openAttn = attentionItems.find(
         (a) =>
           a.kind === 'session_expired' &&
-          matchKeywords.some((kw) => `${a.channel} ${a.summary}`.toLowerCase().includes(kw))
+          attnChannels.includes(String(a.channel || '').trim().toLowerCase())
       );
       const recentWaitLog = logs.find((l) => {
         const ms = new Date(l.run_at).getTime();
         if (Number.isNaN(ms) || nowTickMs - ms > sixHoursMs) return false;
-        const text = `${l.account_name || ''} ${l.message || ''}`.toLowerCase();
+        const acct = String(l.account_name || '').trim().toLowerCase();
+        const msg = String(l.message || '').toLowerCase();
         return (
-          (l.status === 'waiting_login' || text.includes('session expired')) &&
-          matchKeywords.some((kw) => text.includes(kw))
+          (l.status === 'waiting_login' || msg.includes('session expired')) &&
+          acctPrefixes.some((p) => acct.startsWith(p))
         );
       });
-      const newerOkRun = opsRuns.find((r) => {
+      const latestOkRun = opsRuns.find((r) => {
         if (r.status !== 'ok' || !r.finished_at) return false;
-        const text = `${r.channel} ${r.job_type}`.toLowerCase();
-        const ms = new Date(r.finished_at).getTime();
-        if (recentWaitLog && ms <= new Date(recentWaitLog.run_at).getTime()) return false;
-        return matchKeywords.some((kw) => text.includes(kw));
+        const rch = String(r.channel || '').trim().toLowerCase();
+        return runChannels.includes(rch);
       });
+      const newerOkRun =
+        latestOkRun &&
+        (!recentWaitLog ||
+          new Date(latestOkRun.finished_at!).getTime() > new Date(recentWaitLog.run_at).getTime());
       const bad = Boolean(openAttn) || (Boolean(recentWaitLog) && !newerOkRun);
-      return { label, bad, reloginTarget };
+      const verifiedLabel = latestOkRun?.finished_at
+        ? `verified ${formatRelativeAge(latestOkRun.finished_at, nowTickMs)}`
+        : undefined;
+      return { label, bad, reloginTarget, verifiedLabel };
     };
     return [
-      checkPortal('OMSGuru', ['omsguru', 'oms', 'df', 'firstcry', 'fc'], 'omsguru'),
-      checkPortal('Seller Flex', ['sellerflex', 'seller flex', 'qnmp'], 'sellerflex'),
-      checkPortal('Amazon', ['amazon', 'ads', 'sc'], 'amazon'),
-      checkPortal('Flipkart (Local session)', ['flipkart', 'fk'], null),
+      checkPortal('OMSGuru', ['omsguru', 'oms'], ['omsguru', 'oms'], ['omsguru', 'oms', 'df', 'fc', 'flex'], 'omsguru'),
+      checkPortal('Seller Flex', ['sellerflex', 'seller flex'], ['seller flex', 'sellerflex', 'qnmp'], ['sellerflex'], 'sellerflex'),
+      checkPortal('Amazon', ['amazon', 'amazon_ads', 'amazon_sc', 'ads'], ['amazon', 'ehomekart'], ['amazon_sc', 'amazon_ads'], 'amazon'),
+      checkPortal('Flipkart (Local session)', ['flipkart'], ['flipkart'], ['flipkart'], null),
     ];
   }, [attentionItems, logs, opsRuns, nowTickMs]);
 
@@ -897,7 +916,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           l.mode === 'oms_process' &&
           !l.dry_run &&
           l.status === 'success' &&
-          `${l.account_name} ${l.message || ''}`.toLowerCase().includes(needle)
+          String(l.account_name || '').toLowerCase().includes(needle)
       )
       .reduce((s, l) => s + (l.campaigns_count || 0), 0);
 
@@ -981,10 +1000,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     } else {
       const chLog = logs.find((l) => {
         if (l.mode !== 'oms_process') return false;
-        const txt = `${l.account_name} ${l.message || ''}`.toLowerCase();
-        if (channelKey === 'fc') return txt.includes('firstcry');
-        if (channelKey === 'df') return txt.includes('df') || txt.includes('direct');
-        return txt.includes(channelKey);
+        const acct = String(l.account_name || '').toLowerCase();
+        if (channelKey === 'fc') return acct.includes('firstcry');
+        if (channelKey === 'df') return acct.includes('df') || acct.includes('direct');
+        return acct.includes(channelKey);
       });
       if (chLog) {
         lastResultText = `${formatIstTime(chLog.run_at)} · ${chLog.campaigns_count} ord`;
@@ -1052,6 +1071,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   <ShieldCheck className="w-3 h-3 text-emerald-600" />
                 )}
                 <span>{chip.label}</span>
+                {chip.verifiedLabel && (
+                  <span className="text-[9px] opacity-75 font-mono-num">· {chip.verifiedLabel}</span>
+                )}
                 {chip.bad && chip.reloginTarget && (
                   <button
                     type="button"
@@ -1071,11 +1093,11 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           <button
             type="button"
             disabled={busyAction !== null || !canDispatch}
-            onClick={() => callOrderApi('refresh_counts', { action: 'refresh_counts' })}
+            onClick={() => callOrderApi('scan_oms', { action: 'scan_oms' })}
             className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'refresh_counts' ? 'animate-spin' : ''}`} />
-            <span>{busyAction === 'refresh_counts' ? 'Scanning...' : 'Refresh Counts'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'scan_oms' ? 'animate-spin' : ''}`} />
+            <span>{busyAction === 'scan_oms' ? 'Scanning...' : 'Refresh OMS Counts'}</span>
           </button>
           <button
             type="button"
@@ -1252,26 +1274,48 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               <span>{busyAction === 'sellerflex_inspect' ? 'Syncing Flex...' : 'Dry Run (Sync Counts)'}</span>
             </button>
             {/* Confirmed Live Action: Activate Picklist */}
-            <button
-              type="button"
-              disabled={
-                busyAction !== null ||
-                !canDispatch ||
-                activeSfJob !== null ||
-                (!config.sellerflex_dates.today &&
-                  !config.sellerflex_dates.tomorrow &&
-                  !config.sellerflex_dates.future)
-              }
-              onClick={() => setPendingConfirm({ kind: 'activate_sf' })}
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>
-                {busyAction === 'sellerflex_activate'
-                  ? 'Activating...'
-                  : `Activate Picklist${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
-              </span>
-            </button>
+            {isOwner && (
+              <>
+                <button
+                  type="button"
+                  disabled={
+                    busyAction !== null ||
+                    !canDispatch ||
+                    activeSfJob !== null ||
+                    (!config.sellerflex_dates.today &&
+                      !config.sellerflex_dates.tomorrow &&
+                      !config.sellerflex_dates.future)
+                  }
+                  onClick={() => setPendingConfirm({ kind: 'activate_sf' })}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>
+                    {busyAction === 'sellerflex_activate'
+                      ? 'Activating...'
+                      : `Activate Picklist${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    busyAction !== null ||
+                    !canDispatch ||
+                    activeSfJob !== null ||
+                    (!config.sellerflex_dates.today &&
+                      !config.sellerflex_dates.tomorrow &&
+                      !config.sellerflex_dates.future)
+                  }
+                  onClick={() => setPendingConfirm({ kind: 'activate_chain' })}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>
+                    {busyAction === 'flex_chain' ? 'Queueing...' : 'Activate & Process'}
+                  </span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </section>
@@ -1322,8 +1366,11 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     <div>
                       <div className="text-sm font-bold text-slate-900">{meta.title}</div>
                       <div className="text-[11px] font-mono-num text-slate-500 mt-0.5">
-                        New: <b className="text-slate-900">{snap.total ?? 0}</b> · Packed today:{' '}
+                        New: <b className="text-slate-900">{omsSnap ? (snap.total ?? 0) : '—'}</b> · Packed today:{' '}
                         <b className="text-emerald-700">{packedToday}</b>
+                        <span className="ml-1.5 text-[10px] text-slate-400">
+                          · {config.kpi_snapshot?.updated_at ? formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs) : 'No snapshot'}
+                        </span>
                       </div>
                     </div>
                     <button
@@ -1396,7 +1443,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                                   dates: { ...chCfg.dates, [dk]: e.target.checked },
                                 },
                               };
-                              persistConfig({ ...config, channels: nextChannels });
+                              persistConfig({ ...config, channels: nextChannels }, undefined, { changedChannel: meta.key });
                             }}
                             className="w-3.5 h-3.5 accent-blue-600"
                           />
@@ -1444,18 +1491,20 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     </div>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={isChBusy}
-                    onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
-                    className={`w-full min-h-[40px] rounded-lg px-3 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors ${meta.btnCls}`}
-                  >
-                    {liveInfo.activeJob
-                      ? liveInfo.stateLabel
-                      : busyAction === procBusyKey
-                      ? 'Queuing...'
-                      : `Process ${meta.short} Now`}
-                  </button>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      disabled={isChBusy}
+                      onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
+                      className={`w-full min-h-[40px] rounded-lg px-3 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors ${meta.btnCls}`}
+                    >
+                      {liveInfo.activeJob
+                        ? liveInfo.stateLabel
+                        : busyAction === procBusyKey
+                        ? 'Queuing...'
+                        : `Process ${meta.short} Now`}
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={isChBusy}
@@ -1478,29 +1527,84 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         </div>
       </section>
 
+      {(() => {
+        const chainedPick = opsJobs.find(
+          (j) => j.type === 'pick' && j.params?.chain_process && ['queued', 'running', 'ok', 'partial'].includes(j.status)
+        );
+        if (!chainedPick) return null;
+        const childFlex = opsJobs.find((j) => Number(j.params?.parent_job_id) === chainedPick.id);
+        const phaseLabel =
+          chainedPick.status === 'queued' || chainedPick.status === 'running'
+            ? 'Activating in Seller Flex'
+            : childFlex?.status === 'queued'
+            ? 'Waiting for OMSGuru'
+            : childFlex?.status === 'running'
+            ? 'Processing in OMSGuru'
+            : childFlex
+            ? `Flex ${childFlex.status}`
+            : 'Waiting to enqueue Flex';
+        return (
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2 text-xs text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold">
+              Activate &amp; Process #{chainedPick.id}{childFlex ? ` → #${childFlex.id}` : ''}:{' '}
+              <span className="font-normal">Activating → waiting for OMSGuru → processing ({phaseLabel})</span>
+            </span>
+          </div>
+        );
+      })()}
+
       {/* 5. COLLAPSED-BY-DEFAULT SCHEDULE EDITOR */}
-      <OrdersScheduleEditor
-        channels={config.channels}
-        channelMeta={CHANNEL_META}
-        nowHm={nowHm}
-        hasActiveJob={activeJobs.length > 0}
-        busy={busyAction !== null}
-        dirty={dirtySchedule}
-        updatedAt={scheduleMeta.updatedAt}
-        updatedBy={scheduleMeta.updatedBy}
-        onUpdateChannels={(nextChannels, toast) =>
-          persistConfig({ ...config, channels: nextChannels }, toast)
-        }
-        onSaveClick={() =>
-          persistConfig(config, 'Saved channel schedules & date filters to Supabase.')
-        }
-      />
+      {isOwner && (
+        <OrdersScheduleEditor
+          channels={config.channels}
+          channelMeta={CHANNEL_META}
+          nowHm={nowHm}
+          hasActiveJob={activeJobs.length > 0}
+          busy={busyAction !== null}
+          dirty={dirtySchedule}
+          updatedAt={scheduleMeta.updatedAt}
+          updatedBy={scheduleMeta.updatedBy}
+          onUpdateChannels={(nextChannels, toast) => {
+            const changed = (['flex', 'df', 'fc', 'flipkart'] as ChannelKey[]).find(
+              (k) => JSON.stringify(nextChannels[k]) !== JSON.stringify(config.channels[k])
+            );
+            persistConfig({ ...config, channels: nextChannels }, toast, changed ? { changedChannel: changed } : undefined);
+          }}
+          onSaveClick={() =>
+            persistConfig(config, 'Saved channel schedules & date filters to Supabase.')
+          }
+        />
+      )}
 
       {/* 6. JOB HISTORY TABLE (REPLACES OLD RAW LOG TABLE) */}
       <OrdersJobHistory
         jobs={opsJobs}
         runs={opsRuns}
         onSelectRun={(r) => setSelectedOpsRunId(r.id)}
+        busyCancelId={busyCancelId}
+        onCancelJob={async (jobId) => {
+          if (!session?.access_token) return;
+          setBusyCancelId(jobId);
+          try {
+            const resp = await fetch('/api/order-actions', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${session.access_token}`,
+              },
+              body: JSON.stringify({ action: 'cancel_job', job_id: jobId }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) {
+              setActionBanner({ tone: 'err', text: data?.error || `Cancel failed (HTTP ${resp.status})` });
+            } else {
+              setActionBanner({ tone: 'ok', text: data?.message || `Cancelled job #${jobId}.` });
+              setOpsJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, status: 'cancelled' } : j)));
+            }
+          } finally {
+            setBusyCancelId(null);
+          }
+        }}
       />
 
       {/* CONFIRMATION SHEET / MODAL FOR LIVE PACK & PICKLIST ACTIVATION */}
@@ -1512,6 +1616,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 <h3 className="text-sm font-bold text-slate-900">
                   {pendingConfirm.kind === 'activate_sf'
                     ? 'Confirm Seller Flex Picklist Activation'
+                    : pendingConfirm.kind === 'activate_chain'
+                    ? 'Confirm Activate & Process (Seller Flex → OMSGuru)'
                     : `Confirm ${
                         CHANNEL_META.find((m) => m.key === pendingConfirm.channel)?.title
                       } Processing`}
@@ -1529,7 +1635,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               </button>
             </div>
 
-            {pendingConfirm.kind === 'activate_sf' ? (
+            {pendingConfirm.kind === 'activate_sf' || pendingConfirm.kind === 'activate_chain' ? (
               <div className="rounded-xl bg-orange-50 border border-orange-200 p-3 space-y-2 text-xs">
                 <div className="font-bold text-orange-950">
                   Seller Flex Tiles Selected ({sfCheckedCount} orders):
@@ -1555,7 +1661,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   )}
                 </div>
                 <p className="text-[11px] text-orange-800">
-                  Pushes picklists to OMSGuru immediately (~2–5s via direct push); if delayed, scheduled runs auto-retry for up to 90 min.
+                  Activates in Seller Flex now. OMSGuru can take 5–45+ min to show the batches. Processing waits briefly, then retries automatically for up to 90 min.
                 </p>
               </div>
             ) : (
@@ -1614,6 +1720,12 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   if (current.kind === 'activate_sf') {
                     callOrderApi('sellerflex_activate', {
                       action: 'sellerflex_activate',
+                      sellerflex_dates: config.sellerflex_dates,
+                    });
+                    onWorkflowDispatched?.();
+                  } else if (current.kind === 'activate_chain') {
+                    callOrderApi('flex_chain', {
+                      action: 'flex_chain',
                       sellerflex_dates: config.sellerflex_dates,
                     });
                     onWorkflowDispatched?.();

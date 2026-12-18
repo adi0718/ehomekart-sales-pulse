@@ -138,14 +138,20 @@ def _resolve_ext_version() -> str:
 
 
 def _load_ext_config() -> dict[str, Any] | None:
-    client_id_raw = os.getenv("OMSGURU_EXT_CLIENT_ID", "").strip()
+    client_id_raw = os.getenv("OMSGURU_EXT_CLIENT_ID", "").strip().strip("'\"")
     uuid_val = os.getenv("OMSGURU_EXT_UUID", "").strip()
     unique_key = os.getenv("OMSGURU_EXT_UNIQUE_KEY", "").strip()
     company_id = os.getenv("OMSGURU_EXT_COMPANY_ID", "").strip()
     if not (client_id_raw and uuid_val and unique_key and company_id):
         return None
+    if not client_id_raw.isdigit() or int(client_id_raw) <= 0:
+        print(
+            f"[oms_picklist_push] Warning: Invalid OMSGURU_EXT_CLIENT_ID={client_id_raw!r} "
+            "(must be a positive integer > 0); skipping."
+        )
+        return None
     return {
-        "client_id": int(client_id_raw) if client_id_raw.isdigit() else client_id_raw,
+        "client_id": int(client_id_raw),
         "uuid": uuid_val,
         "unique_key": unique_key,
         "channel_company_id": company_id,
@@ -234,7 +240,8 @@ def push_active_picklists_to_oms(
             "dry_run": True,
             "config": {
                 "client_id": cfg["client_id"],
-                "unique_key": cfg["unique_key"],
+                "uuid": {"set": bool(cfg["uuid"]), "len": len(str(cfg["uuid"]))},
+                "unique_key": {"set": bool(cfg["unique_key"]), "len": len(str(cfg["unique_key"]))},
                 "channel_company_id": cfg["channel_company_id"],
                 "version": cfg["version"],
             },

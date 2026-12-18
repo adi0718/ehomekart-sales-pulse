@@ -490,13 +490,43 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         }
 
         if final_job_status == "ok" and jtype in ("pick", "process", "scan") and not params.get("dry_run"):
-            res_kinds: tuple[str, ...] = ("label_mismatch", "dispatch_pending", "pack_failed", "missed_slot", "worker_error")
+            chan_kinds: tuple[str, ...] = ("missed_slot", "worker_error")
             if jtype == "pick" and jch == "sellerflex":
-                res_kinds = res_kinds + ("session_expired",)
+                chan_kinds = chan_kinds + ("session_expired",)
                 pj = (locals().get("run_row") or {}).get("progress_json") or {}
                 if int(pj.get("activated_picklists") or 0) > 0:
-                    res_kinds = res_kinds + ("hazmat_unavailable",)
-            resolve_attention(channel=jch, kinds=res_kinds, resolved_by=f"auto_resolved:job_{job_id}")
+                    chan_kinds = chan_kinds + ("hazmat_unavailable",)
+            resolve_attention(channel=jch, kinds=chan_kinds, resolved_by=f"auto_resolved:job_{job_id}")
+            if jtype == "process" and params.get("batch_id"):
+                resolve_attention(
+                    channel=jch,
+                    kinds=("label_mismatch", "dispatch_pending"),
+                    batch_id=str(params.get("batch_id") or ""),
+                    resolved_by=f"auto_resolved:job_{job_id}",
+                )
+
+        if jtype == "pick" and jch == "sellerflex" and not params.get("dry_run") and final_job_status in ("ok", "partial"):
+            try:
+                pj = (locals().get("run_row") or {}).get("progress_json") or {}
+                activated = int(pj.get("activated_picklists") or 0)
+                if activated > 0:
+                    inserted = _try_insert_slot_job(
+                        client,
+                        {
+                            "type": "sync",
+                            "channel": "oms",
+                            "params": {"days": "3", "scan_counts": True},
+                            "source": str(job.get("source") or "schedule"),
+                            "priority": 50,
+                            "status": "queued",
+                            "slot_key": f"postpick_sync|{job_id}",
+                            "requested_by": f"postpick:{host}",
+                        },
+                    )
+                    if inserted:
+                        print(f"[ops_worker:{host}] Enqueued post-pick sync/oms ({job_id})", flush=True)
+            except Exception as exc:
+                print(f"[ops_worker:{host}] Warning: failed to enqueue post-pick sync/oms ({job_id}): {exc}", flush=True)
 
         # Defer 5-min Flex PENDING_SYNC (rc == 3) retries to _planner_tick() so we don't spin every 4s
         if last_rc == 3 and jtype == "process" and jch == "flex":
@@ -588,6 +618,56 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             client.table("ops_jobs").update(job_update).eq("id", job_id).execute()
         except Exception as exc:
             print(f"[ops_worker:{host}] failed updating ops_jobs #{job_id}: {exc}", flush=True)
+
+        if jtype == "pick" and params.get("chain_process") and not params.get("dry_run") and final_job_status in ("ok", "partial", "error"):
+            try:
+                rr_chain = _read_run_row(client, run_id) or {}
+                act = int(((rr_chain.get("progress_json") or {}).get("activated_picklists")) or 0)
+                chain_slot_key = f"chain|{job_id}"
+                inserted_chain = _try_insert_slot_job(
+                    client,
+                    {
+                        "type": "process",
+                        "channel": "flex",
+                        "params": {
+                            "dates": str(params.get("dates") or "today"),
+                            "future_date": str(params.get("future_date") or ""),
+                            "wait_seconds": 120 if act > 0 else 0,
+                            "refresh_sf": act > 0,
+                            "expect_batches": act > 0,
+                            "parent_job_id": job_id,
+                        },
+                        "source": str(job.get("source") or "manual"),
+                        "priority": 100,
+                        "status": "queued",
+                        "slot_key": chain_slot_key,
+                        "requested_by": str(job.get("requested_by") or f"chain:{host}"),
+                    },
+                )
+                if inserted_chain:
+                    print(f"[ops_worker:{host}] Enqueued chained process/flex ({chain_slot_key}, act={act})", flush=True)
+                else:
+                    existing_slot = (
+                        client.table("ops_jobs")
+                        .select("id")
+                        .eq("slot_key", chain_slot_key)
+                        .limit(1)
+                        .execute()
+                        .data
+                        or []
+                    )
+                    if not existing_slot:
+                        record_attention(
+                            "worker_error",
+                            channel="flex",
+                            slot_key=chain_slot_key,
+                            summary=f"Failed to enqueue chained Flex processing after pick job #{job_id} (Flex busy).",
+                            details={"parent_job_id": job_id, "activated_picklists": act},
+                            run_id=run_id,
+                        )
+            except Exception as exc:
+                print(f"[ops_worker:{host}] chain_process enqueue failed ({job_id}): {exc}", flush=True)
+
         _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=probe_busy_profiles())
 
 
@@ -661,7 +741,7 @@ def _planner_tick(client: Any, host: str) -> None:
                         {
                             "type": "pick",
                             "channel": "sellerflex",
-                            "params": {"dates": dates_arg, "future_date": future_date, "notify": True},
+                            "params": {"dates": dates_arg, "future_date": future_date},
                             "source": "schedule",
                             "priority": 85,
                             "status": "queued",
@@ -678,7 +758,7 @@ def _planner_tick(client: Any, host: str) -> None:
             if 0.0 <= diff_min <= 45.0:
                 params: dict[str, Any] = {"dates": dates_arg, "future_date": future_date}
                 if ch_key == "flex":
-                    flex_params = {"wait_seconds": 420, "refresh_sf": True, "expect_batches": True}
+                    flex_params = {"wait_seconds": 0, "refresh_sf": False, "expect_batches": False}
                     try:
                         pre_job_res = (
                             client.table("ops_jobs")
@@ -701,12 +781,11 @@ def _planner_tick(client: Any, host: str) -> None:
                             if pre_run and pre_run.get("status") in ("ok", "partial"):
                                 pj = pre_run.get("progress_json") or {}
                                 act = int(pj.get("activated_picklists") or 0)
-                                rdy = int(pj.get("ready") or 0)
-                                if act == 0 and rdy == 0:
+                                if act > 0:
                                     flex_params = {
-                                        "wait_seconds": 0,
-                                        "refresh_sf": False,
-                                        "expect_batches": False,
+                                        "wait_seconds": 420,
+                                        "refresh_sf": True,
+                                        "expect_batches": True,
                                     }
                     except Exception as exc:
                         print(f"[planner:{host}] prepick lookup note ({slot_key}): {exc}", flush=True)
@@ -884,12 +963,26 @@ def _planner_tick(client: Any, host: str) -> None:
                                 "requested_by": str(fj.get("requested_by") or f"retry:{host}"),
                             },
                         )
-                        client.table("ops_jobs").update({"params": cleared_params}).eq("id", fj["id"]).execute()
                         if inserted_retry:
+                            client.table("ops_jobs").update({"params": cleared_params}).eq("id", fj["id"]).execute()
                             print(
                                 f"[planner:{host}] Scheduled 5m Flex catch-up retry #{attempt_no} ({retry_slot_key})",
                                 flush=True,
                             )
+                        else:
+                            active_flex = (
+                                client.table("ops_jobs")
+                                .select("id")
+                                .eq("type", "process")
+                                .eq("channel", "flex")
+                                .in_("status", ["queued", "running"])
+                                .limit(1)
+                                .execute()
+                                .data
+                                or []
+                            )
+                            if not active_flex:
+                                client.table("ops_jobs").update({"params": cleared_params}).eq("id", fj["id"]).execute()
                     else:
                         client.table("ops_jobs").update({"params": cleared_params}).eq("id", fj["id"]).execute()
                         summary = f"Flex picklist never appeared in OMSGuru within 90m ({base_slot})."
@@ -941,10 +1034,18 @@ def _planner_tick(client: Any, host: str) -> None:
             if age_sec < 90.0:
                 continue
             cleared_ep = {**ep, "auto_retry_pending": False}
-            client.table("ops_jobs").update({"params": cleared_ep}).eq("id", ej["id"]).execute()
-            if age_sec > 1800.0:
-                continue
             ech = str(ej.get("channel") or "flex").strip().lower()
+            if age_sec > 1800.0:
+                client.table("ops_jobs").update({"params": cleared_ep}).eq("id", ej["id"]).execute()
+                record_attention(
+                    "worker_error",
+                    channel=ech,
+                    batch_id=str(ep.get("batch_id") or ""),
+                    slot_key=str(ej.get("slot_key") or ""),
+                    summary=f"Auto-retry expired (>30m) for failed {ech} job #{ej['id']}.",
+                    details={"job_id": ej["id"], "reason": "auto_retry_30m_expired"},
+                )
+                continue
             base_slot = str(ep.get("base_slot") or str(ej.get("slot_key") or f"job_{ej['id']}").split("|autoretry|")[0])
             auto_slot_key = f"{base_slot}|autoretry|{ej['id']}"
             retry_p = {
@@ -968,10 +1069,23 @@ def _planner_tick(client: Any, host: str) -> None:
                 },
             )
             if inserted_auto:
+                client.table("ops_jobs").update({"params": cleared_ep}).eq("id", ej["id"]).execute()
                 print(
                     f"[planner:{host}] Scheduled 1x auto-retry for failed {ech} job #{ej['id']} ({auto_slot_key})",
                     flush=True,
                 )
+            else:
+                existing_auto = (
+                    client.table("ops_jobs")
+                    .select("id")
+                    .eq("slot_key", auto_slot_key)
+                    .limit(1)
+                    .execute()
+                    .data
+                    or []
+                )
+                if existing_auto:
+                    client.table("ops_jobs").update({"params": cleared_ep}).eq("id", ej["id"]).execute()
     except Exception as exc:
         if "23505" not in str(exc):
             print(f"[planner:{host}] auto-retry check skipped ({exc})", flush=True)
@@ -1049,6 +1163,28 @@ def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, ena
             pruned = prune_old_ops_runs(30)
             if pruned > 0:
                 print(f"[ops_worker:{host}] Pruned {pruned} finished ops_runs row(s) >30d.", flush=True)
+            try:
+                cutoff_60d = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
+                j_res = (
+                    client.table("ops_jobs")
+                    .delete()
+                    .in_("status", ["ok", "partial", "error", "cancelled", "missed"])
+                    .lt("finished_at", cutoff_60d)
+                    .execute()
+                )
+                a_res = (
+                    client.table("ops_attention")
+                    .delete()
+                    .eq("status", "handled")
+                    .lt("handled_at", cutoff_60d)
+                    .execute()
+                )
+                pj_cnt = len(j_res.data or [])
+                pa_cnt = len(a_res.data or [])
+                if pj_cnt or pa_cnt:
+                    print(f"[ops_worker:{host}] Pruned >60d: {pj_cnt} ops_jobs, {pa_cnt} ops_attention.", flush=True)
+            except Exception as prune_exc:
+                print(f"[ops_worker:{host}] 60d table prune skipped ({prune_exc})", flush=True)
 
         claimed_job: dict[str, Any] | None = None
         try:

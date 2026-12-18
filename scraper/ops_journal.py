@@ -498,6 +498,7 @@ def resolve_attention(
     channel: str = "",
     kinds: tuple[str, ...] | None = None,
     batch_id: str = "",
+    order_ids: list[str] | set[str] | tuple[str, ...] | None = None,
     resolved_by: str = "auto_resolved",
 ) -> int:
     """Auto-resolve matching open `public.ops_attention` cards once a subsequent run succeeds."""
@@ -507,7 +508,7 @@ def resolve_attention(
     try:
         res = (
             client.table("ops_attention")
-            .select("id,kind,channel,batch_id")
+            .select("id,kind,channel,batch_id,details_json")
             .eq("status", "open")
             .limit(100)
             .execute()
@@ -520,6 +521,7 @@ def resolve_attention(
         ch_variants = _ATTN_CHANNEL_ALIASES.get(ch_norm, {ch_norm}) if ch_norm else set()
         batch_norm = (batch_id or "").strip().lower()
         kind_set = {k.strip().lower() for k in kinds} if kinds else None
+        packed_set = {str(x).strip() for x in order_ids if str(x).strip()} if order_ids is not None else None
 
         match_ids: list[int] = []
         for r in rows:
@@ -532,6 +534,11 @@ def resolve_attention(
                 continue
             if batch_norm and rb != batch_norm:
                 continue
+            if packed_set is not None:
+                details = r.get("details_json") or {}
+                row_oids = [str(x).strip() for x in (details.get("order_ids") or []) if str(x).strip()]
+                if not row_oids or not set(row_oids).issubset(packed_set):
+                    continue
             if r.get("id"):
                 match_ids.append(int(r["id"]))
 

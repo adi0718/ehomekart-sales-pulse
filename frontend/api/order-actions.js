@@ -451,9 +451,13 @@ async function enqueueOpsJob(supabaseUrl, serviceKey, { type, channel = '', para
   if (!job?.id) {
     throw new Error('Could not resolve queued job row.');
   }
-  if (deduped && Boolean(job.params?.dry_run) !== Boolean(params.dry_run)) {
+  if (
+    deduped &&
+    (Boolean(job.params?.dry_run) !== Boolean(params.dry_run) ||
+      Boolean(job.params?.chain_process) !== Boolean(params.chain_process))
+  ) {
     const err = new Error(
-      `A ${job.params?.dry_run ? 'dry-run' : 'live'} ${type}/${channel} job (#${job.id}) is already ${job.status}.`
+      `A ${job.params?.dry_run ? 'dry-run' : job.params?.chain_process ? 'chained' : 'live'} ${type}/${channel} job (#${job.id}) is already ${job.status}.`
     );
     err.http = 409;
     throw err;
@@ -528,6 +532,7 @@ export default async function handler(req, res) {
       ]);
       return res.status(200).json({
         ok: true,
+        isOwner: auth.isOwner,
         hasGithubPat: Boolean(githubPat),
         hasServiceKey: Boolean(serviceKey),
         bucket: BUCKET_NAME,
@@ -542,6 +547,7 @@ export default async function handler(req, res) {
     const config = await loadSplitConfig(supabaseUrl, serviceKey);
     return res.status(200).json({
       ok: true,
+      isOwner: auth.isOwner,
       hasGithubPat: Boolean(githubPat),
       hasServiceKey: Boolean(serviceKey),
       bucket: BUCKET_NAME,
@@ -722,6 +728,167 @@ export default async function handler(req, res) {
     return res.status(503).json({
       error: 'MISSING_GITHUB_PAT',
       message: 'All local workers are offline and GITHUB_PAT is missing in Vercel Environment Variables.',
+    });
+  }
+
+  if (action === 'flex_chain') {
+    if (!auth.isOwner) {
+      return res.status(403).json({ error: 'Only the account owner can run Activate & Process.' });
+    }
+    if (!useQueue) {
+      return res.status(503).json({
+        error: 'WORKER_OFFLINE',
+        message: 'Office PC worker is offline. Activate & Process requires an online local worker.',
+      });
+    }
+    const { dates, future_date } = datesToArg(body.sellerflex_dates);
+    const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+      type: 'pick',
+      channel: 'sellerflex',
+      params: {
+        dry_run: false,
+        dates,
+        future_date,
+        include_prepull: Boolean(body.sellerflex_dates?.future),
+        notify: true,
+        chain_process: true,
+      },
+      priority: 100,
+      requested_by: auth.email,
+    });
+    return res.status(200).json({
+      ok: true,
+      mode: 'queue',
+      action,
+      jobId: q.job.id,
+      job_id: q.job.id,
+      position: q.position,
+      deduped: q.deduped,
+      onlineWorkers: workerInfo.online.map((w) => w.host),
+      dispatchedAt: new Date().toISOString(),
+      message: q.deduped
+        ? `Already active: #${q.job.id} (${q.job.status}) for Activate & Process.`
+        : `Queued #${q.job.id} (Activate & Process), position ${q.position} (${hostSummary}).`,
+    });
+  }
+
+  if (action === 'scan_oms') {
+    if (useQueue) {
+      const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+        type: 'scan',
+        channel: 'oms',
+        params: { dry_run: true },
+        priority: 70,
+        requested_by: auth.email,
+      });
+      return res.status(200).json({
+        ok: true,
+        mode: 'queue',
+        action,
+        jobId: q.job.id,
+        job_id: q.job.id,
+        position: q.position,
+        deduped: q.deduped,
+        onlineWorkers: workerInfo.online.map((w) => w.host),
+        dispatchedAt: new Date().toISOString(),
+        message: q.deduped
+          ? `Already active: #${q.job.id} (${q.job.status}) for OMS Counts.`
+          : `Queued #${q.job.id} (OMS Counts), position ${q.position} (${hostSummary}).`,
+      });
+    }
+    const result = await dispatchWorkflow(githubPat, 'oms_order_process.yml', {
+      channel: 'all',
+      dry_run: 'true',
+    });
+    if (!result.ok) {
+      return res.status(502).json({
+        error: 'DISPATCH_FAILED',
+        message: `GitHub dispatch failed (${result.status || 'network'}): ${result.detail || 'unknown error'}`,
+      });
+    }
+    return res.status(200).json({
+      ok: true,
+      mode: 'github',
+      action,
+      workflow: 'oms_order_process.yml',
+      dispatchedAt: new Date().toISOString(),
+      message: 'Triggered OMS Counts refresh on Office PC.',
+    });
+  }
+
+  if (action === 'cancel_job') {
+    const jobId = Number(body.job_id);
+    if (!Number.isInteger(jobId) || jobId <= 0) {
+      return res.status(400).json({ error: 'Valid job_id is required.' });
+    }
+    const getResp = await fetch(
+      `${supabaseUrl}/rest/v1/ops_jobs?id=eq.${jobId}&select=id,status,type,channel,params,slot_key,requested_by`,
+      {
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+      }
+    );
+    const rows = getResp.ok ? await getResp.json().catch(() => []) : [];
+    const job = rows?.[0];
+    if (!job) {
+      return res.status(404).json({ error: `Job #${jobId} not found.` });
+    }
+    if (!auth.isOwner && String(job.requested_by || '').toLowerCase() !== String(auth.email || '').toLowerCase()) {
+      return res.status(403).json({ error: 'Only the owner or job requester can cancel this job.' });
+    }
+    if (job.status !== 'queued') {
+      return res.status(409).json({ error: `Job #${jobId} is ${job.status}; only queued jobs can be cancelled in Phase 1.` });
+    }
+    const patchResp = await fetch(
+      `${supabaseUrl}/rest/v1/ops_jobs?id=eq.${jobId}&status=eq.queued`,
+      {
+        method: 'PATCH',
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation',
+        },
+        body: JSON.stringify({ status: 'cancelled', finished_at: new Date().toISOString() }),
+      }
+    );
+    const updated = patchResp.ok ? await patchResp.json().catch(() => []) : [];
+    if (!updated?.length) {
+      return res.status(409).json({ error: `Job #${jobId} could not be cancelled (may have started running).` });
+    }
+    if (job.type === 'process' && job.channel === 'flex') {
+      try {
+        const parentResp = await fetch(
+          `${supabaseUrl}/rest/v1/ops_jobs?type=eq.process&channel=eq.flex&status=eq.partial&params->>pending_sync=eq.true&select=id,params`,
+          {
+            headers: {
+              apikey: serviceKey,
+              Authorization: `Bearer ${serviceKey}`,
+            },
+          }
+        );
+        const parents = parentResp.ok ? await parentResp.json().catch(() => []) : [];
+        for (const p of parents) {
+          const nextParams = { ...(p.params || {}), pending_sync: false };
+          await fetch(`${supabaseUrl}/rest/v1/ops_jobs?id=eq.${p.id}`, {
+            method: 'PATCH',
+            headers: {
+              apikey: serviceKey,
+              Authorization: `Bearer ${serviceKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ params: nextParams }),
+          });
+        }
+      } catch {}
+    }
+    return res.status(200).json({
+      ok: true,
+      action,
+      jobId,
+      message: `Cancelled queued job #${jobId}.`,
     });
   }
 

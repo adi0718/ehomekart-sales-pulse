@@ -51,6 +51,7 @@ interface TopHeaderProps {
   isLoading: boolean;
   pendingAccessCount?: number;
   onOpenAccessModal?: () => void;
+  onToggleProfitLock?: () => void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -83,6 +84,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   isLoading,
   pendingAccessCount = 0,
   onOpenAccessModal,
+  onToggleProfitLock,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -116,9 +118,17 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             <img
               src="/ehomekart-logo.png"
               alt="eHomeKart"
-              className="h-7 sm:h-8 w-auto object-contain shrink-0"
+              onClick={(e) => {
+                if (e.detail === 3) onToggleProfitLock?.();
+              }}
+              className="h-7 sm:h-8 w-auto object-contain shrink-0 select-none"
             />
-            <span className="hidden sm:inline text-xs font-bold text-slate-700 tracking-tight">
+            <span
+              onClick={(e) => {
+                if (e.detail === 3) onToggleProfitLock?.();
+              }}
+              className="hidden sm:inline text-xs font-bold text-slate-700 tracking-tight select-none"
+            >
               Sales Pulse
             </span>
 

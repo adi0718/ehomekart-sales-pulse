@@ -273,6 +273,7 @@ def _activate_visible_table(page: Page) -> tuple[int, int, list[str], str]:
                         ord_num = val
         slot_txt = next((c for c in cells if "pick up" in c.lower() or "pm" in c.lower() or "am" in c.lower()), "")
 
+        prev_sig = (len(ready_rows), tuple(cells))
         cur_btn = page.locator("button:has-text('Activate pick list'):not([disabled])").first
         if cur_btn.count() == 0:
             break
@@ -293,6 +294,17 @@ def _activate_visible_table(page: Page) -> tuple[int, int, list[str], str]:
             activated_orders += ord_num
             if slot_txt:
                 slots.append(f"{ord_num or '?'} ord ({slot_txt})")
+            post_state = parse_pick_page_state(page)
+            post_ready = [r for r in post_state.get("rows", []) if r.get("canActivate")]
+            post_sig = (len(post_ready), tuple(post_ready[0].get("cells") or [])) if post_ready else None
+            if post_sig == prev_sig:
+                activated -= 1
+                activated_orders -= ord_num
+                if slot_txt and slots:
+                    slots.pop()
+                last_err = "No-op Activate pick list click (table unchanged)"
+                print(f"Warning: {last_err}")
+                break
         except Exception as exc:
             last_err = str(exc)[:180]
             print(f"Warning clicking Activate pick list (after {activated} ok): {last_err}")
@@ -667,7 +679,7 @@ def run_pick_bot(
                     except Exception:
                         pass
 
-                if activated_count > 0:
+                if activated_count > 0 and os.getenv("OMSGURU_DIRECT_PUSH_ENABLED", "false").lower() == "true":
                     try:
                         push_res = push_active_picklists_to_oms(ctx)
                         oms_picklists_pushed = int(push_res.get("pushed") or 0)
@@ -744,7 +756,17 @@ def run_pick_bot(
                 message=err_msg[:450],
                 dry_run=dry_run,
             )
-            finish_run(jr, status="error", current_step="failed", error_summary=err_msg[:450])
+            finish_run(
+                jr,
+                status="error",
+                current_step="failed",
+                progress={
+                    "ready": ready_orders,
+                    "activated_picklists": activated_count,
+                    "oms_picklists_pushed": oms_picklists_pushed,
+                },
+                error_summary=err_msg[:450],
+            )
             return 1
         finally:
             if ctx is not None or browser is not None:
@@ -757,7 +779,8 @@ def run_pick_bot(
                     persist_cloud=logged_in_ok,
                 )
 
-    if notify or (not dry_run and activated_count > 0):
+    should_notify = (not dry_run and activated_count > 0) or (dry_run and notify)
+    if should_notify:
         try:
             from notify_ntfy import send_ntfy_card
 
