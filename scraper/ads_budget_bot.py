@@ -270,10 +270,20 @@ def _has_billing_alert(page: Page) -> list[str]:
 
 def _open_filter_by_menu(page: Page):
     """Click 'Filter by' (with fallback + 1x reload) and return the visible menu locator."""
+    def _wait_for_hydration() -> None:
+        try:
+            page.locator(
+                '[role="grid"], button:has-text("Filter by"), [role="button"]:has-text("Filter by")'
+            ).first.wait_for(state="visible", timeout=20000)
+        except Exception:
+            pass
+
     def _try_click_filter() -> bool:
         for loc in (
             page.get_by_role("button", name=re.compile(r"^Filter by$", re.I)).first,
             page.locator('button:has-text("Filter by")').first,
+            page.locator('[role="button"]:has-text("Filter by")').first,
+            page.locator('button:has-text("Add filter")').first,
         ):
             try:
                 loc.wait_for(state="visible", timeout=15000)
@@ -283,6 +293,7 @@ def _open_filter_by_menu(page: Page):
                 continue
         return False
 
+    _wait_for_hydration()
     if not _try_click_filter():
         billing_hits = _has_billing_alert(page)
         if billing_hits:
@@ -319,6 +330,7 @@ def _open_filter_by_menu(page: Page):
             page.wait_for_load_state("networkidle", timeout=10000)
         except Exception:
             pass
+        _wait_for_hydration()
         ensure_target_account(page, TARGET_ACCOUNT)
         if not _try_click_filter():
             shot_dir = ROOT_DIR / "Data_and_CSVs"
