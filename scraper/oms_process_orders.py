@@ -43,6 +43,7 @@ from amazon_session_store import (
 from auto_relogin import try_auto_relogin
 from drive_docs import (
     emit_delta_print_packet,
+    ensure_day_layout,
     get_channel_dir,
     is_cloud_drive_mounted,
     make_run_timestamp,
@@ -1159,7 +1160,7 @@ def _process_channel_orders_impl(
                         today_dt.strftime("%Y-%m-%d"),
                     }
                     packed_today = page.evaluate(
-                        """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 12).map(tr => {
+                        """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 20).map(tr => {
                           const a = tr.querySelector('a[href*="/invoice_pack_logs/view/"]');
                           const id = a ? ((a.getAttribute('href').match(/\\/view\\/(\\d+)/)||[])[1]||'') : '';
                           return { id, txt: (tr.innerText || '').replace(/\\s+/g, ' ').trim() };
@@ -1172,6 +1173,35 @@ def _process_channel_orders_impl(
                         and any(k.lower() in x["txt"].lower() for k in cfg["keywords"])
                         and re.search(r"\bPacked\s+[1-9]\d*", x["txt"])
                     ]
+                    try:
+                        raw_dir = ensure_day_layout(date_ist=day_str)["raw_batches"]
+                        idx_path = raw_dir / "_index.json"
+                        fetched_batches: set[str] = set()
+                        if idx_path.exists():
+                            idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+                            for meta in (idx_data.get("files") or {}).values():
+                                bid_val = str((meta or {}).get("batch_id") or "").strip().lower()
+                                if bid_val:
+                                    fetched_batches.add(bid_val)
+                        for x in packed_today:
+                            if x["id"] in recover_ids:
+                                continue
+                            if not any(tl in x["txt"] for tl in today_labels):
+                                continue
+                            if not any(k.lower() in x["txt"].lower() for k in cfg["keywords"]):
+                                continue
+                            if not re.search(r"\bReady to ship\s+[1-9]\d*", x["txt"], re.I):
+                                continue
+                            bm = re.match(r"^([A-Za-z0-9_-]+)", x["txt"])
+                            bdisp = bm.group(1).lower() if bm else ""
+                            if x["id"].lower() not in fetched_batches and (not bdisp or bdisp not in fetched_batches):
+                                recover_ids.append(x["id"])
+                                print(
+                                    f"[RECOVERY] Found un-fetched Ready-to-ship {channel_label} batch "
+                                    f"{bm.group(1) if bm else x['id']} ({x['id']}) missing from _index.json."
+                                )
+                    except Exception as rts_exc:
+                        print(f"[WARN] Ready-to-ship recovery check skipped ({rts_exc})")
 
                 if not recover_ids:
                     _log_process_run(
@@ -1449,6 +1479,75 @@ def _process_channel_orders_impl(
                     except Exception:
                         pass
 
+                # If OMSGuru split pre-existing batch orders out of new_batch_id (e.g. 6 submitted -> 1 new + 5 in earlier batch),
+                # fetch any other today batch for this channel holding Packed/Ready-to-ship orders before auditing.
+                submitted_expected = max(1, len(matched_ids) - len(skipped_ch_orders))
+                batch_reported_cnt = _extract_status_count(post_status, submitted_expected)
+                if batch_reported_cnt < submitted_expected and new_batch_id:
+                    print(
+                        f"[WARN] {channel_label} batch {batch_name} has {batch_reported_cnt}/{submitted_expected} order(s); "
+                        "checking other today batches for split orders..."
+                    )
+                    try:
+                        page.goto(f"{OMS_BASE}/invoice_pack_logs", wait_until="domcontentloaded", timeout=35000)
+                        page.wait_for_timeout(1200)
+                        today_dt = now_ist()
+                        t_labels = {
+                            today_dt.strftime("%B %d, %Y").replace(" 0", " "),
+                            today_dt.strftime("%B %d, %Y"),
+                            today_dt.strftime("%Y-%m-%d"),
+                        }
+                        extra_rows = page.evaluate(
+                            """() => Array.from(document.querySelectorAll('table tbody tr')).slice(0, 15).map(tr => {
+                              const a = tr.querySelector('a[href*="/invoice_pack_logs/view/"]');
+                              const id = a ? ((a.getAttribute('href').match(/\\/view\\/(\\d+)/)||[])[1]||'') : '';
+                              return { id, txt: (tr.innerText || '').replace(/\\s+/g, ' ').trim() };
+                            }).filter(x => x.id)"""
+                        )
+                        extra_batches = [
+                            x for x in extra_rows
+                            if x["id"] != new_batch_id
+                            and any(tl in x["txt"] for tl in t_labels)
+                            and any(k.lower() in x["txt"].lower() for k in cfg["keywords"])
+                            and re.search(r"\b(?:Ready to ship|Packed)\s+[1-9]\d*", x["txt"], re.I)
+                        ]
+                        if extra_batches:
+                            doc_lock.acquire()
+                            try:
+                                for eb in extra_batches[:2]:
+                                    eb_id = eb["id"]
+                                    eb_stat = _read_batch_status(page, eb_id)
+                                    eb_stage = "Ready to ship" if "ready to ship" in eb_stat.lower() else "Packed"
+                                    eb_prev = {x["href"] for x in _get_notification_links(page)}
+                                    page.goto(
+                                        f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{eb_id}/{eb_stage}",
+                                        wait_until="domcontentloaded",
+                                        timeout=35000,
+                                    )
+                                    page.wait_for_timeout(2000)
+                                    try:
+                                        eb_det = _read_batch_details(page, eb_id)
+                                        oms_sids.update(eb_det.get("shipmentIds") or [])
+                                    except Exception:
+                                        pass
+                                    eb_files = _download_packing_docs(
+                                        ctx,
+                                        page,
+                                        eb_prev,
+                                        channel_label=channel_label,
+                                        batch_name=f"{batch_name}_{eb_id}",
+                                        run_tag=effective_tag,
+                                        wait_sec=75,
+                                        channel_keywords=cfg["keywords"],
+                                        sids=sorted(oms_sids) if oms_sids else None,
+                                    )
+                                    saved_files.extend(eb_files)
+                                    print(f"[RECOVERY] Split batch {eb_id} fetched {len(eb_files)} doc(s).")
+                            finally:
+                                doc_lock.release()
+                    except Exception as split_exc:
+                        print(f"[WARN] Split batch check skipped ({split_exc})")
+
                 # Refresh OMS KPI counts right after processing
                 try:
                     scan_all_channel_counts(page)
@@ -1456,7 +1555,7 @@ def _process_channel_orders_impl(
                     pass
 
                 need_channel_audit = True
-                expected_unique = _extract_status_count(post_status, len(matched_ids))
+                expected_unique = max(submitted_expected, batch_reported_cnt)
                 ch_ready_ok = bool(re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I))
         finally:
             close_portal_context(
@@ -1807,18 +1906,50 @@ def _process_batch_id_impl(
                 _maximize_page_size(page)
                 packed_visible = page.locator("input.orders_cb_select").count()
                 if packed_visible == 0:
-                    _log_process_run(
-                        channel_label=channel_label,
-                        action="0 New/Packed orders",
-                        count=0,
-                        status="no_action",
-                        message=f"Batch {batch_name} has 0 remaining New/Packed orders.",
-                        dry_run=dry_run,
-                    )
-                    finish_run(jr, status="ok", current_step="0 orders remaining")
-                    return 0
-
-                if dry_run:
+                    pre_stat = _read_batch_status(page, batch_id)
+                    if re.search(r"\bReady to ship\s*:\s*[1-9]", pre_stat, re.I) and not dry_run:
+                        post_status = pre_stat
+                        processed_orders = _extract_status_count(pre_stat, max(1, len(oms_shipment_ids)))
+                        print(f"Batch {batch_name} ({batch_id}) already Ready to ship ({pre_stat}); downloading docs...")
+                        doc_lock = ProfileLock("omsguru_docs", timeout_sec=60.0)
+                        doc_lock.acquire()
+                        try:
+                            prev_links = {x["href"] for x in _get_notification_links(page)}
+                            page.goto(
+                                f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/Ready to ship",
+                                wait_until="domcontentloaded",
+                                timeout=35000,
+                            )
+                            page.wait_for_timeout(1500)
+                            saved_files = _download_packing_docs(
+                                ctx,
+                                page,
+                                prev_links,
+                                channel_label=channel_label,
+                                batch_name=batch_name,
+                                run_tag=effective_tag,
+                                wait_sec=75,
+                                channel_keywords=[channel_label],
+                                sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
+                            )
+                            step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
+                        finally:
+                            doc_lock.release()
+                        is_dispatch_only = True
+                        should_audit_batch = True
+                        batch_ready_ok = True
+                    else:
+                        _log_process_run(
+                            channel_label=channel_label,
+                            action="0 New/Packed orders",
+                            count=0,
+                            status="no_action",
+                            message=f"Batch {batch_name} has 0 remaining New/Packed orders.",
+                            dry_run=dry_run,
+                        )
+                        finish_run(jr, status="ok", current_step="0 orders remaining")
+                        return 0
+                elif dry_run:
                     _log_process_run(
                         channel_label=channel_label,
                         action=f"Dry Run: {packed_visible} packed ready",
@@ -1829,51 +1960,51 @@ def _process_batch_id_impl(
                     )
                     finish_run(jr, status="ok", current_step="dry run done", progress={"packed": packed_visible})
                     return 0
-
-                doc_lock = ProfileLock("omsguru_docs", timeout_sec=60.0)
-                doc_lock.acquire()
-                try:
-                    prev_links = {x["href"] for x in _get_notification_links(page)}
-                    dispatched_orders, post_status = _bulk_submit_until_settled(
-                        page,
-                        pack_orders_url,
-                        "Dispatch Orders",
-                        batch_id,
-                        batch_name,
-                        r"\bPacked\s*:\s*[1-9]",
-                        max_wait_sec=22,
-                    )
-                    processed_orders = _extract_status_count(post_status, packed_visible)
-                    print("POST_DISPATCH_STATUS:", post_status)
-                    step(jr, "dispatched", {"ready": processed_orders, "packed": packed_visible})
-                    doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
-                    page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
-                    page.wait_for_timeout(1500)
-                    saved_files = _download_packing_docs(
-                        ctx,
-                        page,
-                        prev_links,
-                        channel_label=channel_label,
-                        batch_name=batch_name,
-                        run_tag=effective_tag,
-                        wait_sec=75,
-                        channel_keywords=[channel_label],
-                        sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
-                    )
-                    step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
-                    if not re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I):
-                        refreshed_b = _read_batch_status(page, batch_id)
-                        if refreshed_b:
-                            post_status = refreshed_b
-                finally:
-                    doc_lock.release()
-                try:
-                    scan_all_channel_counts(page)
-                except Exception:
-                    pass
-                is_dispatch_only = True
-                should_audit_batch = True
-                batch_ready_ok = bool(re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I))
+                else:
+                    doc_lock = ProfileLock("omsguru_docs", timeout_sec=60.0)
+                    doc_lock.acquire()
+                    try:
+                        prev_links = {x["href"] for x in _get_notification_links(page)}
+                        dispatched_orders, post_status = _bulk_submit_until_settled(
+                            page,
+                            pack_orders_url,
+                            "Dispatch Orders",
+                            batch_id,
+                            batch_name,
+                            r"\bPacked\s*:\s*[1-9]",
+                            max_wait_sec=22,
+                        )
+                        processed_orders = _extract_status_count(post_status, packed_visible)
+                        print("POST_DISPATCH_STATUS:", post_status)
+                        step(jr, "dispatched", {"ready": processed_orders, "packed": packed_visible})
+                        doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
+                        page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
+                        page.wait_for_timeout(1500)
+                        saved_files = _download_packing_docs(
+                            ctx,
+                            page,
+                            prev_links,
+                            channel_label=channel_label,
+                            batch_name=batch_name,
+                            run_tag=effective_tag,
+                            wait_sec=75,
+                            channel_keywords=[channel_label],
+                            sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
+                        )
+                        step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
+                        if not re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I):
+                            refreshed_b = _read_batch_status(page, batch_id)
+                            if refreshed_b:
+                                post_status = refreshed_b
+                    finally:
+                        doc_lock.release()
+                    try:
+                        scan_all_channel_counts(page)
+                    except Exception:
+                        pass
+                    is_dispatch_only = True
+                    should_audit_batch = True
+                    batch_ready_ok = bool(re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I))
             else:
                 if dry_run:
                     _log_process_run(

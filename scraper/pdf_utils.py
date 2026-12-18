@@ -184,7 +184,10 @@ def compact_orphan_invoice_pages(pdf_path: str | Path) -> dict[str, Any]:
         return stats
 
     try:
-        import fitz  # type: ignore
+        try:
+            import pymupdf as fitz  # type: ignore
+        except Exception:
+            import fitz  # type: ignore
     except Exception:
         return stats
 
