@@ -678,11 +678,9 @@ def run_pick_bot(
                     try:
                         st_disabled = parse_pick_page_state(page)
                         disabled_rows = [r for r in (st_disabled.get("rows") or []) if not r.get("canActivate")]
-                        if disabled_rows or total_avail > 0:
+                        if total_avail > 0 and disabled_rows:
                             hazmat_blocked = any(
-                                "hazmat" in " ".join(r.get("cells") or []).lower()
-                                or "unavailable" in str(r.get("buttonText") or "").lower()
-                                or bool(disabled_rows)
+                                re.search(r"hazmat|restrict|unavailable", " ".join(r.get("cells") or []) + " " + str(r.get("buttonText") or ""), re.I)
                                 for r in disabled_rows
                             )
                     except Exception:

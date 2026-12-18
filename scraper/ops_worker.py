@@ -366,6 +366,11 @@ def _run_subprocess_monitored(
         if now - start_ts >= timeout_sec:
             print(f"[ops_worker:{host}] TIMEOUT: {script_name} exceeded {timeout_sec}s; terminating.", flush=True)
             try:
+                if os.name == "nt":
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        capture_output=True,
+                    )
                 proc.kill()
                 proc.wait(timeout=5)
             except Exception:
@@ -549,6 +554,34 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                     f"[ops_worker:{host}] Process job #{job_id} ({jch}) failed cleanly; "
                     f"armed 1x automatic retry in 90s.",
                     flush=True,
+                )
+
+        if final_job_status == "error" and str(job.get("source") or "") == "schedule" and last_rc != 2:
+            err_blob_sched = f"{(locals().get('run_row') or {}).get('error_summary') or ''} {(locals().get('tail_str') or '')[-1000:]}"
+            non_retryable_sched = any(
+                tok in err_blob_sched
+                for tok in (
+                    "SESSION_EXPIRED",
+                    "captcha_required",
+                    "otp_required",
+                    "MISSING_DIMENSIONS:",
+                    "SKIPPED_ALL_MISSING_DIMS:",
+                )
+            )
+            if (
+                jtype != "process"
+                or non_retryable_sched
+                or last_rc == 124
+                or int(params.get("auto_retry_count") or 0) >= 1
+            ):
+                record_attention(
+                    "worker_error",
+                    channel=jch,
+                    batch_id=str(params.get("batch_id") or ""),
+                    slot_key=str(job.get("slot_key") or ""),
+                    summary=f"Scheduled {jtype}/{jch} job #{job_id} failed (rc={last_rc}): {((locals().get('run_row') or {}).get('error_summary') or 'see log')[:320]}",
+                    details={"job_id": job_id, "rc": last_rc, "slot_key": job.get("slot_key")},
+                    run_id=run_id,
                 )
 
         try:
@@ -801,11 +834,15 @@ def _planner_tick(client: Any, host: str) -> None:
             .select("id,status,params,slot_key,source,requested_by,finished_at")
             .eq("type", "process")
             .eq("channel", "flex")
+            .eq("status", "partial")
             .order("id", desc=True)
-            .limit(1)
+            .limit(5)
             .execute()
         )
-        flex_rows = latest_flex_res.data or []
+        flex_rows = [
+            r for r in (latest_flex_res.data or [])
+            if isinstance(r.get("params"), dict) and r["params"].get("pending_sync")
+        ]
         if flex_rows:
             fj = flex_rows[0]
             f_params = fj.get("params") if isinstance(fj.get("params"), dict) else {}
@@ -940,6 +977,22 @@ def _planner_tick(client: Any, host: str) -> None:
             print(f"[planner:{host}] auto-retry check skipped ({exc})", flush=True)
 
 
+def _planner_loop(host: str) -> None:
+    """Dedicated daemon thread running _planner_tick() independently of active worker jobs."""
+    planner_client = _get_client()
+    if planner_client is None:
+        return
+    while not _STOP_REQUESTED:
+        try:
+            _planner_tick(planner_client, host)
+        except Exception as exc:
+            print(f"[planner:{host}] tick error ({exc})", flush=True)
+        for _ in range(int(PLANNER_INTERVAL_SEC)):
+            if _STOP_REQUESTED:
+                break
+            time.sleep(1.0)
+
+
 def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, enable_planner: bool = True) -> int:
     load_office_env(ROOT_DIR / ".env")
     client = _get_client()
@@ -947,18 +1000,38 @@ def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, ena
         print("ERROR: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set.", file=sys.stderr)
         return 2
 
+    now_restart = _now_iso()
+    try:
+        client.table("ops_jobs").update(
+            {"status": "error", "finished_at": now_restart}
+        ).eq("worker_host", host).eq("status", "running").execute()
+    except Exception as exc:
+        print(f"[ops_worker:{host}] startup ops_jobs cleanup skipped ({exc})", flush=True)
+    try:
+        client.table("ops_runs").update(
+            {
+                "status": "error",
+                "current_step": "worker restarted",
+                "error_summary": "Worker restarted",
+                "finished_at": now_restart,
+            }
+        ).eq("runner_host", host).eq("status", "running").execute()
+    except Exception as exc:
+        print(f"[ops_worker:{host}] startup ops_runs cleanup skipped ({exc})", flush=True)
+
     print(f"[ops_worker:{host}] Started (poll={poll_sec:.1f}s, locks={LOCKS_DIR}, planner={enable_planner})", flush=True)
+    if enable_planner and not once:
+        threading.Thread(target=_planner_loop, args=(host,), daemon=True, name=f"planner-{host}").start()
+
     last_reap_ts = 0.0
     last_prune_ts = 0.0
-    last_plan_ts = 0.0
 
     while not _STOP_REQUESTED:
         now = time.time()
         busy = probe_busy_profiles()
         _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=busy)
 
-        if enable_planner and (now - last_plan_ts >= PLANNER_INTERVAL_SEC):
-            last_plan_ts = now
+        if enable_planner and once:
             _planner_tick(client, host)
 
         if now - last_reap_ts >= 60.0:

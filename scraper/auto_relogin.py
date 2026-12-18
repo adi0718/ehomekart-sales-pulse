@@ -14,11 +14,14 @@ Attempts at most once per portal per process run.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import time
 from typing import Any
 
 from amazon_session_store import load_office_env
+from profile_lock import LOCKS_DIR
 
 _ATTEMPTED_PORTALS: set[str] = set()
 
@@ -366,6 +369,15 @@ def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
         return False, "already_attempted"
     _ATTEMPTED_PORTALS.add(key)
 
+    cd_file = LOCKS_DIR / f"relogin_{key}.json"
+    if cd_file.exists():
+        try:
+            cd_data = json.loads(cd_file.read_text(encoding="utf-8"))
+            if time.time() < float(cd_data.get("until") or 0):
+                return False, "cooldown"
+        except Exception:
+            pass
+
     try:
         if key == "omsguru":
             ok, reason = _relogin_omsguru(page)
@@ -381,6 +393,17 @@ def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
 
     if ok:
         print(f"Auto-relogin succeeded for {key}.")
+        if cd_file.exists():
+            try:
+                cd_file.unlink()
+            except Exception:
+                pass
     else:
         print(f"[auto_relogin] Auto-relogin failed for {key}: {reason}")
+        cd_sec = 6 * 3600 if reason in ("captcha_required", "otp_required") else 45 * 60
+        try:
+            cd_file.parent.mkdir(parents=True, exist_ok=True)
+            cd_file.write_text(json.dumps({"until": time.time() + cd_sec, "reason": reason}), encoding="utf-8")
+        except Exception:
+            pass
     return ok, reason
