@@ -1157,6 +1157,7 @@ def process_channel_orders(
             future_date=future_date,
             dry_run=dry_run,
             run_tag=run_tag,
+            target_date=target_date,
             jr=jr,
         )
 
@@ -1168,6 +1169,7 @@ def _process_channel_orders_impl(
     future_date: str = "",
     dry_run: bool = False,
     run_tag: str | None = None,
+    target_date: str = "",
     jr: OpsRunJournal | None = None,
 ) -> int:
     cfg = OMSGURU_CHANNELS[channel_key]
@@ -1665,7 +1667,10 @@ def _process_channel_orders_impl(
         rc_rec = 0
         for idx, rid in enumerate(recover_ids):
             rtag = effective_tag if idx == 0 else f"{effective_tag}_{idx + 1}"
-            rc_rec = max(rc_rec, process_batch_id(rid, channel_label=channel_label, dry_run=False, run_tag=rtag))
+            rc_rec = max(
+                rc_rec,
+                process_batch_id(rid, channel_label=channel_label, dry_run=False, run_tag=rtag, target_date=day_str),
+            )
         return rc_rec
 
     if locals().get("need_channel_audit"):

@@ -300,7 +300,7 @@ def _build_commands_for_job(job: dict[str, Any]) -> list[tuple[str, list[str], i
         args.extend(["--target-date", target_date])
         if params.get("expect_batches"):
             args.append("--expect-batches")
-        timeout_sec = max(480, wait_sec + 420)
+        timeout_sec = max(600, wait_sec + 720)
         return [("oms_process_orders.py", args, timeout_sec)]
 
     if jtype == "sync":
@@ -607,7 +607,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                     "SKIPPED_ALL_MISSING_DIMS:",
                 )
             )
-            if prev_auto < 1 and not non_retryable:
+            if prev_auto < 1 and not non_retryable and not (rr.get("status") == "ok" and rr.get("current_step") == "saved to Drive"):
                 pj = rr.get("progress_json") if isinstance(rr.get("progress_json"), dict) else {}
                 raw_slot = str(job.get("slot_key") or f"job_{job_id}")
                 base_slot = str(params.get("base_slot") or raw_slot.split("|autoretry|")[0])
