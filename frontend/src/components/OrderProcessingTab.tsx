@@ -1321,9 +1321,50 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                         Last: {liveInfo.lastResultText}
                       </span>
                     </div>
-                    <div className="text-[10px] text-slate-400">
-                      Dates: {describeSelectedDates(chCfg.dates)}
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1 text-[11px]">
+                      {(['today', 'tomorrow', 'future'] as const).map((dk) => (
+                        <label
+                          key={dk}
+                          className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-slate-700"
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={busyAction !== null}
+                            checked={chCfg.dates[dk]}
+                            onChange={(e) => {
+                              const nextChannels = {
+                                ...config.channels,
+                                [meta.key]: {
+                                  ...chCfg,
+                                  dates: { ...chCfg.dates, [dk]: e.target.checked },
+                                },
+                              };
+                              persistConfig({ ...config, channels: nextChannels });
+                            }}
+                            className="w-3.5 h-3.5 accent-blue-600"
+                          />
+                          <span>{dk === 'today' ? 'Today' : dk === 'tomorrow' ? 'Tmr' : 'Future'}</span>
+                        </label>
+                      ))}
                     </div>
+                    {chCfg.dates.future && (
+                      <input
+                        type="date"
+                        disabled={busyAction !== null}
+                        value={chCfg.dates.future_date || ''}
+                        onChange={(e) => {
+                          const nextChannels = {
+                            ...config.channels,
+                            [meta.key]: {
+                              ...chCfg,
+                              dates: { ...chCfg.dates, future_date: e.target.value },
+                            },
+                          };
+                          persistConfig({ ...config, channels: nextChannels });
+                        }}
+                        className="w-full text-[11px] font-mono-num rounded border border-slate-200 bg-slate-50 px-2 py-1 text-slate-700"
+                      />
+                    )}
                   </div>
                 </div>
 

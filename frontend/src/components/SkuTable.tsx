@@ -272,7 +272,8 @@ interface SkuTableProps {
   orders: OmsOrder[];
   skuCatalog: Record<string, SkuCatalogItem>;
   portalProfits?: PortalProfitsData | null;
-  onEditSku: (sku: SkuCatalogItem) => void;
+  showProfit?: boolean;
+  onEditSku?: (sku: SkuCatalogItem) => void;
   externalCategory?: string;
   onClearExternalCategory?: () => void;
   unmappedOnly: boolean;
@@ -301,6 +302,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
   orders,
   skuCatalog,
   portalProfits = null,
+  showProfit = true,
   onEditSku,
   externalCategory = 'ALL',
   onClearExternalCategory,
@@ -532,11 +534,14 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                   <div className="flex items-start gap-3">
                     <button
                       type="button"
+                      disabled={!onEditSku}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onEditSku(row.catalog);
+                        onEditSku?.(row.catalog);
                       }}
-                      className="relative w-12 h-12 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0 cursor-pointer"
+                      className={`relative w-12 h-12 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0 ${
+                        onEditSku ? 'cursor-pointer' : 'cursor-default'
+                      }`}
                     >
                       <img src={thumbUrl} alt={row.skuCode} className="w-full h-full object-cover" />
                       {idx < 3 && (
@@ -571,9 +576,11 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5 text-[11px] font-mono-num">
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold">
-                            +{formatINR(row.approxProfit)}
-                          </span>
+                          {showProfit && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold">
+                              +{formatINR(row.approxProfit)}
+                            </span>
+                          )}
                           <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-bold">
                             {row.unitsSold} pk{row.unitsSold === 1 ? '' : 's'}
                             {isMultiPack ? ` (${row.basePiecesSold} pcs)` : ''}
@@ -651,12 +658,14 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                   <ArrowUpDown className="w-3 h-3" />
                 </button>
               </th>
-              <th className="py-2.5 px-2 text-right">
-                <button type="button" onClick={() => handleSort('profit')} className="inline-flex items-center gap-1 cursor-pointer">
-                  <span>Approx Profit</span>
-                  <ArrowUpDown className="w-3 h-3" />
-                </button>
-              </th>
+              {showProfit && (
+                <th className="py-2.5 px-2 text-right">
+                  <button type="button" onClick={() => handleSort('profit')} className="inline-flex items-center gap-1 cursor-pointer">
+                    <span>Approx Profit</span>
+                    <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+              )}
               <th className="py-2.5 pl-2 pr-4 text-right">
                 <button type="button" onClick={() => handleSort('sales')} className="inline-flex items-center gap-1 cursor-pointer">
                   <span>Gross Sales</span>
@@ -669,7 +678,7 @@ export const SkuTable: React.FC<SkuTableProps> = ({
           <tbody className="divide-y divide-slate-100 text-xs">
             {filteredAndSorted.length === 0 ? (
               <tr>
-                <td colSpan={8} className="py-10 text-center text-slate-400">
+                <td colSpan={showProfit ? 8 : 7} className="py-10 text-center text-slate-400">
                   No SKUs found for the selected filters.
                 </td>
               </tr>
@@ -696,12 +705,15 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                           </span>
                           <button
                             type="button"
+                            disabled={!onEditSku}
                             onClick={(e) => {
                               e.stopPropagation();
-                              onEditSku(row.catalog);
+                              onEditSku?.(row.catalog);
                             }}
-                            title="Click to update SKU image or COGS"
-                            className="relative group w-11 h-11 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0 cursor-pointer"
+                            title={onEditSku ? 'Click to update SKU image or COGS' : row.skuCode}
+                            className={`relative group w-11 h-11 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0 ${
+                              onEditSku ? 'cursor-pointer' : 'cursor-default'
+                            }`}
                           >
                             <img src={thumbUrl} alt={row.skuCode} className="w-full h-full object-cover" />
                             {idx < 3 && (
@@ -709,9 +721,11 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                                 #{idx + 1}
                               </span>
                             )}
-                            <span className="absolute inset-0 bg-slate-900/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
-                              <Pencil className="w-3 h-3" />
-                            </span>
+                            {onEditSku && (
+                              <span className="absolute inset-0 bg-slate-900/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                                <Pencil className="w-3 h-3" />
+                              </span>
+                            )}
                           </button>
                           <div className="min-w-0">
                             <div className="font-mono font-bold text-slate-900 text-xs">{row.skuCode}</div>
@@ -761,14 +775,16 @@ export const SkuTable: React.FC<SkuTableProps> = ({
                         )}
                       </td>
 
-                      <td className="py-2.5 px-2 text-right font-mono-num tabular-nums">
-                        <div className={`font-bold ${row.approxProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
-                          {formatINR(row.approxProfit)}
-                        </div>
-                        <div className="text-[10px] text-slate-500">
-                          {row.grossSales > 0 ? `${Math.round((row.approxProfit / row.grossSales) * 1000) / 10}%` : '–'}
-                        </div>
-                      </td>
+                      {showProfit && (
+                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums">
+                          <div className={`font-bold ${row.approxProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                            {formatINR(row.approxProfit)}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {row.grossSales > 0 ? `${Math.round((row.approxProfit / row.grossSales) * 1000) / 10}%` : '–'}
+                          </div>
+                        </td>
+                      )}
 
                       <td className="py-2.5 pl-2 pr-4 text-right font-mono-num font-semibold text-slate-900 tabular-nums">
                         <div>{formatINR(row.grossSales)}</div>

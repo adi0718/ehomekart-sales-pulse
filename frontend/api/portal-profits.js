@@ -13,6 +13,9 @@ export default async function handler(req, res) {
   if (!auth.ok) {
     return res.status(auth.status).json({ error: auth.error });
   }
+  if (!auth.isOwner) {
+    return res.status(403).json({ error: 'Only the account owner can access profit data.' });
+  }
 
   const data = await readBucketJson(supabaseUrl, serviceKey, 'portal_profits.json', null);
   if (!data) {

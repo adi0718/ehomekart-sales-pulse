@@ -424,8 +424,9 @@ export function App() {
           return;
         }
         setAuthError(null);
-        setIsOwner(Boolean(chkData.isOwner));
-        if (chkData.isOwner) {
+        const ownerFlag = Boolean(chkData.isOwner);
+        setIsOwner(ownerFlag);
+        if (ownerFlag) {
           fetch('/api/access-request', { headers })
             .then((r) => (r.ok ? r.json() : null))
             .then((d) => {
@@ -435,14 +436,16 @@ export function App() {
               }
             })
             .catch(() => {});
+          fetch('/api/portal-profits', { headers })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d && d.portals) setPortalProfits(d as PortalProfitsData);
+            })
+            .catch(() => {});
+        } else {
+          setPortalProfits(null);
         }
       }
-      fetch('/api/portal-profits', { headers })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (d && d.portals) setPortalProfits(d as PortalProfitsData);
-        })
-        .catch(() => {});
     } catch {
       // ignore network blips
     }
@@ -467,6 +470,7 @@ export function App() {
   }
 
   const pendingAccessCount = accessRequests.filter((r) => r.status === 'pending').length;
+  const canViewProfit = demoMode || isOwner;
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -572,8 +576,9 @@ export function App() {
               selectedBrand={selectedBrand}
               onSelectChannel={setSelectedChannel}
               onSelectBrand={setSelectedBrand}
-              portalProfits={portalProfits}
+              portalProfits={canViewProfit ? portalProfits : null}
               skuCatalog={skuCatalog}
+              showProfit={canViewProfit}
             />
 
             <KpiRow
@@ -581,15 +586,17 @@ export function App() {
               allDateChannelOrders={channelFilteredOrders}
               previousOrders={previousFilteredKpiOrders}
               skuCatalog={skuCatalog}
-              portalProfits={portalProfits}
+              portalProfits={canViewProfit ? portalProfits : null}
+              showProfit={canViewProfit}
             />
 
             <AnalyticsRow
               orders={finalOrders}
               previousOrders={previousFilteredKpiOrders}
               datePreset={datePreset}
-              portalProfits={portalProfits}
+              portalProfits={canViewProfit ? portalProfits : null}
               skuCatalog={skuCatalog}
+              showProfit={canViewProfit}
             />
 
             <SummaryStrip
@@ -603,8 +610,9 @@ export function App() {
             <SkuTable
               orders={finalOrders}
               skuCatalog={skuCatalog}
-              portalProfits={portalProfits}
-              onEditSku={(sku) => setEditingSku(sku)}
+              portalProfits={canViewProfit ? portalProfits : null}
+              showProfit={canViewProfit}
+              onEditSku={canViewProfit ? (sku) => setEditingSku(sku) : undefined}
               externalCategory={selectedCategory}
               onClearExternalCategory={() => setSelectedCategory('ALL')}
               unmappedOnly={unmappedOnly}
@@ -614,7 +622,7 @@ export function App() {
         )}
       </main>
 
-      {editingSku && (
+      {editingSku && canViewProfit && (
         <SkuModal
           sku={editingSku}
           onClose={() => setEditingSku(null)}

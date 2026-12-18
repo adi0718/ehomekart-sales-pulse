@@ -15,6 +15,7 @@ interface ChannelHeroProps {
   onSelectBrand: (brand: string) => void;
   portalProfits?: PortalProfitsData | null;
   skuCatalog?: Record<string, SkuCatalogItem>;
+  showProfit?: boolean;
 }
 
 export function DeltaBadge({
@@ -92,10 +93,11 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
   onSelectBrand,
   portalProfits = null,
   skuCatalog = {},
+  showProfit = true,
 }) => {
   const [viewBy, setViewBy] = useState<'channel' | 'brand'>('channel');
   const [heroMetric, setHeroMetric] = useState<'sales' | 'profit'>('sales');
-  const isProfitHero = heroMetric === 'profit';
+  const isProfitHero = showProfit && heroMetric === 'profit';
 
   const {
     channelStats,
@@ -363,31 +365,33 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
             </button>
           )}
 
-          {/* Metric Toggle: Sales | Profit */}
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
-            <button
-              type="button"
-              onClick={() => setHeroMetric('sales')}
-              className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                heroMetric === 'sales'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Sales ₹
-            </button>
-            <button
-              type="button"
-              onClick={() => setHeroMetric('profit')}
-              className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                heroMetric === 'profit'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Profit ₹
-            </button>
-          </div>
+          {/* Metric Toggle: Sales | Profit (Owner only) */}
+          {showProfit && (
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setHeroMetric('sales')}
+                className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  heroMetric === 'sales'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Sales ₹
+              </button>
+              <button
+                type="button"
+                onClick={() => setHeroMetric('profit')}
+                className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  heroMetric === 'profit'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Profit ₹
+              </button>
+            </div>
+          )}
 
           {/* View By Channel | Brand Toggle */}
           <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
@@ -488,14 +492,16 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                       />
                     </div>
 
-                    <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono-num">
-                      <span className="text-emerald-700 font-bold truncate">
-                        {isProfitHero ? `Sales ${formatINR(ch.sales)}` : `Profit ${formatINR(ch.profit)}`}
-                      </span>
-                      <span className="text-emerald-600/90 font-semibold shrink-0">
-                        {ch.sales > 0 ? `${Math.round((ch.profit / ch.sales) * 1000) / 10}%` : '–'}
-                      </span>
-                    </div>
+                    {showProfit && (
+                      <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono-num">
+                        <span className="text-emerald-700 font-bold truncate">
+                          {isProfitHero ? `Sales ${formatINR(ch.sales)}` : `Profit ${formatINR(ch.profit)}`}
+                        </span>
+                        <span className="text-emerald-600/90 font-semibold shrink-0">
+                          {ch.sales > 0 ? `${Math.round((ch.profit / ch.sales) * 1000) / 10}%` : '–'}
+                        </span>
+                      </div>
+                    )}
 
                     {hasPrevData && ch.prevSales !== null && (
                       <div className="mt-1 text-[11px] font-medium text-slate-600 font-mono-num truncate">
@@ -582,14 +588,16 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                     />
                   </div>
 
-                  <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono-num">
-                    <span className="text-emerald-700 font-bold truncate">
-                      {isProfitHero ? `Sales ${formatINR(br.sales)}` : `Profit ${formatINR(br.profit)}`}
-                    </span>
-                    <span className="text-emerald-600/90 font-semibold shrink-0">
-                      {br.sales > 0 ? `${Math.round((br.profit / br.sales) * 1000) / 10}%` : '–'}
-                    </span>
-                  </div>
+                  {showProfit && (
+                    <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono-num">
+                      <span className="text-emerald-700 font-bold truncate">
+                        {isProfitHero ? `Sales ${formatINR(br.sales)}` : `Profit ${formatINR(br.profit)}`}
+                      </span>
+                      <span className="text-emerald-600/90 font-semibold shrink-0">
+                        {br.sales > 0 ? `${Math.round((br.profit / br.sales) * 1000) / 10}%` : '–'}
+                      </span>
+                    </div>
+                  )}
 
                   {hasPrevData && br.prevSales !== null && (
                     <div className="mt-1 text-[11px] font-medium text-slate-600 font-mono-num truncate">

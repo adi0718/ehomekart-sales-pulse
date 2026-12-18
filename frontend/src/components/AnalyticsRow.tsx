@@ -23,6 +23,7 @@ interface AnalyticsRowProps {
   datePreset: DateRangePreset;
   portalProfits?: PortalProfitsData | null;
   skuCatalog?: Record<string, SkuCatalogItem>;
+  showProfit?: boolean;
 }
 
 type VelocityMode = 'hourly' | 'equity';
@@ -42,11 +43,12 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   datePreset,
   portalProfits = null,
   skuCatalog = {},
+  showProfit = true,
 }) => {
   const [chartMode, setChartMode] = useState<VelocityMode>('equity');
   const [metricMode, setMetricMode] = useState<MetricMode>('sales');
 
-  const isProfit = metricMode === 'profit';
+  const isProfit = showProfit && metricMode === 'profit';
 
   const {
     hourlyData,
@@ -323,31 +325,33 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
             )}
           </div>
 
-          {/* Metric Toggle: Sales | Profit */}
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-semibold">
-            <button
-              type="button"
-              onClick={() => setMetricMode('sales')}
-              className={`min-h-[28px] px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
-                metricMode === 'sales'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Sales ₹
-            </button>
-            <button
-              type="button"
-              onClick={() => setMetricMode('profit')}
-              className={`min-h-[28px] px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
-                metricMode === 'profit'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Profit ₹
-            </button>
-          </div>
+          {/* Metric Toggle: Sales | Profit (Owner only) */}
+          {showProfit && (
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setMetricMode('sales')}
+                className={`min-h-[28px] px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
+                  metricMode === 'sales'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Sales ₹
+              </button>
+              <button
+                type="button"
+                onClick={() => setMetricMode('profit')}
+                className={`min-h-[28px] px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
+                  metricMode === 'profit'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Profit ₹
+              </button>
+            </div>
+          )}
 
           {/* Chart View Toggle: Hourly Split | Equity Curve */}
           <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-semibold">

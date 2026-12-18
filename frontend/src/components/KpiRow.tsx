@@ -10,6 +10,7 @@ interface KpiRowProps {
   previousOrders?: OmsOrder[];
   skuCatalog: Record<string, SkuCatalogItem>;
   portalProfits?: PortalProfitsData | null;
+  showProfit?: boolean;
 }
 
 function computeMarginStats(
@@ -43,6 +44,7 @@ export const KpiRow: React.FC<KpiRowProps> = ({
   previousOrders = [],
   skuCatalog,
   portalProfits = null,
+  showProfit = true,
 }) => {
   const cancelledOrders = allDateChannelOrders.filter((o) => isCancelledOrReturned(o.order_status));
   const totalUnits = filteredOrders.reduce((acc, o) => acc + (o.qty || 0), 0);
@@ -64,41 +66,66 @@ export const KpiRow: React.FC<KpiRowProps> = ({
 
   return (
     <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-      {/* 1. Double-Wide Hero KPI: Est. Net Margin */}
-      <div className="col-span-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 sm:p-4 shadow-2xs flex flex-col justify-between">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-            Approx Portal Net Profit
-          </span>
-          <DeltaBadge
-            current={currentMargin.estMargin}
-            previous={prevMargin}
-            titlePrefix="Yesterday Margin"
-          />
-        </div>
+      {/* 1. Double-Wide Hero KPI: Est. Net Margin (Owner only) or Gross Sales */}
+      {showProfit ? (
+        <div className="col-span-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 sm:p-4 shadow-2xs flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+              Approx Portal Net Profit
+            </span>
+            <DeltaBadge
+              current={currentMargin.estMargin}
+              previous={prevMargin}
+              titlePrefix="Yesterday Margin"
+            />
+          </div>
 
-        <div className="mt-1.5 flex items-baseline gap-2.5 flex-wrap">
-          <span className="font-mono-num text-2xl sm:text-3xl font-extrabold text-slate-900">
-            {formatINR(currentMargin.estMargin)}
-          </span>
-          <span className="text-base sm:text-lg font-bold text-emerald-700 font-mono-num">
-            {currentMargin.marginPct}%
-          </span>
-        </div>
+          <div className="mt-1.5 flex items-baseline gap-2.5 flex-wrap">
+            <span className="font-mono-num text-2xl sm:text-3xl font-extrabold text-slate-900">
+              {formatINR(currentMargin.estMargin)}
+            </span>
+            <span className="text-base sm:text-lg font-bold text-emerald-700 font-mono-num">
+              {currentMargin.marginPct}%
+            </span>
+          </div>
 
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-          <div
-            className="h-full rounded-full bg-emerald-500 transition-all duration-500"
-            style={{ width: `${Math.min(100, Math.max(0, currentMargin.marginPct))}%` }}
-          />
-        </div>
+          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+            <div
+              className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+              style={{ width: `${Math.min(100, Math.max(0, currentMargin.marginPct))}%` }}
+            />
+          </div>
 
-        <p className="mt-2 text-xs text-slate-600 truncate">
-          {currentMargin.sheetMatchedCount > 0
-            ? `Calculator matched ${currentMargin.sheetMatchedCount}/${filteredOrders.length} orders · Post-cost & portal fees`
-            : 'Using fallback COGS estimate until portal profits load'}
-        </p>
-      </div>
+          <p className="mt-2 text-xs text-slate-600 truncate">
+            {currentMargin.sheetMatchedCount > 0
+              ? `Calculator matched ${currentMargin.sheetMatchedCount}/${filteredOrders.length} orders · Post-cost & portal fees`
+              : 'Using fallback COGS estimate until portal profits load'}
+          </p>
+        </div>
+      ) : (
+        <div className="col-span-2 rounded-2xl border border-indigo-500/25 bg-indigo-500/5 p-3.5 sm:p-4 shadow-2xs flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+              Gross Revenue
+            </span>
+            <DeltaBadge
+              current={currentMargin.grossSales}
+              previous={previousOrders.length > 0 ? previousOrders.reduce((s, o) => s + (o.total || 0), 0) : null}
+              titlePrefix="Previous Revenue"
+            />
+          </div>
+
+          <div className="mt-1.5 flex items-baseline gap-2.5 flex-wrap">
+            <span className="font-mono-num text-2xl sm:text-3xl font-extrabold text-slate-900">
+              {formatINR(currentMargin.grossSales)}
+            </span>
+          </div>
+
+          <p className="mt-2 text-xs text-slate-600 truncate">
+            {filteredOrders.length.toLocaleString('en-IN')} active orders · {totalUnits.toLocaleString('en-IN')} units
+          </p>
+        </div>
+      )}
 
       {/* 2. Orders · Units & AOV */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs flex flex-col justify-between">
