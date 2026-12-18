@@ -171,9 +171,14 @@ def ensure_target_account(page: Page, target_account: str = TARGET_ACCOUNT) -> N
             switcher.wait_for(state="visible", timeout=25000)
         except PlaywrightTimeoutError as exc:
             has_entity = "entityId=ENTITY24TMYB3OTLG91" in (page.url or "")
+            def _safe_vis(loc) -> bool:
+                try:
+                    return bool(loc.is_visible())
+                except Exception:
+                    return False
             has_grid_or_filter = (
-                page.locator('button:has-text("Filter by")').count() > 0
-                or page.locator('[role="grid"]').count() > 0
+                _safe_vis(page.locator('button:has-text("Filter by")').first)
+                or _safe_vis(page.locator('[role="grid"]').first)
             )
             if has_entity and has_grid_or_filter:
                 print(
@@ -236,6 +241,106 @@ def _remove_filter_chip(page: Page, label_pattern: str) -> bool:
     return False
 
 
+def _has_billing_alert(page: Page) -> list[str]:
+    """Return up to 3 visible Amazon Ads billing/payment failure alert snippets."""
+    try:
+        return page.evaluate(
+            """() => {
+              const pat = /payment\\s+fail(?:ure|ed)|out\\s+of\\s+balance|insufficient\\s+balance|billing\\s+issue/i;
+              const hits = [];
+              const banners = document.querySelectorAll('[role="alert"], .a-alert-error, [data-testid*="alert"], [class*="Alert"]');
+              for (const b of banners) {
+                const t = (b.innerText || '').replace(/\\s+/g, ' ').trim();
+                if (t && pat.test(t)) hits.push(t.slice(0, 140));
+              }
+              const cells = document.querySelectorAll('[role="grid"] [role="gridcell"], table tbody td');
+              for (const c of cells) {
+                const t = (c.innerText || '').replace(/\\s+/g, ' ').trim();
+                if (t && pat.test(t)) {
+                  hits.push(t.slice(0, 140));
+                  break;
+                }
+              }
+              return hits.slice(0, 3);
+            }"""
+        ) or []
+    except Exception:
+        return []
+
+
+def _open_filter_by_menu(page: Page):
+    """Click 'Filter by' (with fallback + 1x reload) and return the visible menu locator."""
+    def _try_click_filter() -> bool:
+        for loc in (
+            page.get_by_role("button", name=re.compile(r"^Filter by$", re.I)).first,
+            page.locator('button:has-text("Filter by")').first,
+        ):
+            try:
+                loc.wait_for(state="visible", timeout=15000)
+                loc.click(timeout=15000)
+                return True
+            except PlaywrightTimeoutError:
+                continue
+        return False
+
+    if not _try_click_filter():
+        billing_hits = _has_billing_alert(page)
+        if billing_hits:
+            ams_msg = f"AMS out of balance — Payment failure detected on Amazon Ads ({billing_hits[0][:120]})"
+            print(f"[BILLING_ALERT] {ams_msg}")
+            try:
+                log_to_supabase(
+                    mode="auto",
+                    rule_label="Pre-Filter Billing Check",
+                    budget_action="AMS out of balance",
+                    campaigns_count=0,
+                    status="AMS out of balance",
+                    message=ams_msg[:400],
+                    dry_run=False,
+                )
+            except Exception:
+                pass
+            try:
+                record_attention(
+                    "ads_payment_failure",
+                    channel="amazon_ads",
+                    summary="AMS out of balance — Payment failure detected on Amazon Ads",
+                    details={"hits": billing_hits},
+                )
+            except Exception:
+                pass
+            raise RuntimeError(ams_msg)
+        print(f"[WARN] 'Filter by' button not visible on {page.url}; reloading once...")
+        try:
+            page.reload(wait_until="domcontentloaded", timeout=35000)
+        except Exception:
+            pass
+        try:
+            page.wait_for_load_state("networkidle", timeout=10000)
+        except Exception:
+            pass
+        ensure_target_account(page, TARGET_ACCOUNT)
+        if not _try_click_filter():
+            shot_dir = ROOT_DIR / "Data_and_CSVs"
+            shot_dir.mkdir(parents=True, exist_ok=True)
+            shot_path = shot_dir / "ads_filter_timeout.png"
+            try:
+                page.screenshot(path=str(shot_path), full_page=False)
+            except Exception:
+                pass
+            try:
+                pg_title = page.title()
+            except Exception:
+                pg_title = ""
+            raise RuntimeError(
+                f"'Filter by' button timeout after reload on url={page.url} title={pg_title!r}"
+            )
+
+    menu = page.get_by_role("menu").first
+    menu.wait_for(state="visible", timeout=10000)
+    return menu
+
+
 def apply_active_enabled_filter(page: Page) -> None:
     """Ensure 'Active status : Enabled' filter chip is active."""
     if _active_chip_container(page, r"Active status\s*:?\s*Enabled").count() > 0:
@@ -244,9 +349,7 @@ def apply_active_enabled_filter(page: Page) -> None:
 
     _remove_filter_chip(page, r"Active status")
 
-    page.get_by_role("button", name=re.compile(r"^Filter by$", re.I)).first.click()
-    menu = page.get_by_role("menu").first
-    menu.wait_for(state="visible", timeout=10000)
+    menu = _open_filter_by_menu(page)
     menu.get_by_role("menuitem", name=re.compile(r"Active status", re.I)).first.click()
 
     enabled_radio = page.get_by_role("radio", name=re.compile(r"^Enabled$", re.I)).first
@@ -269,9 +372,7 @@ def set_out_of_budget_filter(page: Page, enable: bool) -> None:
 
     if not enable:
         if not _remove_filter_chip(page, r"Out of budget"):
-            page.get_by_role("button", name=re.compile(r"^Filter by$", re.I)).first.click()
-            menu = page.get_by_role("menu").first
-            menu.wait_for(state="visible", timeout=10000)
+            menu = _open_filter_by_menu(page)
             oob = menu.get_by_role("menuitem", name=re.compile(r"Out of budget", re.I)).first
             oob.scroll_into_view_if_needed()
             oob.click()
@@ -280,9 +381,7 @@ def set_out_of_budget_filter(page: Page, enable: bool) -> None:
         print("Removed filter: Out of budget")
         return
 
-    page.get_by_role("button", name=re.compile(r"^Filter by$", re.I)).first.click()
-    menu = page.get_by_role("menu").first
-    menu.wait_for(state="visible", timeout=10000)
+    menu = _open_filter_by_menu(page)
     oob = menu.get_by_role("menuitem", name=re.compile(r"Out of budget", re.I)).first
     oob.scroll_into_view_if_needed()
     oob.click()
@@ -965,26 +1064,7 @@ def run(
                 page.wait_for_timeout(1500)
 
                 ensure_300_results_per_page(page)
-                billing_hits = page.evaluate(
-                    """() => {
-                      const pat = /payment\\s+fail(?:ure|ed)|out\\s+of\\s+balance|insufficient\\s+balance|billing\\s+issue/i;
-                      const hits = [];
-                      const banners = document.querySelectorAll('[role="alert"], .a-alert-error, [data-testid*="alert"], [class*="Alert"]');
-                      for (const b of banners) {
-                        const t = (b.innerText || '').replace(/\\s+/g, ' ').trim();
-                        if (t && pat.test(t)) hits.push(t.slice(0, 140));
-                      }
-                      const cells = document.querySelectorAll('[role="grid"] [role="gridcell"], table tbody td');
-                      for (const c of cells) {
-                        const t = (c.innerText || '').replace(/\\s+/g, ' ').trim();
-                        if (t && pat.test(t)) {
-                          hits.push(t.slice(0, 140));
-                          break;
-                        }
-                      }
-                      return hits.slice(0, 3);
-                    }"""
-                )
+                billing_hits = _has_billing_alert(page)
                 if billing_hits:
                     ams_msg = f"AMS out of balance — Payment failure detected on Amazon Ads ({billing_hits[0][:120]})"
                     print(f"[BILLING_ALERT] {ams_msg}")
