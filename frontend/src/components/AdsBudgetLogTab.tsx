@@ -261,6 +261,14 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         </span>
       );
     }
+    if (status === 'AMS out of balance' || status === 'payment_failure') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+          <AlertTriangle className="w-3 h-3" />
+          AMS out of balance
+        </span>
+      );
+    }
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700">
         <AlertTriangle className="w-3 h-3" />
@@ -291,7 +299,10 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         </div>
       )}
 
-      {!activeWaitingLog && latestLog?.status === 'error' && (
+      {!activeWaitingLog &&
+        (latestLog?.status === 'error' ||
+          latestLog?.status === 'AMS out of balance' ||
+          latestLog?.status === 'payment_failure') && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-rose-800">
             <span className="font-bold">Latest Ads Bot Error:</span>{' '}

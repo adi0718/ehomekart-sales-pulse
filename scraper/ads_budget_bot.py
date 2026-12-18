@@ -30,7 +30,8 @@ from amazon_session_store import (
     open_portal_context,
 )
 from auto_relogin import try_auto_relogin
-from ops_journal import finish_run, start_run, step
+from ops_journal import finish_run, record_attention, start_run, step
+from profile_lock import LOCKS_DIR
 
 SCRAPER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRAPER_DIR.parent
@@ -922,6 +923,81 @@ def run(
                 page.wait_for_timeout(1500)
 
                 ensure_300_results_per_page(page)
+                billing_hits = page.evaluate(
+                    """() => {
+                      const pat = /payment\\s+fail(?:ure|ed)|out\\s+of\\s+balance|insufficient\\s+balance|billing\\s+issue/i;
+                      const hits = [];
+                      const banners = document.querySelectorAll('[role="alert"], .a-alert-error, [data-testid*="alert"], [class*="Alert"]');
+                      for (const b of banners) {
+                        const t = (b.innerText || '').replace(/\\s+/g, ' ').trim();
+                        if (t && pat.test(t)) hits.push(t.slice(0, 140));
+                      }
+                      const cells = document.querySelectorAll('[role="grid"] [role="gridcell"], table tbody td');
+                      for (const c of cells) {
+                        const t = (c.innerText || '').replace(/\\s+/g, ' ').trim();
+                        if (t && pat.test(t)) {
+                          hits.push(t.slice(0, 140));
+                          break;
+                        }
+                      }
+                      return hits.slice(0, 3);
+                    }"""
+                )
+                if billing_hits:
+                    ams_msg = f"AMS out of balance — Payment failure detected on Amazon Ads ({billing_hits[0][:120]})"
+                    print(f"[BILLING_ALERT] {ams_msg}")
+                    if not dry_run or record_log:
+                        log_to_supabase(
+                            mode=mode,
+                            rule_label=rule_label,
+                            budget_action="AMS out of balance",
+                            campaigns_count=0,
+                            status="AMS out of balance",
+                            message=ams_msg[:400],
+                            dry_run=dry_run,
+                        )
+                    record_attention(
+                        "ads_payment_failure",
+                        channel="amazon_ads",
+                        summary="AMS out of balance — Payment failure detected on Amazon Ads",
+                        details={"hits": billing_hits},
+                        run_id=jr.run_id if jr else None,
+                    )
+                    ntfy_marker = LOCKS_DIR / "ams_payment_ntfy.json"
+                    should_notify = True
+                    if ntfy_marker.exists():
+                        try:
+                            prev_n = json.loads(ntfy_marker.read_text(encoding="utf-8"))
+                            if time.time() - float(prev_n.get("ts") or 0) < 6 * 3600:
+                                should_notify = False
+                        except Exception:
+                            pass
+                    if should_notify:
+                        try:
+                            from notify_ntfy import send_ntfy_card
+
+                            send_ntfy_card(
+                                title="AMS Out of Balance",
+                                subtitle="Amazon Ads Payment Failure",
+                                status="error",
+                                metrics=[("Account", "eHomeKart AMS"), ("Status", "Out of Balance")],
+                                rows=[("Action Required", "Amazon Ads", "Top up wallet / fix payment method")],
+                                footer="Logged to Needs Attention (6h ntfy cooldown)",
+                                click_url="https://ehomekart-sales-pulse.vercel.app/",
+                                priority="high",
+                            )
+                            ntfy_marker.parent.mkdir(parents=True, exist_ok=True)
+                            ntfy_marker.write_text(json.dumps({"ts": time.time()}), encoding="utf-8")
+                        except Exception:
+                            pass
+                    finish_run(
+                        jr,
+                        status="error",
+                        current_step="AMS out of balance",
+                        error_summary="AMS out of balance — Payment failure detected on Amazon Ads",
+                    )
+                    sys.exit(1)
+
                 total = count_visible_rows(page)
                 print(f"[{mode}] Matching campaigns visible: {total}")
                 step(jr, "scanned campaigns", {"campaigns": total})
