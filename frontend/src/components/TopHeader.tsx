@@ -88,7 +88,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const tapTimesRef = useRef<number[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const handleBrandTap = () => {
+    const now = Date.now();
+    const recent = tapTimesRef.current.filter((t) => now - t < 900);
+    recent.push(now);
+    if (recent.length >= 3) {
+      tapTimesRef.current = [];
+      onToggleProfitLock?.();
+    } else {
+      tapTimesRef.current = recent;
+    }
+  };
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -115,22 +128,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         <div className="py-2 flex flex-wrap items-center justify-between gap-2">
           {/* Left: Transparent eHomeKart Logo + View Tabs */}
           <div className="flex items-center gap-2 sm:gap-2.5">
-            <img
-              src="/ehomekart-logo.png"
-              alt="eHomeKart"
-              onClick={(e) => {
-                if (e.detail === 3) onToggleProfitLock?.();
-              }}
-              className="h-7 sm:h-8 w-auto object-contain shrink-0 select-none"
-            />
-            <span
-              onClick={(e) => {
-                if (e.detail === 3) onToggleProfitLock?.();
-              }}
-              className="hidden sm:inline text-xs font-bold text-slate-700 tracking-tight select-none"
+            <button
+              type="button"
+              onClick={handleBrandTap}
+              className="inline-flex items-center gap-2 bg-transparent border-0 p-0 cursor-pointer select-none touch-manipulation"
             >
-              Sales Pulse
-            </span>
+              <img
+                src="/ehomekart-logo.png"
+                alt="eHomeKart"
+                className="h-7 sm:h-8 w-auto object-contain shrink-0"
+              />
+              <span className="hidden sm:inline text-xs font-bold text-slate-700 tracking-tight">
+                Sales Pulse
+              </span>
+            </button>
 
             <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
               <button

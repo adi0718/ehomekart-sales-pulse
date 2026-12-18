@@ -61,6 +61,26 @@ def _current_sync_cadences(ist_now: datetime) -> dict[str, int]:
     return NIGHTTIME_SYNC_CADENCE_SEC
 
 _STOP_REQUESTED = False
+_LOG_LOCK = threading.Lock()
+_CLAIM_LOCK = threading.Lock()
+_PROC_LOCK = threading.Lock()
+_ACTIVE_LANE_JOBS: dict[str, int | None] = {"lane-a": None, "lane-b": None}
+_ACTIVE_PROCS: set[subprocess.Popen[str]] = set()
+LANE_A_PROFILES = ("omsguru", "sellerflex")
+LANE_B_PROFILES = ("amazon_ads_sc", "flipkart")
+
+
+def _terminate_proc_tree(proc: subprocess.Popen[str]) -> None:
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+            )
+        proc.kill()
+        proc.wait(timeout=5)
+    except Exception:
+        pass
 
 
 def _handle_sig(_signum: int, _frame: Any) -> None:
@@ -342,14 +362,17 @@ def _run_subprocess_monitored(
             return
         for raw in proc.stdout:
             try:
-                sys.stdout.write(raw)
-                sys.stdout.flush()
+                with _LOG_LOCK:
+                    sys.stdout.write(raw)
+                    sys.stdout.flush()
             except Exception:
                 pass
             clean = _sanitize_text(raw.rstrip("\r\n").strip())
             if clean:
                 tail_buf.append(clean[:300])
 
+    with _PROC_LOCK:
+        _ACTIVE_PROCS.add(proc)
     reader = threading.Thread(target=_drain, daemon=True)
     reader.start()
 
@@ -357,40 +380,41 @@ def _run_subprocess_monitored(
     last_hb = 0.0
     last_run_hb = 0.0
     rc = 1
-    while True:
-        polled = proc.poll()
-        if polled is not None:
-            rc = int(polled)
-            break
-        now = time.time()
-        if now - start_ts >= timeout_sec:
-            print(f"[ops_worker:{host}] TIMEOUT: {script_name} exceeded {timeout_sec}s; terminating.", flush=True)
-            try:
-                if os.name == "nt":
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                        capture_output=True,
-                    )
-                proc.kill()
-                proc.wait(timeout=5)
-            except Exception:
-                pass
-            tail_buf.append(f"TIMEOUT: {script_name} killed after {timeout_sec}s")
-            rc = 124
-            break
-        if now - last_hb >= 10.0:
-            last_hb = now
-            _upsert_heartbeat(
-                client,
-                host,
-                status="busy",
-                active_job_id=job_id,
-                busy_profiles=busy_profiles,
-            )
-        if worker_run_id is not None and now - last_run_hb >= 20.0:
-            last_run_hb = now
-            _update_run_row(client, worker_run_id, {"heartbeat_at": _now_iso()})
-        time.sleep(1.0)
+    try:
+        while True:
+            polled = proc.poll()
+            if polled is not None:
+                rc = int(polled)
+                break
+            now = time.time()
+            if _STOP_REQUESTED:
+                _terminate_proc_tree(proc)
+                tail_buf.append(f"STOPPED: {script_name} terminated on worker shutdown")
+                rc = 1
+                break
+            if now - start_ts >= timeout_sec:
+                with _LOG_LOCK:
+                    print(f"[ops_worker:{host}] TIMEOUT: {script_name} exceeded {timeout_sec}s; terminating.", flush=True)
+                _terminate_proc_tree(proc)
+                tail_buf.append(f"TIMEOUT: {script_name} killed after {timeout_sec}s")
+                rc = 124
+                break
+            if now - last_hb >= 10.0:
+                last_hb = now
+                _upsert_heartbeat(
+                    client,
+                    host,
+                    status="busy",
+                    active_job_id=job_id,
+                    busy_profiles=busy_profiles,
+                )
+            if worker_run_id is not None and now - last_run_hb >= 20.0:
+                last_run_hb = now
+                _update_run_row(client, worker_run_id, {"heartbeat_at": _now_iso()})
+            time.sleep(1.0)
+    finally:
+        with _PROC_LOCK:
+            _ACTIVE_PROCS.discard(proc)
 
     reader.join(timeout=3.0)
     return rc, "\n".join(tail_buf)[-4000:]
@@ -1090,6 +1114,59 @@ def _planner_tick(client: Any, host: str) -> None:
         if "23505" not in str(exc):
             print(f"[planner:{host}] auto-retry check skipped ({exc})", flush=True)
 
+    # 7) Scheduled Amazon Ads: 00:01 IST reset + 30-min boost/portfolio (:17 and :47 IST, skipping 00:17)
+    try:
+        if now_ist_dt.hour == 0 and 1 <= now_ist_dt.minute <= 45:
+            ads_slot_key = f"ads|{today_str}|reset"
+            inserted_ads = _try_insert_slot_job(
+                client,
+                {
+                    "type": "ads",
+                    "channel": "amazon_ads",
+                    "params": {"mode": "reset", "force_reset": False},
+                    "source": "schedule",
+                    "priority": 70,
+                    "status": "queued",
+                    "slot_key": ads_slot_key,
+                    "requested_by": f"planner:{host}",
+                },
+            )
+            if inserted_ads:
+                print(f"[planner:{host}] Enqueued scheduled Ads reset {ads_slot_key}", flush=True)
+        else:
+            # Find latest :17 or :47 slot <= now_ist_dt within 25 minutes
+            cand_slots: list[datetime] = []
+            for h_off in (-1, 0):
+                base_h = (now_ist_dt + timedelta(hours=h_off)).replace(minute=0, second=0, microsecond=0)
+                for mm in (17, 47):
+                    cand = base_h.replace(minute=mm)
+                    if cand.hour == 0 and cand.minute == 17:
+                        continue
+                    diff_m = (now_ist_dt - cand).total_seconds() / 60.0
+                    if 0.0 <= diff_m <= 25.0:
+                        cand_slots.append(cand)
+            if cand_slots:
+                target_slot = max(cand_slots)
+                ads_slot_key = f"ads|{target_slot.strftime('%Y-%m-%d')}|{target_slot.strftime('%H:%M')}"
+                inserted_ads = _try_insert_slot_job(
+                    client,
+                    {
+                        "type": "ads",
+                        "channel": "amazon_ads",
+                        "params": {"mode": "auto", "with_portfolio_if_due": True},
+                        "source": "schedule",
+                        "priority": 55,
+                        "status": "queued",
+                        "slot_key": ads_slot_key,
+                        "requested_by": f"planner:{host}",
+                    },
+                )
+                if inserted_ads:
+                    print(f"[planner:{host}] Enqueued scheduled Ads boost {ads_slot_key}", flush=True)
+    except Exception as exc:
+        if "23505" not in str(exc):
+            print(f"[planner:{host}] ads schedule check skipped ({exc})", flush=True)
+
 
 def _planner_loop(host: str) -> None:
     """Dedicated daemon thread running _planner_tick() independently of active worker jobs."""
@@ -1105,6 +1182,117 @@ def _planner_loop(host: str) -> None:
             if _STOP_REQUESTED:
                 break
             time.sleep(1.0)
+
+
+def _lane_worker_loop(
+    *,
+    host: str,
+    lane_name: str,
+    exclude_profiles: tuple[str, ...],
+    poll_sec: float = 4.0,
+    once: bool = False,
+    enable_planner: bool = False,
+    is_primary_lane: bool = False,
+) -> None:
+    client = _get_client()
+    if client is None:
+        return
+    last_reap_ts = 0.0
+    last_prune_ts = 0.0
+
+    while not _STOP_REQUESTED:
+        now = time.time()
+        busy = probe_busy_profiles()
+        if is_primary_lane:
+            with _CLAIM_LOCK:
+                any_active = _ACTIVE_LANE_JOBS["lane-a"] or _ACTIVE_LANE_JOBS["lane-b"]
+            _upsert_heartbeat(
+                client,
+                host,
+                status="busy" if any_active else "idle",
+                active_job_id=any_active,
+                busy_profiles=busy,
+            )
+            if enable_planner and once:
+                _planner_tick(client, host)
+
+            if now - last_reap_ts >= 60.0:
+                last_reap_ts = now
+                try:
+                    reap_res = client.rpc("reap_stale_ops_jobs", {"p_stale_sec": 600}).execute()
+                    reaped_cnt = int(reap_res.data or 0)
+                    if reaped_cnt > 0:
+                        with _LOG_LOCK:
+                            print(f"[ops_worker:{host}] Reaped {reaped_cnt} stale running job(s).", flush=True)
+                except Exception as exc:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] reap_stale_ops_jobs skipped ({exc})", flush=True)
+
+            if now - last_prune_ts >= 86400.0:
+                last_prune_ts = now
+                pruned = prune_old_ops_runs(30)
+                if pruned > 0:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] Pruned {pruned} finished ops_runs row(s) >30d.", flush=True)
+                try:
+                    cutoff_60d = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
+                    j_res = (
+                        client.table("ops_jobs")
+                        .delete()
+                        .in_("status", ["ok", "partial", "error", "cancelled", "missed"])
+                        .lt("finished_at", cutoff_60d)
+                        .execute()
+                    )
+                    a_res = (
+                        client.table("ops_attention")
+                        .delete()
+                        .eq("status", "handled")
+                        .lt("handled_at", cutoff_60d)
+                        .execute()
+                    )
+                    pj_cnt = len(j_res.data or [])
+                    pa_cnt = len(a_res.data or [])
+                    if pj_cnt or pa_cnt:
+                        with _LOG_LOCK:
+                            print(f"[ops_worker:{host}] Pruned >60d: {pj_cnt} ops_jobs, {pa_cnt} ops_attention.", flush=True)
+                except Exception as prune_exc:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] 60d table prune skipped ({prune_exc})", flush=True)
+
+        claimed_job: dict[str, Any] | None = None
+        try:
+            with _CLAIM_LOCK:
+                busy_for_lane = sorted(set(probe_busy_profiles()) | set(exclude_profiles))
+                claim_res = client.rpc(
+                    "claim_next_ops_job",
+                    {"p_host": host, "p_busy_profiles": busy_for_lane},
+                ).execute()
+                if claim_res.data and isinstance(claim_res.data, list) and isinstance(claim_res.data[0], dict):
+                    claimed_job = claim_res.data[0]
+                    _ACTIVE_LANE_JOBS[lane_name] = int(claimed_job["id"])
+        except Exception as exc:
+            with _LOG_LOCK:
+                print(f"[ops_worker:{host}:{lane_name}] claim_next_ops_job error ({exc})", flush=True)
+
+        if claimed_job is not None:
+            with _LOG_LOCK:
+                print(
+                    f"[ops_worker:{host}:{lane_name}] Claimed job #{claimed_job['id']} "
+                    f"({claimed_job.get('type')}/{claimed_job.get('channel') or '-'}, prio={claimed_job.get('priority')})",
+                    flush=True,
+                )
+            try:
+                _execute_claimed_job(client, host, claimed_job)
+            finally:
+                with _CLAIM_LOCK:
+                    _ACTIVE_LANE_JOBS[lane_name] = None
+            if once:
+                break
+            continue
+
+        if once:
+            break
+        time.sleep(max(1.0, poll_sec))
 
 
 def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, enable_planner: bool = True) -> int:
@@ -1133,87 +1321,50 @@ def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, ena
     except Exception as exc:
         print(f"[ops_worker:{host}] startup ops_runs cleanup skipped ({exc})", flush=True)
 
-    print(f"[ops_worker:{host}] Started (poll={poll_sec:.1f}s, locks={LOCKS_DIR}, planner={enable_planner})", flush=True)
+    print(
+        f"[ops_worker:{host}] Started 2-lane worker (poll={poll_sec:.1f}s, locks={LOCKS_DIR}, planner={enable_planner})",
+        flush=True,
+    )
     if enable_planner and not once:
         threading.Thread(target=_planner_loop, args=(host,), daemon=True, name=f"planner-{host}").start()
 
-    last_reap_ts = 0.0
-    last_prune_ts = 0.0
+    lane_b_thread: threading.Thread | None = None
+    if not once:
+        lane_b_thread = threading.Thread(
+            target=_lane_worker_loop,
+            kwargs={
+                "host": host,
+                "lane_name": "lane-b",
+                "exclude_profiles": LANE_A_PROFILES,
+                "poll_sec": poll_sec,
+                "once": False,
+                "enable_planner": False,
+                "is_primary_lane": False,
+            },
+            daemon=True,
+            name=f"lane-b-{host}",
+        )
+        lane_b_thread.start()
 
-    while not _STOP_REQUESTED:
-        now = time.time()
-        busy = probe_busy_profiles()
-        _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=busy)
-
-        if enable_planner and once:
-            _planner_tick(client, host)
-
-        if now - last_reap_ts >= 60.0:
-            last_reap_ts = now
-            try:
-                reap_res = client.rpc("reap_stale_ops_jobs", {"p_stale_sec": 600}).execute()
-                reaped_cnt = int(reap_res.data or 0)
-                if reaped_cnt > 0:
-                    print(f"[ops_worker:{host}] Reaped {reaped_cnt} stale running job(s).", flush=True)
-            except Exception as exc:
-                print(f"[ops_worker:{host}] reap_stale_ops_jobs skipped ({exc})", flush=True)
-
-        if now - last_prune_ts >= 86400.0:
-            last_prune_ts = now
-            pruned = prune_old_ops_runs(30)
-            if pruned > 0:
-                print(f"[ops_worker:{host}] Pruned {pruned} finished ops_runs row(s) >30d.", flush=True)
-            try:
-                cutoff_60d = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
-                j_res = (
-                    client.table("ops_jobs")
-                    .delete()
-                    .in_("status", ["ok", "partial", "error", "cancelled", "missed"])
-                    .lt("finished_at", cutoff_60d)
-                    .execute()
-                )
-                a_res = (
-                    client.table("ops_attention")
-                    .delete()
-                    .eq("status", "handled")
-                    .lt("handled_at", cutoff_60d)
-                    .execute()
-                )
-                pj_cnt = len(j_res.data or [])
-                pa_cnt = len(a_res.data or [])
-                if pj_cnt or pa_cnt:
-                    print(f"[ops_worker:{host}] Pruned >60d: {pj_cnt} ops_jobs, {pa_cnt} ops_attention.", flush=True)
-            except Exception as prune_exc:
-                print(f"[ops_worker:{host}] 60d table prune skipped ({prune_exc})", flush=True)
-
-        claimed_job: dict[str, Any] | None = None
-        try:
-            claim_res = client.rpc(
-                "claim_next_ops_job",
-                {"p_host": host, "p_busy_profiles": busy},
-            ).execute()
-            if claim_res.data and isinstance(claim_res.data, list) and isinstance(claim_res.data[0], dict):
-                claimed_job = claim_res.data[0]
-        except Exception as exc:
-            print(f"[ops_worker:{host}] claim_next_ops_job error ({exc})", flush=True)
-
-        if claimed_job is not None:
-            print(
-                f"[ops_worker:{host}] Claimed job #{claimed_job['id']} "
-                f"({claimed_job.get('type')}/{claimed_job.get('channel') or '-'}, prio={claimed_job.get('priority')})",
-                flush=True,
-            )
-            _execute_claimed_job(client, host, claimed_job)
-            if once:
-                break
-            continue
-
-        if once:
-            break
-        time.sleep(max(1.0, poll_sec))
-
-    _upsert_heartbeat(client, host, status="offline", active_job_id=None, busy_profiles=[])
-    print(f"[ops_worker:{host}] Stopped cleanly.", flush=True)
+    try:
+        _lane_worker_loop(
+            host=host,
+            lane_name="lane-a",
+            exclude_profiles=() if once else LANE_B_PROFILES,
+            poll_sec=poll_sec,
+            once=once,
+            enable_planner=enable_planner,
+            is_primary_lane=True,
+        )
+    finally:
+        with _PROC_LOCK:
+            procs = list(_ACTIVE_PROCS)
+        for p in procs:
+            _terminate_proc_tree(p)
+        if lane_b_thread is not None:
+            lane_b_thread.join(timeout=5.0)
+        _upsert_heartbeat(client, host, status="offline", active_job_id=None, busy_profiles=[])
+        print(f"[ops_worker:{host}] Stopped cleanly.", flush=True)
     return 0
 
 
