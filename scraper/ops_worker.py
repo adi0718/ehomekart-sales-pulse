@@ -1082,6 +1082,7 @@ def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, ena
 
 
 def main() -> None:
+    load_office_env(ROOT_DIR / ".env")
     parser = argparse.ArgumentParser(description="Local Windows Supabase queue worker for eHomeKart Sales Pulse.")
     parser.add_argument("--host", default="", help="Override worker hostname (default: RUNNER_NAME / COMPUTERNAME)")
     parser.add_argument("--poll-interval", type=float, default=4.0, help="Poll interval in seconds (default: 4.0)")
