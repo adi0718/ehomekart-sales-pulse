@@ -30,13 +30,19 @@ on:
         required: false
         default: false
         type: boolean
+      allow_fallback:
+        description: 'Explicitly allow emergency GitHub fallback execution'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
-  group: ehk-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'sched' }}
+  group: ehk-amazon-ads-budget
   cancel-in-progress: false
 
 jobs:
   manage-ads-budget:
+    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.allow_fallback == true || github.event.inputs.allow_fallback == 'true')
     runs-on: ${{ github.event.inputs.use_cloud == 'true' && 'ubuntu-latest' || 'office-pc' }}
     timeout-minutes: 10
 
@@ -79,6 +85,7 @@ jobs:
           AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
           INPUT_MODE: ${{ github.event.inputs.mode }}
           INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_ALLOW_FALLBACK: ${{ github.event.inputs.allow_fallback }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_SCHEDULE: ${{ github.event.schedule }}
         run: python scraper/run_ci_job.py ads
@@ -92,6 +99,7 @@ jobs:
           AMAZON_SESSION_JSON: ${{ secrets.AMAZON_SESSION_JSON }}
           INPUT_MODE: ${{ github.event.inputs.mode }}
           INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_ALLOW_FALLBACK: ${{ github.event.inputs.allow_fallback }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_SCHEDULE: ${{ github.event.schedule }}
         run: python scraper/run_ci_job.py ads

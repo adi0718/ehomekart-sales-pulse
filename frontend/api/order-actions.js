@@ -179,6 +179,28 @@ async function loadSplitConfig(supabaseUrl, serviceKey) {
   return merged;
 }
 
+function resolveDefaultTargetDateIst(explicit = '', now = new Date()) {
+  const s = String(explicit || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const get = (t) => parts.find((p) => p.type === t)?.value || '';
+  const hour = Number(get('hour') || '0');
+  const target = hour >= 16 ? new Date(now.getTime() + 86400000) : now;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(target);
+}
+
 function datesToArg(d) {
   const obj = d && typeof d === 'object' ? d : {};
   const list = ['today', 'tomorrow', 'future'].filter((k) => Boolean(obj[k]));
@@ -612,6 +634,7 @@ export default async function handler(req, res) {
 
   const workerInfo = await getWorkerStatus(supabaseUrl, serviceKey);
   const useQueue = workerInfo.online.length > 0;
+  const allowEmergencyFallback = Boolean(body.allow_github_fallback) && auth.isOwner && Boolean(githubPat);
   const hostSummary = workerInfo.online.map((w) => w.host).join(', ');
 
   if (action === 'attention_action') {
@@ -679,13 +702,14 @@ export default async function handler(req, res) {
                 dates: 'today,tomorrow',
                 batch_id: retryBatchId,
                 refresh_sf: ch === 'flex',
+                target_date: resolveDefaultTargetDateIst(body.target_date),
               },
           priority: 100,
           requested_by: auth.email,
         });
         jobId = q.job.id;
         dispatchMsg = `Queued retry #${jobId} (${hostSummary}).`;
-      } else if (githubPat) {
+      } else if (allowEmergencyFallback) {
         const wf = isPick ? 'sellerflex_pick.yml' : 'oms_order_process.yml';
         const inputs = isPick
           ? { dry_run: 'false', dates: 'today,tomorrow' }
@@ -700,10 +724,12 @@ export default async function handler(req, res) {
         if (!resGh.ok) {
           return res.status(502).json({ error: 'GitHub retry fallback failed.' });
         }
-        dispatchMsg = 'Dispatched retry via GitHub fallback.';
+        dispatchMsg = 'Dispatched retry via emergency GitHub fallback.';
       } else {
         return res.status(503).json({
-          error: 'No online workers and GITHUB_PAT missing for retry fallback.',
+          error: 'WORKER_UNAVAILABLE',
+          retryable: true,
+          message: 'Office PC worker status is unknown or offline. Retry shortly or use owner-confirmed emergency fallback.',
         });
       }
 
@@ -724,10 +750,11 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: `Unsupported attention operation '${op}'.` });
   }
 
-  if (!useQueue && !githubPat) {
+  if (!useQueue && !allowEmergencyFallback) {
     return res.status(503).json({
-      error: 'MISSING_GITHUB_PAT',
-      message: 'All local workers are offline and GITHUB_PAT is missing in Vercel Environment Variables.',
+      error: 'WORKER_UNAVAILABLE',
+      retryable: true,
+      message: 'Office PC worker status is unknown or offline. Retry shortly or use owner-confirmed emergency fallback.',
     });
   }
 
@@ -752,6 +779,7 @@ export default async function handler(req, res) {
         include_prepull: Boolean(body.sellerflex_dates?.future),
         notify: true,
         chain_process: true,
+        target_date: resolveDefaultTargetDateIst(body.target_date),
       },
       priority: 100,
       requested_by: auth.email,
@@ -908,6 +936,7 @@ export default async function handler(req, res) {
           future_date,
           include_prepull: Boolean(body.sellerflex_dates?.future),
           notify: !isDry,
+          target_date: resolveDefaultTargetDateIst(body.target_date),
         },
         priority: isDry ? 80 : 100,
         requested_by: auth.email,
@@ -1009,7 +1038,13 @@ export default async function handler(req, res) {
       const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
         type: 'process',
         channel,
-        params: { dates, future_date, batch_id: batchId, dry_run: isDry },
+        params: {
+          dates,
+          future_date,
+          batch_id: batchId,
+          dry_run: isDry,
+          target_date: resolveDefaultTargetDateIst(body.target_date),
+        },
         priority: isDry ? 75 : 100,
         requested_by: auth.email,
       });
@@ -1137,6 +1172,7 @@ export default async function handler(req, res) {
     const result = await dispatchWorkflow(githubPat, 'amazon_ads_budget.yml', {
       mode,
       dry_run: dryRun,
+      allow_fallback: 'true',
     });
     if (!result.ok) {
       return res.status(502).json({

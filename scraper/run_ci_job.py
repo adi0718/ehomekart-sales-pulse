@@ -367,6 +367,31 @@ def job_sellerflex() -> int:
 
 def job_ads() -> int:
     try:
+        allow_fallback = os.getenv("INPUT_ALLOW_FALLBACK", "false").strip().lower() == "true"
+        if not allow_fallback:
+            print("[REFUSED] GitHub Ads fallback requires allow_fallback=true (local ops_worker owns Ads runs).")
+            return 1
+
+        try:
+            c = _supabase_client()
+            if c is not None:
+                active = (
+                    c.table("ops_jobs")
+                    .select("id,status,worker_host,channel")
+                    .eq("type", "ads")
+                    .in_("channel", ["ads", "amazon_ads"])
+                    .in_("status", ["queued", "running"])
+                    .limit(1)
+                    .execute()
+                    .data
+                    or []
+                )
+                if active:
+                    print(f"[REFUSED] Active ops_jobs Ads row already exists ({active[0]}); refusing CI Ads run.")
+                    return 1
+        except Exception as exc:
+            print(f"[WARN] Could not check ops_jobs for active Ads job ({exc})")
+
         mode = os.getenv("INPUT_MODE", "auto").strip() or "auto"
         ev_name = os.getenv("GITHUB_EVENT_NAME", "").strip()
         dry_run = os.getenv("INPUT_DRY_RUN", "false").strip().lower() == "true"

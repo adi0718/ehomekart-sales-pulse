@@ -256,6 +256,44 @@ def _isolate_stuck_subset(
     return moved_total
 
 
+def _sync_selected_orders_and_recheck(
+    page: Page,
+    batch_id: str,
+    batch_name: str,
+    list_url: str,
+    max_attempts: int = 2,
+) -> dict[str, Any]:
+    """Run bounded 'Sync Selected Orders' attempts for stuck New orders and re-check batch status."""
+    latest_det: dict[str, Any] = {}
+    latest_stat = ""
+    for attempt in range(1, max(1, max_attempts) + 1):
+        try:
+            page.goto(list_url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(800)
+            sync_cnt = _select_rows_and_bulk_action(page, "Sync Selected Orders")
+            if sync_cnt > 0:
+                wait_ms = (6 + attempt * 2) * 1000
+                print(
+                    f"[SYNC_RECOVERY] Attempt {attempt}/{max_attempts}: "
+                    f"Submitted 'Sync Selected Orders' for {sync_cnt} order(s) in {batch_name}; polling {wait_ms // 1000}s..."
+                )
+                page.wait_for_timeout(wait_ms)
+        except Exception as sync_exc:
+            print(f"[SYNC_RECOVERY] Attempt {attempt}/{max_attempts} skipped ({sync_exc})")
+        try:
+            latest_det = _read_batch_details(page, batch_id)
+        except Exception:
+            latest_det = {}
+        try:
+            latest_stat = _read_batch_status(page, batch_id)
+        except Exception:
+            latest_stat = ""
+        rem_new = set(latest_det.get("newShipmentIds") or [])
+        if not rem_new and re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", latest_stat, re.I):
+            return {"reconciled": True, "details": latest_det, "status": latest_stat, "attempts": attempt}
+    return {"reconciled": False, "details": latest_det, "status": latest_stat, "attempts": max_attempts}
+
+
 def _bulk_submit_until_settled(
     page: Page,
     list_url: str,
@@ -319,16 +357,12 @@ def _bulk_submit_until_settled(
             )
             if not (cur_ids - after_ids):
                 if action_value == "Pack Orders":
-                    try:
-                        sync_cnt = _select_rows_and_bulk_action(page, "Sync Selected Orders")
-                        if sync_cnt > 0:
-                            print(f"Submitted 'Sync Selected Orders' for {sync_cnt} stuck New order(s) in {batch_name}; polling 8s...")
-                            page.wait_for_timeout(8000)
-                            latest_status = _read_batch_status(page, batch_id)
-                            if not re.search(stop_no_pending_regex, latest_status, re.I):
-                                break
-                    except Exception as sync_exc:
-                        print(f"Note: Sync Selected Orders skipped ({sync_exc})")
+                    rec = _sync_selected_orders_and_recheck(page, batch_id, batch_name, list_url, max_attempts=2)
+                    if rec.get("status"):
+                        latest_status = rec["status"]
+                    if rec.get("reconciled"):
+                        print(f"[SYNC_RECOVERY] {batch_name} reconciled via Sync Selected Orders; skipping retry.")
+                        break
                 # If >=2 orders all failed together, binary-split to isolate and skip any 1 poison order
                 if len(cur_ids) >= 2:
                     print(f"[RECOVERY] 0/{len(cur_ids)} moved for '{action_value}' in {batch_name}; isolating bad order(s)...")
@@ -1089,6 +1123,17 @@ def _select_specific_ids_and_submit(
     return total_checked
 
 
+def resolve_target_date_ist(explicit_date: str = "", dt: datetime | None = None) -> str:
+    """Resolve target print/processing date in IST; rolls to tomorrow at/after 16:00 IST unless overridden."""
+    s = str(explicit_date or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s
+    cur = dt or now_ist()
+    if cur.hour >= 16:
+        return (cur + timedelta(days=1)).strftime("%Y-%m-%d")
+    return cur.strftime("%Y-%m-%d")
+
+
 def process_channel_orders(
     channel_key: str,
     *,
@@ -1096,6 +1141,7 @@ def process_channel_orders(
     future_date: str = "",
     dry_run: bool = False,
     run_tag: str | None = None,
+    target_date: str = "",
 ) -> int:
     cfg = OMSGURU_CHANNELS[channel_key]
     dates_set = set(selected_dates or {"today", "tomorrow"})
@@ -1129,7 +1175,7 @@ def _process_channel_orders_impl(
     channel_id = cfg["id"]
     dates_set = set(selected_dates or {"today", "tomorrow"})
     run_dt = now_ist()
-    day_str = run_dt.strftime("%Y-%m-%d")
+    day_str = resolve_target_date_ist(target_date, run_dt)
     effective_tag = run_tag or make_run_timestamp(run_dt)
     target_drive_dir = get_channel_dir(channel_label, date_ist=day_str, run_tag=effective_tag, create=False)
     saved_files: list[Path] = []
@@ -1843,18 +1889,20 @@ def process_batch_id(
     channel_label: str = "Amazon Flex",
     dry_run: bool = False,
     run_tag: str | None = None,
+    target_date: str = "",
 ) -> int:
     with start_run(
         "scan" if dry_run else "process",
         channel=channel_label,
         initial_step="queued",
-        progress={"batch_id": batch_id, "dry_run": dry_run},
+        progress={"batch_id": batch_id, "dry_run": dry_run, "target_date": resolve_target_date_ist(target_date)},
     ) as jr:
         return _process_batch_id_impl(
             batch_id,
             channel_label=channel_label,
             dry_run=dry_run,
             run_tag=run_tag,
+            target_date=target_date,
             jr=jr,
         )
 
@@ -1865,10 +1913,11 @@ def _process_batch_id_impl(
     channel_label: str = "Amazon Flex",
     dry_run: bool = False,
     run_tag: str | None = None,
+    target_date: str = "",
     jr: OpsRunJournal | None = None,
 ) -> int:
     run_dt = now_ist()
-    day_str = run_dt.strftime("%Y-%m-%d")
+    day_str = resolve_target_date_ist(target_date, run_dt)
     effective_tag = run_tag or make_run_timestamp(run_dt)
     target_drive_dir = get_channel_dir(channel_label, date_ist=day_str, run_tag=effective_tag, create=False)
     packed_orders = 0
@@ -2163,6 +2212,23 @@ def _process_batch_id_impl(
                     doc_lock.release()
 
                 if oms_new_shipment_ids:
+                    rec = _sync_selected_orders_and_recheck(page, batch_id, batch_name, filter_url, max_attempts=2)
+                    if rec.get("reconciled"):
+                        rec_det = rec.get("details") or {}
+                        oms_new_shipment_ids = set(rec_det.get("newShipmentIds") or [])
+                        oms_shipment_ids = set(rec_det.get("readyShipmentIds") or rec_det.get("shipmentIds") or oms_shipment_ids)
+                        if isinstance(rec_det.get("sidToOrderId"), dict):
+                            oms_sid_to_order_id.update(rec_det["sidToOrderId"])
+                        if rec.get("status"):
+                            post_status = rec["status"]
+                        print(
+                            f"[SYNC_RECOVERY] Reconciled {batch_name} via Sync Selected Orders "
+                            f"({rec.get('attempts')} attempt(s)) -> {post_status}"
+                        )
+                        att_ch = "flex" if "flex" in channel_label.lower() else channel_label
+                        resolve_attention(channel=att_ch, kinds=("stuck_new",), batch_id=batch_name, resolved_by="sync_selected_orders")
+
+                if oms_new_shipment_ids:
                     failed_reason = _inspect_failed_pack_reason(page, batch_name, sorted(oms_new_shipment_ids))
                     mark_batch_cooldown(f"batch_{batch_id}", cooldown_minutes=60)
                     if failed_reason:
@@ -2340,6 +2406,7 @@ def main() -> None:
     )
     parser.add_argument("--dates", default="today,tomorrow", help="Comma-separated SLA filter: today,tomorrow,future")
     parser.add_argument("--future-date", default="", help="Optional specific YYYY-MM-DD future SLA date")
+    parser.add_argument("--target-date", default="", help="Optional YYYY-MM-DD target print date (rolls to tomorrow >= 16:00 IST)")
     parser.add_argument("--scan-counts", action="store_true", help="Refresh pending New Orders KPI counts across all channels")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--wait-seconds", type=int, default=0, help="Wait up to N seconds for newly activated Flex batch")
@@ -2352,6 +2419,7 @@ def main() -> None:
     args = parser.parse_args()
 
     batch_run_tag = make_run_timestamp(now_ist())
+    effective_target_date = resolve_target_date_ist(args.target_date)
     selected_dates = {d.strip().lower() for d in (args.dates or "today").split(",") if d.strip()}
     raw_ch = (args.channel or "flex").strip().lower()
     if raw_ch == "all":
@@ -2553,6 +2621,7 @@ def main() -> None:
                             channel_label="Amazon Flex",
                             dry_run=args.dry_run,
                             run_tag=batch_run_tag,
+                            target_date=effective_target_date,
                         )
                         if rc != 0:
                             worst_rc = max(worst_rc, rc)
@@ -2570,6 +2639,7 @@ def main() -> None:
                     future_date=args.future_date.strip(),
                     dry_run=args.dry_run,
                     run_tag=batch_run_tag,
+                    target_date=effective_target_date,
                 )
                 if rc != 0:
                     overall_rc = rc

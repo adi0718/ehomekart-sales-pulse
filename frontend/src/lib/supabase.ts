@@ -191,7 +191,7 @@ export async function fetchOpsJobsForOrdersTab(nonSyncLimit = 30, syncLimit = 15
   return Array.from(merged.values()).sort((a, b) => b.id - a.id);
 }
 
-export async function fetchOpsWorkersFromSupabase(): Promise<OpsWorker[]> {
+export async function fetchOpsWorkersFromSupabase(opts?: { throwOnError?: boolean }): Promise<OpsWorker[]> {
   if (!supabase) return [];
   const { data, error } = await supabase
     .from('ops_workers')
@@ -200,6 +200,7 @@ export async function fetchOpsWorkersFromSupabase(): Promise<OpsWorker[]> {
 
   if (error) {
     console.warn('Could not load ops_workers:', error.message);
+    if (opts?.throwOnError) throw new Error(error.message);
     return [];
   }
   return (data as OpsWorker[]) || [];
@@ -247,12 +248,12 @@ export async function fetchLatestOrderSyncTime(): Promise<string | null> {
   return (data[0] as { synced_at?: string }).synced_at || null;
 }
 
-export async function fetchLastSyncOkByChannel(): Promise<Record<string, string | null>> {
+export async function fetchLastSyncOkByChannel(opts?: { throwOnError?: boolean }): Promise<Record<string, string | null>> {
   const out: Record<string, string | null> = { oms: null, flipkart: null, amazon_sc: null };
   if (!supabase) return out;
   const results = await Promise.all(
     (['oms', 'flipkart', 'amazon_sc'] as const).map(async (ch) => {
-      const { data } = await supabase!
+      const { data, error } = await supabase!
         .from('ops_runs')
         .select('finished_at')
         .eq('job_type', 'sync')
@@ -260,6 +261,7 @@ export async function fetchLastSyncOkByChannel(): Promise<Record<string, string 
         .eq('status', 'ok')
         .order('finished_at', { ascending: false })
         .limit(1);
+      if (error && opts?.throwOnError) throw new Error(error.message);
       const ts = data && data[0] ? (data[0] as { finished_at?: string }).finished_at || null : null;
       return [ch, ts] as const;
     })

@@ -81,7 +81,17 @@ function summarizeRunResult(job: OpsJob, run: OpsRun | undefined): string {
   if (run?.current_step) parts.push(run.current_step);
   if (typeof prog.ready === 'number') parts.push(`Ready ${prog.ready}`);
   if (typeof prog.packed === 'number') parts.push(`Packed ${prog.packed}`);
-  if (typeof prog.new === 'number' && prog.new > 0) parts.push(`New ${prog.new}`);
+  if (typeof prog.new === 'number' && prog.new > 0) parts.push(`New ${prog.new} stuck`);
+  if (job.status === 'partial') {
+    if (job.params?.pending_sync) {
+      const attempt = Number(job.params?.retry_attempt || 1);
+      parts.push(`Auto-retrying every 5m (#${attempt})`);
+    } else if (typeof prog.new === 'number' && prog.new > 0) {
+      parts.push('Check OMSGuru / Retry');
+    } else {
+      parts.push('Partial — inspect run');
+    }
+  }
   if (Array.isArray(prog.emitted_files) && prog.emitted_files.length > 0) {
     parts.push(`${prog.emitted_files.length} packet(s)`);
   }

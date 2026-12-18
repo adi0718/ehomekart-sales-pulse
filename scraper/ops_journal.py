@@ -431,6 +431,34 @@ def finish_run(
         )
 
 
+_SENSITIVE_DETAIL_KEY_RE = re.compile(
+    r"cookie|auth|token|secret|password|passwd|session|bearer|api[_-]?key|raw_?http|http_?body|response_?body|request_?body|headers?",
+    re.I,
+)
+
+
+def _redact_details(obj: Any, depth: int = 0) -> Any:
+    """Recursively redact sensitive keys and sanitize strings in details_json."""
+    if depth > 6:
+        return "[TRUNCATED]"
+    if isinstance(obj, dict):
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            ks = str(k)
+            if _SENSITIVE_DETAIL_KEY_RE.search(ks):
+                out[ks] = "[REDACTED]"
+            else:
+                out[ks] = _redact_details(v, depth + 1)
+        return out
+    if isinstance(obj, (list, tuple)):
+        return [_redact_details(item, depth + 1) for item in list(obj)[:100]]
+    if isinstance(obj, str):
+        return _sanitize_text(obj)[:500]
+    if isinstance(obj, (int, float, bool)) or obj is None:
+        return obj
+    return _sanitize_text(str(obj))[:500]
+
+
 def record_attention(
     kind: str,
     *,
@@ -459,7 +487,7 @@ def record_attention(
         "order_id": (order_id or "")[:64],
         "slot_key": (slot_key or "")[:96],
         "summary": _sanitize_text(summary or kind)[:500],
-        "details_json": details or {},
+        "details_json": _redact_details(details or {}),
         "status": "open",
     }
     if run_id is not None:

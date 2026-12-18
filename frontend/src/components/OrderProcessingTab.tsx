@@ -268,6 +268,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [lastOrderSyncAt, setLastOrderSyncAt] = useState<string | null>(null);
   const [syncOkByChannel, setSyncOkByChannel] = useState<Record<string, string | null>>({});
   const [realtimeStatus, setRealtimeStatus] = useState<string>('SUBSCRIBED');
+  const [opsSnapshotStatus, setOpsSnapshotStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [opsSnapshotError, setOpsSnapshotError] = useState<string | null>(null);
+  const [opsSnapshotUpdatedAt, setOpsSnapshotUpdatedAt] = useState<number | null>(null);
+  const opsFetchSeqRef = useRef<number>(0);
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const [isOwner, setIsOwner] = useState<boolean>(true);
   const [trackedJobId, setTrackedJobId] = useState<number | null>(null);
@@ -316,24 +320,34 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     if (isDemoMode || !session || !supabase) return;
     let mounted = true;
     const refetchOpsSnapshot = () => {
+      const seq = ++opsFetchSeqRef.current;
       Promise.all([
         fetchOpsRunsForOrdersTab(30, 15),
         fetchOpsJobsForOrdersTab(30, 15),
-        fetchOpsWorkersFromSupabase(),
+        fetchOpsWorkersFromSupabase({ throwOnError: true }),
         fetchOpsAttentionFromSupabase('open', 30),
         fetchOpsSchedulesFromSupabase(),
         fetchLatestOrderSyncTime(),
-        fetchLastSyncOkByChannel(),
-      ]).then(([runs, jobs, workers, attn, scheds, syncAt, byCh]) => {
-        if (!mounted) return;
-        setOpsRuns(runs);
-        setOpsJobs(jobs);
-        setOpsWorkers(workers);
-        setAttentionItems(attn);
-        setOpsSchedules(scheds);
-        setLastOrderSyncAt(syncAt);
-        setSyncOkByChannel(byCh);
-      });
+        fetchLastSyncOkByChannel({ throwOnError: true }),
+      ])
+        .then(([runs, jobs, workers, attn, scheds, syncAt, byCh]) => {
+          if (!mounted || seq !== opsFetchSeqRef.current) return;
+          setOpsRuns(runs);
+          setOpsJobs(jobs);
+          setOpsWorkers(workers);
+          setAttentionItems(attn);
+          setOpsSchedules(scheds);
+          setLastOrderSyncAt(syncAt);
+          setSyncOkByChannel(byCh);
+          setOpsSnapshotStatus('ready');
+          setOpsSnapshotError(null);
+          setOpsSnapshotUpdatedAt(Date.now());
+        })
+        .catch((err: unknown) => {
+          if (!mounted || seq !== opsFetchSeqRef.current) return;
+          setOpsSnapshotStatus('error');
+          setOpsSnapshotError(err instanceof Error ? err.message : 'Failed to load worker snapshot');
+        });
     };
 
     refetchOpsSnapshot();
@@ -784,6 +798,24 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         ages.push({ ch, ms, ageMin: Math.max(0, Math.floor((nowTickMs - ms) / 60000)) });
       }
     }
+    if (ages.length === 0) {
+      if (opsSnapshotStatus === 'loading') {
+        return {
+          label: 'Checking sync...',
+          title: 'Loading per-channel sync timestamps',
+          cls: 'bg-slate-50 text-slate-700 border-slate-200',
+          dot: 'bg-slate-400',
+        };
+      }
+      if (opsSnapshotStatus === 'error') {
+        return {
+          label: 'Sync check error',
+          title: opsSnapshotError || 'Failed to read sync status',
+          cls: 'bg-amber-50 text-amber-800 border-amber-200',
+          dot: 'bg-amber-500',
+        };
+      }
+    }
     const fmtAge = (m: number) => (m < 1 ? 'just now' : m < 60 ? `${m}m ago` : `${Math.floor(m / 60)}h ${m % 60}m ago`);
     const title = ages.length > 0
       ? ages.map((a) => `${chLabels[a.ch]}: ${fmtAge(a.ageMin)}`).join(' · ')
@@ -839,7 +871,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       cls: 'bg-amber-50 text-amber-800 border-amber-200',
       dot: 'bg-amber-500',
     };
-  }, [syncOkByChannel, lastOrderSyncAt, opsRuns, nowTickMs, istHour]);
+  }, [syncOkByChannel, lastOrderSyncAt, opsRuns, nowTickMs, istHour, opsSnapshotStatus, opsSnapshotError]);
 
   const portalSessionChips = useMemo(() => {
     const sixHoursMs = 6 * 3600 * 1000;
@@ -1034,14 +1066,37 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           )}
 
           {/* Worker Health Badge */}
-          {onlineWorkers.length > 0 ? (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px] font-semibold">
+          {opsSnapshotStatus === 'loading' && opsWorkers.length === 0 ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-200 bg-slate-50 text-slate-700 text-[11px] font-semibold">
+              <Server className="w-3.5 h-3.5" />
+              <span>Checking workers...</span>
+            </span>
+          ) : opsSnapshotStatus === 'error' && opsWorkers.length === 0 ? (
+            <span
+              title={opsSnapshotError || 'Snapshot error'}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Worker status error</span>
+            </span>
+          ) : onlineWorkers.length > 0 ? (
+            <span
+              title={
+                opsSnapshotUpdatedAt && nowTickMs - opsSnapshotUpdatedAt > 120000 && realtimeStatus !== 'SUBSCRIBED'
+                  ? 'Snapshot may be stale (Realtime disconnected)'
+                  : undefined
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px] font-semibold"
+            >
               <Server className="w-3.5 h-3.5" />
               <span>
                 {onlineWorkers.map((w) => w.host).join(' · ')}
                 {onlineWorkers.some((w) => w.active_job_id !== null)
                   ? ' · Working'
                   : ' · Online'}
+                {opsSnapshotUpdatedAt && nowTickMs - opsSnapshotUpdatedAt > 120000 && realtimeStatus !== 'SUBSCRIBED'
+                  ? ' (stale)'
+                  : ''}
               </span>
             </span>
           ) : (
@@ -1330,6 +1385,19 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             </h2>
             <p className="text-[11px] text-slate-500 mt-0.5">
               Today / Tomorrow / Future pending buckets, live worker state, and one-tap dispatch with confirmation.
+              <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num text-[10px] font-semibold">
+                TO_PRINT/{' '}
+                {(() => {
+                  const baseMs = nowTickMs + (istHour >= 16 ? 86400000 : 0);
+                  const dStr = new Intl.DateTimeFormat('en-CA', {
+                    timeZone: 'Asia/Kolkata',
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                  }).format(new Date(baseMs));
+                  return istHour >= 16 ? `${dStr} (Tomorrow · post-4 PM IST)` : `${dStr} (Today)`;
+                })()}
+              </span>
             </p>
           </div>
           {omsSnap && config.kpi_snapshot?.updated_at && (
@@ -1584,6 +1652,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         busyCancelId={busyCancelId}
         onCancelJob={async (jobId) => {
           if (!session?.access_token) return;
+          if (!window.confirm(`Cancel queued job #${jobId}?`)) return;
           setBusyCancelId(jobId);
           try {
             const resp = await fetch('/api/order-actions', {

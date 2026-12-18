@@ -22,6 +22,7 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -52,6 +53,17 @@ NIGHTTIME_SYNC_CADENCE_SEC = {
     "flipkart": 120 * 60,
     "amazon_sc": 120 * 60,
 }
+
+
+def _resolve_target_date_ist(explicit_date: str = "", now_ist_dt: datetime | None = None) -> str:
+    """Resolve target print/processing date in IST; rolls to tomorrow at/after 16:00 IST unless overridden."""
+    s = str(explicit_date or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s
+    dt = now_ist_dt or datetime.now(IST)
+    if dt.hour >= 16:
+        return (dt + timedelta(days=1)).strftime("%Y-%m-%d")
+    return dt.strftime("%Y-%m-%d")
 
 
 def _current_sync_cadences(ist_now: datetime) -> dict[str, int]:
@@ -284,6 +296,8 @@ def _build_commands_for_job(job: dict[str, Any]) -> list[tuple[str, list[str], i
             args.extend(["--wait-seconds", str(wait_sec)])
         if params.get("refresh_sf"):
             args.append("--refresh-sf")
+        target_date = _resolve_target_date_ist(str(params.get("target_date") or ""))
+        args.extend(["--target-date", target_date])
         if params.get("expect_batches"):
             args.append("--expect-batches")
         timeout_sec = max(480, wait_sec + 420)
@@ -660,6 +674,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                             "refresh_sf": act > 0,
                             "expect_batches": act > 0,
                             "parent_job_id": job_id,
+                            "target_date": _resolve_target_date_ist(str(params.get("target_date") or "")),
                         },
                         "source": str(job.get("source") or "manual"),
                         "priority": 100,
@@ -780,7 +795,11 @@ def _planner_tick(client: Any, host: str) -> None:
 
             # 2) Due window: 0 .. 45 minutes late
             if 0.0 <= diff_min <= 45.0:
-                params: dict[str, Any] = {"dates": dates_arg, "future_date": future_date}
+                params: dict[str, Any] = {
+                    "dates": dates_arg,
+                    "future_date": future_date,
+                    "target_date": _resolve_target_date_ist(now_ist_dt=now_ist_dt),
+                }
                 if ch_key == "flex":
                     flex_params = {"wait_seconds": 0, "refresh_sf": False, "expect_batches": False}
                     try:
@@ -973,6 +992,7 @@ def _planner_tick(client: Any, host: str) -> None:
                             "base_slot": base_slot,
                             "retry_until_ts": retry_until_ts,
                             "retry_attempt": attempt_no,
+                            "target_date": _resolve_target_date_ist(str(f_params.get("target_date") or ""), now_ist_dt=now_ist_dt),
                         }
                         inserted_retry = _try_insert_slot_job(
                             client,
@@ -1078,6 +1098,7 @@ def _planner_tick(client: Any, host: str) -> None:
                 "batch_id": str(ep.get("batch_id") or ""),
                 "auto_retry_count": int(ep.get("auto_retry_count") or 1),
                 "parent_job_id": ej["id"],
+                "target_date": _resolve_target_date_ist(str(ep.get("target_date") or ""), now_ist_dt=now_ist_dt),
             }
             inserted_auto = _try_insert_slot_job(
                 client,
