@@ -791,7 +791,21 @@ def _click_bulk_action_and_confirm(
     _allow_skip_retry: bool = True,
 ) -> str:
     """Click a bulk action button, confirm its NiftyModal, and wait cleanly for OMSGuru's AJAX/rwtYet completion."""
-    btn = page.locator(f'input.bulkordersSelectButton[value="{action_value}"]').first
+    btn = page.locator(f'input.bulkordersSelectButton[value="{action_value}"]:visible').first
+    if btn.count() == 0:
+        all_btns = page.locator(f'input.bulkordersSelectButton[value="{action_value}"]')
+        picked = None
+        for bi in range(all_btns.count()):
+            cand = all_btns.nth(bi)
+            try:
+                if cand.is_visible():
+                    picked = cand
+                    break
+            except Exception:
+                continue
+        if picked is None:
+            return f"ERROR: visible bulk action button '{action_value}' not found"
+        btn = picked
     modal_id = (btn.get_attribute("data-modal") or "ordersModel1").strip()
     btn.scroll_into_view_if_needed()
     btn.click(timeout=10000)
