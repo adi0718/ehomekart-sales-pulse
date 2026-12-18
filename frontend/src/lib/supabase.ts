@@ -19,25 +19,35 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey)
   : null;
 
-export async function fetchOrdersFromSupabase(): Promise<OmsOrder[]> {
+export async function fetchOrdersFromSupabase(days = 62): Promise<OmsOrder[]> {
   if (!supabase) return [];
-  const all: OmsOrder[] = [];
+  const since = new Date(Date.now() - days * 86400 * 1000).toISOString();
+  const byId = new Map<string, OmsOrder>();
   const pageSize = 1000;
-  for (let pageIdx = 0; pageIdx < 20; pageIdx++) {
+  const maxPages = 30;
+  for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
     const from = pageIdx * pageSize;
     const to = from + pageSize - 1;
     const { data, error } = await supabase
       .from('oms_orders')
       .select('*')
+      .gte('order_date', since)
       .order('order_date', { ascending: false })
+      .order('channel_sub_order_id', { ascending: true })
       .range(from, to);
 
     if (error) throw error;
     const chunk = (data as OmsOrder[]) || [];
-    all.push(...chunk);
-    if (chunk.length < pageSize) break;
+    for (const row of chunk) {
+      if (row?.channel_sub_order_id) {
+        byId.set(row.channel_sub_order_id, row);
+      }
+    }
+    if (chunk.length < pageSize) {
+      return Array.from(byId.values());
+    }
   }
-  return all;
+  throw new Error(`Order fetch exceeded ${maxPages * pageSize} rows (${days}d window); narrow date range.`);
 }
 
 export async function fetchSkuCatalogFromSupabase(): Promise<SkuCatalogItem[]> {
@@ -76,7 +86,7 @@ export async function uploadSkuImage(skuCode: string, file: File): Promise<strin
 
   const { error: uploadError } = await supabase.storage
     .from('sku-images')
-    .upload(filePath, file, { upsert: true });
+    .upload(filePath, file);
 
   if (uploadError) throw uploadError;
 
@@ -235,4 +245,27 @@ export async function fetchLatestOrderSyncTime(): Promise<string | null> {
 
   if (error || !data || !data[0]) return null;
   return (data[0] as { synced_at?: string }).synced_at || null;
+}
+
+export async function fetchLastSyncOkByChannel(): Promise<Record<string, string | null>> {
+  const out: Record<string, string | null> = { oms: null, flipkart: null, amazon_sc: null };
+  if (!supabase) return out;
+  const results = await Promise.all(
+    (['oms', 'flipkart', 'amazon_sc'] as const).map(async (ch) => {
+      const { data } = await supabase!
+        .from('ops_runs')
+        .select('finished_at')
+        .eq('job_type', 'sync')
+        .eq('channel', ch)
+        .eq('status', 'ok')
+        .order('finished_at', { ascending: false })
+        .limit(1);
+      const ts = data && data[0] ? (data[0] as { finished_at?: string }).finished_at || null : null;
+      return [ch, ts] as const;
+    })
+  );
+  for (const [ch, ts] of results) {
+    out[ch] = ts;
+  }
+  return out;
 }

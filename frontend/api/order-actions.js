@@ -12,22 +12,22 @@ function makeDefaultConfig() {
     sellerflex_dates: { today: true, tomorrow: false, future: false, future_date: '' },
     channels: {
       flex: {
-        enabled: true,
+        enabled: false,
         times: ['09:00', '11:00', '13:00', '13:45', '14:15', '14:45', '15:30', '15:45'],
         dates: { today: true, tomorrow: false, future: false, future_date: '' },
       },
       fc: {
-        enabled: true,
+        enabled: false,
         times: ['09:05'],
         dates: { today: true, tomorrow: true, future: false, future_date: '' },
       },
       df: {
-        enabled: true,
+        enabled: false,
         times: ['09:10', '13:00', '13:45'],
         dates: { today: true, tomorrow: true, future: false, future_date: '' },
       },
       flipkart: {
-        enabled: true,
+        enabled: false,
         times: ['09:15', '11:30', '13:45'],
         dates: { today: true, tomorrow: true, future: false, future_date: '' },
       },
@@ -122,23 +122,29 @@ async function loadOpsSchedules(supabaseUrl, serviceKey) {
   }
 }
 
-async function upsertOpsSchedules(supabaseUrl, serviceKey, channels, updatedBy, updatedAt) {
-  try {
-    const rows = ['flex', 'fc', 'df', 'flipkart'].map((ch) => ({
-      channel: ch,
-      enabled: Boolean(channels?.[ch]?.enabled),
-      time_slots: Array.isArray(channels?.[ch]?.times) ? channels[ch].times : [],
-      date_filter: channels?.[ch]?.dates || { today: true, tomorrow: false, future: false, future_date: '' },
-      updated_by: updatedBy || '',
-      updated_at: updatedAt,
-    }));
-    await fetch(`${supabaseUrl}/rest/v1/ops_schedule?on_conflict=channel`, {
-      method: 'POST',
-      headers: sbHeaders(serviceKey, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
-      body: JSON.stringify(rows),
-    });
-  } catch {
-    // Non-blocking fallback before 003_ops_schedule_attention.sql is applied
+async function upsertOpsSchedules(supabaseUrl, serviceKey, channels, updatedBy, updatedAt, channelKeys) {
+  const keys = Array.isArray(channelKeys)
+    ? channelKeys.filter((ch) => ['flex', 'fc', 'df', 'flipkart'].includes(ch))
+    : [];
+  if (keys.length === 0) return;
+  const rows = keys.map((ch) => ({
+    channel: ch,
+    enabled: Boolean(channels?.[ch]?.enabled),
+    time_slots: Array.isArray(channels?.[ch]?.times) ? channels[ch].times : [],
+    date_filter: channels?.[ch]?.dates || { today: true, tomorrow: false, future: false, future_date: '' },
+    updated_by: updatedBy || '',
+    updated_at: updatedAt,
+  }));
+  const resp = await fetch(`${supabaseUrl}/rest/v1/ops_schedule?on_conflict=channel`, {
+    method: 'POST',
+    headers: sbHeaders(serviceKey, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+    body: JSON.stringify(rows),
+  });
+  if (!resp.ok) {
+    const detail = await resp.text().catch(() => '');
+    const err = new Error(detail || `Failed to upsert ops_schedule (HTTP ${resp.status})`);
+    err.http = 502;
+    throw err;
   }
 }
 
@@ -445,11 +451,51 @@ async function enqueueOpsJob(supabaseUrl, serviceKey, { type, channel = '', para
   if (!job?.id) {
     throw new Error('Could not resolve queued job row.');
   }
+  if (deduped && Boolean(job.params?.dry_run) !== Boolean(params.dry_run)) {
+    const err = new Error(
+      `A ${job.params?.dry_run ? 'dry-run' : 'live'} ${type}/${channel} job (#${job.id}) is already ${job.status}.`
+    );
+    err.http = 409;
+    throw err;
+  }
   const position = await computeQueuePosition(supabaseUrl, serviceKey, job.id);
   return { ok: true, deduped, job, position };
 }
 
+function validateFutureDate(raw) {
+  const s = String(raw || '').trim();
+  if (s && !/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const err = new Error('Invalid future_date format (expected YYYY-MM-DD).');
+    err.http = 400;
+    throw err;
+  }
+  return s;
+}
+
+function validateBatchId(raw) {
+  const s = String(raw || '').trim();
+  if (s && !/^[A-Za-z0-9_-]{1,40}$/.test(s)) {
+    const err = new Error('Invalid batch_id (expected 1-40 alphanumeric, _ or - characters).');
+    err.http = 400;
+    throw err;
+  }
+  return s;
+}
+
+function validateTimes(arr) {
+  const cleaned = Array.from(new Set(arr.map((x) => String(x).trim()).filter(Boolean))).sort();
+  for (const t of cleaned) {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) {
+      const err = new Error(`Invalid time slot "${t}" (expected HH:MM 24h format).`);
+      err.http = 400;
+      throw err;
+    }
+  }
+  return cleaned;
+}
+
 export default async function handler(req, res) {
+  try {
   if (req.method === 'OPTIONS') return res.status(204).end();
   if (req.method !== 'GET' && req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -512,21 +558,29 @@ export default async function handler(req, res) {
     }
     const merged = await loadSplitConfig(supabaseUrl, serviceKey);
     if (body.sellerflex_dates && typeof body.sellerflex_dates === 'object') {
-      merged.sellerflex_dates = { ...merged.sellerflex_dates, ...body.sellerflex_dates };
+      const sfFd = validateFutureDate(body.sellerflex_dates.future_date ?? merged.sellerflex_dates.future_date);
+      merged.sellerflex_dates = { ...merged.sellerflex_dates, ...body.sellerflex_dates, future_date: sfFd };
     }
+    const touchedChannels = [];
     if (body.channels && typeof body.channels === 'object') {
       for (const k of ['flex', 'fc', 'df', 'flipkart']) {
         const inc = body.channels[k];
         if (inc && typeof inc === 'object') {
+          touchedChannels.push(k);
+          const nextDates =
+            inc.dates && typeof inc.dates === 'object'
+              ? {
+                  ...merged.channels[k].dates,
+                  ...inc.dates,
+                  future_date: validateFutureDate(inc.dates.future_date ?? merged.channels[k].dates.future_date),
+                }
+              : merged.channels[k].dates;
           merged.channels[k] = {
             enabled: inc.enabled !== undefined ? Boolean(inc.enabled) : merged.channels[k].enabled,
             times: Array.isArray(inc.times)
-              ? Array.from(new Set(inc.times.map((x) => String(x).trim()).filter(Boolean))).sort()
+              ? validateTimes(inc.times)
               : merged.channels[k].times,
-            dates:
-              inc.dates && typeof inc.dates === 'object'
-                ? { ...merged.channels[k].dates, ...inc.dates }
-                : merged.channels[k].dates,
+            dates: nextDates,
           };
         }
       }
@@ -535,7 +589,7 @@ export default async function handler(req, res) {
     merged.updated_by = auth.email;
     // Write to both ops_schedule (primary Postgres) & order_schedules.json (fallback mirror)
     await Promise.all([
-      upsertOpsSchedules(supabaseUrl, serviceKey, merged.channels, merged.updated_by, merged.updated_at),
+      upsertOpsSchedules(supabaseUrl, serviceKey, merged.channels, merged.updated_by, merged.updated_at, touchedChannels),
       writeBucketJson(supabaseUrl, serviceKey, SCHEDULES_OBJECT_NAME, {
         sellerflex_dates: merged.sellerflex_dates,
         channels: merged.channels,
@@ -777,7 +831,8 @@ export default async function handler(req, res) {
   if (action === 'oms_process') {
     const channel = ['flex', 'df', 'fc', 'flipkart', 'all'].includes(body.channel) ? body.channel : 'flex';
     const { dates, future_date } = datesToArg(body.dates);
-    const batchId = String(body.batch_id || '').trim();
+    validateFutureDate(future_date);
+    const batchId = validateBatchId(body.batch_id);
     const isDry = Boolean(body.dry_run);
     if (!isDry && !auth.isOwner) {
       return res.status(403).json({ error: 'Only the account owner can run live order processing.' });
@@ -938,4 +993,7 @@ export default async function handler(req, res) {
   }
 
   return res.status(400).json({ error: `Unknown action: ${action}` });
+  } catch (e) {
+    return res.status(e?.http || 500).json({ error: e?.message || 'Internal server error' });
+  }
 }

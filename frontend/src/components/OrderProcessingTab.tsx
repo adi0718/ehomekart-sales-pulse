@@ -24,6 +24,7 @@ import type {
   OpsWorker,
 } from '../types';
 import {
+  fetchLastSyncOkByChannel,
   fetchLatestOrderSyncTime,
   fetchOpsAttentionFromSupabase,
   fetchOpsJobsForOrdersTab,
@@ -265,6 +266,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [attentionItems, setAttentionItems] = useState<OpsAttentionItem[]>([]);
   const [opsSchedules, setOpsSchedules] = useState<OpsScheduleRow[]>([]);
   const [lastOrderSyncAt, setLastOrderSyncAt] = useState<string | null>(null);
+  const [syncOkByChannel, setSyncOkByChannel] = useState<Record<string, string | null>>({});
+  const [realtimeStatus, setRealtimeStatus] = useState<string>('SUBSCRIBED');
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const [busyAttentionId, setBusyAttentionId] = useState<number | null>(null);
   const [selectedOpsRunId, setSelectedOpsRunId] = useState<number | null>(null);
@@ -309,22 +312,35 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   useEffect(() => {
     if (isDemoMode || !session || !supabase) return;
     let mounted = true;
-    Promise.all([
-      fetchOpsRunsForOrdersTab(30, 15),
-      fetchOpsJobsForOrdersTab(30, 15),
-      fetchOpsWorkersFromSupabase(),
-      fetchOpsAttentionFromSupabase('open', 30),
-      fetchOpsSchedulesFromSupabase(),
-      fetchLatestOrderSyncTime(),
-    ]).then(([runs, jobs, workers, attn, scheds, syncAt]) => {
-      if (!mounted) return;
-      setOpsRuns(runs);
-      setOpsJobs(jobs);
-      setOpsWorkers(workers);
-      setAttentionItems(attn);
-      setOpsSchedules(scheds);
-      setLastOrderSyncAt(syncAt);
-    });
+    const refetchOpsSnapshot = () => {
+      Promise.all([
+        fetchOpsRunsForOrdersTab(30, 15),
+        fetchOpsJobsForOrdersTab(30, 15),
+        fetchOpsWorkersFromSupabase(),
+        fetchOpsAttentionFromSupabase('open', 30),
+        fetchOpsSchedulesFromSupabase(),
+        fetchLatestOrderSyncTime(),
+        fetchLastSyncOkByChannel(),
+      ]).then(([runs, jobs, workers, attn, scheds, syncAt, byCh]) => {
+        if (!mounted) return;
+        setOpsRuns(runs);
+        setOpsJobs(jobs);
+        setOpsWorkers(workers);
+        setAttentionItems(attn);
+        setOpsSchedules(scheds);
+        setLastOrderSyncAt(syncAt);
+        setSyncOkByChannel(byCh);
+      });
+    };
+
+    refetchOpsSnapshot();
+
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') {
+        refetchOpsSnapshot();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
 
     const channel = supabase
       .channel('live-ops-dashboard-orders')
@@ -349,6 +365,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             if (row.job_type === 'sync') {
               fetchLatestOrderSyncTime().then((ts) => {
                 if (mounted && ts) setLastOrderSyncAt(ts);
+              });
+              fetchLastSyncOkByChannel().then((byCh) => {
+                if (mounted) setSyncOkByChannel(byCh);
               });
             }
           }
@@ -430,9 +449,12 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (mounted) setRealtimeStatus(status);
+      });
     return () => {
       mounted = false;
+      document.removeEventListener('visibilitychange', onVisChange);
       supabase?.removeChannel(channel);
     };
   }, [isDemoMode, session, loadConfig, onRefreshLogs]);
@@ -590,7 +612,11 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     }
   };
 
-  const persistConfig = (nextCfg: OrderAutomationConfig, toastText?: string) => {
+  const persistConfig = (
+    nextCfg: OrderAutomationConfig,
+    toastText?: string,
+    opts?: { datesOnly?: boolean }
+  ) => {
     const rev = ++configRevRef.current;
     setConfig(nextCfg);
     saveInFlightRef.current += 1;
@@ -598,17 +624,20 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     saveChainRef.current = saveChainRef.current
       .then(async () => {
         if (isDemoMode || !session?.access_token) return;
+        const payloadBody: Record<string, unknown> = {
+          action: 'save_config',
+          sellerflex_dates: nextCfg.sellerflex_dates,
+        };
+        if (!opts?.datesOnly) {
+          payloadBody.channels = nextCfg.channels;
+        }
         const resp = await fetch('/api/order-actions', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${session.access_token}`,
           },
-          body: JSON.stringify({
-            action: 'save_config',
-            sellerflex_dates: nextCfg.sellerflex_dates,
-            channels: nextCfg.channels,
-          }),
+          body: JSON.stringify(payloadBody),
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
@@ -744,48 +773,69 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const canDispatch = onlineWorkers.length > 0 || hasGithubPat;
 
   const syncAgeInfo = useMemo(() => {
-    const latestSyncRun = opsRuns.find(
-      (r) => r.job_type === 'sync' && r.status === 'ok' && r.finished_at
-    );
-    const msA = lastOrderSyncAt ? new Date(lastOrderSyncAt).getTime() : 0;
-    const msB = latestSyncRun?.finished_at ? new Date(latestSyncRun.finished_at).getTime() : 0;
-    const bestMs = Math.max(Number.isNaN(msA) ? 0 : msA, Number.isNaN(msB) ? 0 : msB);
-    if (!bestMs) {
+    const chLabels: Record<string, string> = { oms: 'OMS', flipkart: 'Flipkart', amazon_sc: 'Amazon SC' };
+    const ages: { ch: string; ms: number; ageMin: number }[] = [];
+    for (const ch of ['oms', 'flipkart', 'amazon_sc']) {
+      const ts = syncOkByChannel[ch];
+      const ms = ts ? new Date(ts).getTime() : 0;
+      if (ms > 0 && !Number.isNaN(ms)) {
+        ages.push({ ch, ms, ageMin: Math.max(0, Math.floor((nowTickMs - ms) / 60000)) });
+      }
+    }
+    const fmtAge = (m: number) => (m < 1 ? 'just now' : m < 60 ? `${m}m ago` : `${Math.floor(m / 60)}h ${m % 60}m ago`);
+    const title = ages.length > 0
+      ? ages.map((a) => `${chLabels[a.ch]}: ${fmtAge(a.ageMin)}`).join(' · ')
+      : 'No per-channel sync runs recorded yet';
+
+    let worstMs = 0;
+    if (ages.length > 0) {
+      worstMs = Math.min(...ages.map((a) => a.ms));
+    } else {
+      const latestSyncRun = opsRuns.find((r) => r.job_type === 'sync' && r.status === 'ok' && r.finished_at);
+      const msA = lastOrderSyncAt ? new Date(lastOrderSyncAt).getTime() : 0;
+      const msB = latestSyncRun?.finished_at ? new Date(latestSyncRun.finished_at).getTime() : 0;
+      worstMs = Math.max(Number.isNaN(msA) ? 0 : msA, Number.isNaN(msB) ? 0 : msB);
+    }
+    if (!worstMs) {
       return {
         label: 'Never synced',
+        title,
         cls: 'bg-rose-50 text-rose-700 border-rose-200',
         dot: 'bg-rose-500',
       };
     }
-    const ageMin = Math.max(0, Math.floor((nowTickMs - bestMs) / 60000));
-    const ageText = ageMin < 1 ? 'just now' : ageMin < 60 ? `${ageMin}m ago` : `${Math.floor(ageMin / 60)}h ${ageMin % 60}m ago`;
-    if (ageMin < 10) {
+    const ageMin = Math.max(0, Math.floor((nowTickMs - worstMs) / 60000));
+    const ageText = fmtAge(ageMin);
+    if (ageMin < 35) {
       return {
         label: `Synced ${ageText}`,
+        title,
         cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
         dot: 'bg-emerald-500',
       };
     }
-    if (ageMin <= 40) {
+    if (ageMin <= 75) {
       return {
         label: `Synced ${ageText}`,
+        title,
         cls: 'bg-amber-50 text-amber-800 border-amber-200',
         dot: 'bg-amber-500',
       };
     }
     return {
       label: `Stale sync (${ageText})`,
+      title,
       cls: 'bg-rose-50 text-rose-800 border-rose-200',
       dot: 'bg-rose-500',
     };
-  }, [lastOrderSyncAt, opsRuns, nowTickMs]);
+  }, [syncOkByChannel, lastOrderSyncAt, opsRuns, nowTickMs]);
 
   const portalSessionChips = useMemo(() => {
     const sixHoursMs = 6 * 3600 * 1000;
     const checkPortal = (
       label: string,
       matchKeywords: string[],
-      reloginTarget: PortalReloginTarget
+      reloginTarget: PortalReloginTarget | null
     ) => {
       const openAttn = attentionItems.find(
         (a) =>
@@ -815,7 +865,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       checkPortal('OMSGuru', ['omsguru', 'oms', 'df', 'firstcry', 'fc'], 'omsguru'),
       checkPortal('Seller Flex', ['sellerflex', 'seller flex', 'qnmp'], 'sellerflex'),
       checkPortal('Amazon', ['amazon', 'ads', 'sc'], 'amazon'),
-      checkPortal('Flipkart', ['flipkart', 'fk'], 'omsguru'),
+      checkPortal('Flipkart (Local session)', ['flipkart', 'fk'], null),
     ];
   }, [attentionItems, logs, opsRuns, nowTickMs]);
 
@@ -951,11 +1001,18 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {/* Last Sync Age Chip */}
           <span
+            title={syncAgeInfo.title}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold font-mono-num ${syncAgeInfo.cls}`}
           >
             <span className={`w-2 h-2 rounded-full ${syncAgeInfo.dot}`} />
             {syncAgeInfo.label}
           </span>
+
+          {realtimeStatus !== 'SUBSCRIBED' && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-semibold">
+              Realtime: {realtimeStatus}
+            </span>
+          )}
 
           {/* Worker Health Badge */}
           {onlineWorkers.length > 0 ? (
@@ -995,10 +1052,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   <ShieldCheck className="w-3 h-3 text-emerald-600" />
                 )}
                 <span>{chip.label}</span>
-                {chip.bad && (
+                {chip.bad && chip.reloginTarget && (
                   <button
                     type="button"
-                    onClick={() => onOpenPhoneLogin(chip.reloginTarget)}
+                    onClick={() => onOpenPhoneLogin(chip.reloginTarget!)}
                     className="ml-1 underline font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
                   >
                     Re-login
@@ -1119,7 +1176,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     ...config,
                     sellerflex_dates: { ...config.sellerflex_dates, today: e.target.checked },
                   };
-                  persistConfig(next);
+                  persistConfig(next, undefined, { datesOnly: true });
                 }}
                 className="w-4 h-4 accent-orange-600"
               />
@@ -1138,7 +1195,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     ...config,
                     sellerflex_dates: { ...config.sellerflex_dates, tomorrow: e.target.checked },
                   };
-                  persistConfig(next);
+                  persistConfig(next, undefined, { datesOnly: true });
                 }}
                 className="w-4 h-4 accent-orange-600"
               />
@@ -1158,7 +1215,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                       ...config,
                       sellerflex_dates: { ...config.sellerflex_dates, future: e.target.checked },
                     };
-                    persistConfig(next);
+                    persistConfig(next, undefined, { datesOnly: true });
                   }}
                   className="w-4 h-4 accent-orange-600"
                 />
@@ -1175,7 +1232,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     ...config,
                     sellerflex_dates: { ...config.sellerflex_dates, future_date: e.target.value },
                   };
-                  persistConfig(next);
+                  persistConfig(next, undefined, { datesOnly: true });
                 }}
                 title="Optional specific future date (leave blank for all ready future dates)"
                 className="text-[11px] font-mono-num rounded border border-slate-200 bg-white px-2 py-1 text-slate-700"
@@ -1498,7 +1555,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   )}
                 </div>
                 <p className="text-[11px] text-orange-800">
-                  Note: Picklist will become ready for OMSGuru sync (~1–2 mins).
+                  Pushes picklists to OMSGuru immediately (~2–5s via direct push); if delayed, scheduled runs auto-retry for up to 90 min.
                 </p>
               </div>
             ) : (
