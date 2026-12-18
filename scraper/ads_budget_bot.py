@@ -418,6 +418,43 @@ def ensure_300_results_per_page(page: Page) -> None:
         print("Switched Results per page -> 300")
 
 
+def _get_active_filter_chip_labels(page: Page) -> list[str]:
+    """Return visible active filter chip labels on the Amazon Ads Campaigns toolbar."""
+    try:
+        labels = page.evaluate(
+            """() => {
+              const out = [];
+              const seen = new Set();
+              const candidates = document.querySelectorAll('[data-testid*="chip" i], [data-e2e-id*="chip" i], [class*="FilterChip" i], [class*="filter-chip" i], [role="listitem"]');
+              for (const el of candidates) {
+                const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+                if (!t || t.length > 80) continue;
+                if (!t.includes(':') && !/out of budget|enabled|paused|archived|sponsored|delivery/i.test(t)) continue;
+                if (seen.has(t)) continue;
+                seen.add(t);
+                out.push(t);
+              }
+              return out.slice(0, 12);
+            }"""
+        ) or []
+        return [str(x) for x in labels]
+    except Exception:
+        return []
+
+
+def _wait_for_stable_total(page: Page, max_wait_sec: int = 15) -> int:
+    """Wait until count_visible_rows(page) returns the same value on two reads 3s apart."""
+    deadline = time.time() + max(3, max_wait_sec)
+    prev = count_visible_rows(page)
+    while time.time() < deadline:
+        page.wait_for_timeout(3000)
+        cur = count_visible_rows(page)
+        if cur > 0 and cur == prev:
+            return cur
+        prev = cur
+    return prev
+
+
 def count_visible_rows(page: Page) -> int:
     total_loc = page.get_by_text(re.compile(r"^Total:\s*\d+", re.I)).first
     if total_loc.count() > 0:
@@ -924,6 +961,35 @@ def _recent_boost_cooldown_minutes(cooldown_min: int = 25) -> int | None:
         return None
 
 
+def _last_reset_campaign_count() -> int | None:
+    """Return the max successful non-dry-run reset campaigns_count from the last 7 days."""
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not url or not key:
+        return None
+    try:
+        from supabase import create_client
+
+        client = create_client(url, key)
+        cutoff = (now_ist() - timedelta(days=7)).strftime("%Y-%m-%d")
+        res = (
+            client.table("ads_budget_logs")
+            .select("campaigns_count")
+            .eq("mode", "reset")
+            .eq("status", "success")
+            .eq("dry_run", False)
+            .gte("run_date_ist", cutoff)
+            .order("campaigns_count", desc=True)
+            .limit(1)
+            .execute()
+        )
+        if res.data and res.data[0].get("campaigns_count"):
+            return int(res.data[0]["campaigns_count"])
+        return None
+    except Exception:
+        return None
+
+
 def _has_reset_run_today_ist() -> bool:
     url = os.getenv("SUPABASE_URL", "").strip()
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
@@ -1132,7 +1198,41 @@ def run(
                     )
                     sys.exit(1)
 
-                total = count_visible_rows(page)
+                reset_drop_note = ""
+                if mode == "reset":
+                    chips = _get_active_filter_chip_labels(page)
+                    print(f"[reset] Active filter chips: {chips}")
+                    total = _wait_for_stable_total(page, max_wait_sec=15)
+                    prev_reset = _last_reset_campaign_count()
+                    if prev_reset and total < prev_reset - 5:
+                        print(
+                            f"[RESET_DROP_WARN] Visible count {total} < prior reset max {prev_reset} "
+                            f"(chips={chips}); reloading once to verify..."
+                        )
+                        try:
+                            page.reload(wait_until="domcontentloaded", timeout=35000)
+                            page.wait_for_timeout(2000)
+                            ensure_target_account(page, TARGET_ACCOUNT)
+                            apply_active_enabled_filter(page)
+                            set_out_of_budget_filter(page, enable=False)
+                            page.wait_for_timeout(1500)
+                            ensure_300_results_per_page(page)
+                            chips = _get_active_filter_chip_labels(page)
+                            total = _wait_for_stable_total(page, max_wait_sec=15)
+                            print(f"[reset] After reload: total={total}, chips={chips}")
+                        except Exception as rel_exc:
+                            print(f"[RESET_DROP_WARN] Reload retry failed ({rel_exc})")
+                        if total < prev_reset - 5:
+                            reset_drop_note = f" [WARN: {total} vs prior {prev_reset}; chips={chips}]"
+                            record_attention(
+                                "ads_reset_drop",
+                                channel="amazon_ads",
+                                summary=f"Midnight reset saw {total} enabled campaigns vs prior max {prev_reset}.",
+                                details={"total": total, "prev_max": prev_reset, "chips": chips},
+                                run_id=jr.run_id if jr else None,
+                            )
+                else:
+                    total = count_visible_rows(page)
                 print(f"[{mode}] Matching campaigns visible: {total}")
                 step(jr, "scanned campaigns", {"campaigns": total})
 
@@ -1182,7 +1282,7 @@ def run(
 
                 ist_hhmm = now_ist().strftime("%I:%M %p IST").lstrip("0")
                 msg = (
-                    f"Midnight reset done at {ist_hhmm} — set {total_updated} enabled campaigns to ₹{int(reset_amount)}."
+                    f"Midnight reset done at {ist_hhmm} — set {total_updated} enabled campaigns to ₹{int(reset_amount)}.{reset_drop_note}"
                     if mode == "reset"
                     else f"{rule_label} applied at {ist_hhmm} — boosted {total_updated} out-of-budget campaigns by +{int(boost_pct)}%."
                 )
