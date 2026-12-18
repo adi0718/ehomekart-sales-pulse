@@ -14,6 +14,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import traceback
 from typing import Any
 
@@ -23,8 +24,7 @@ _LOG_TAIL_BUF: deque[str] = deque(maxlen=40)
 _LAST_UNHANDLED_ERR: str = ""
 _EXCEPTHOOK_INSTALLED = False
 _MISSING_TABLE_WARNED = False
-_CACHED_CLIENT: Any | None = None
-_CACHED_CLIENT_KEY: tuple[str, str] | None = None
+_CLIENT_TLS = threading.local()
 
 _SECRET_RE = re.compile(
     r"(Bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9._\-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -111,19 +111,21 @@ def _install_capture_hooks() -> None:
 
 
 def _get_client() -> Any | None:
-    global _CACHED_CLIENT, _CACHED_CLIENT_KEY
     url = os.getenv("SUPABASE_URL", "").strip()
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
         return None
-    if _CACHED_CLIENT is not None and _CACHED_CLIENT_KEY == (url, key):
-        return _CACHED_CLIENT
+    cached_client = getattr(_CLIENT_TLS, "client", None)
+    cached_key = getattr(_CLIENT_TLS, "key", None)
+    if cached_client is not None and cached_key == (url, key):
+        return cached_client
     try:
         from supabase import create_client
 
-        _CACHED_CLIENT = create_client(url, key)
-        _CACHED_CLIENT_KEY = (url, key)
-        return _CACHED_CLIENT
+        client = create_client(url, key)
+        _CLIENT_TLS.client = client
+        _CLIENT_TLS.key = (url, key)
+        return client
     except Exception:
         return None
 

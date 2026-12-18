@@ -204,8 +204,8 @@ def _update_run_row(client: Any, run_id: int | None, fields: dict[str, Any]) -> 
         return
     try:
         client.table("ops_runs").update(fields).eq("id", run_id).execute()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[ops_worker] ops_runs update #{run_id} failed: {exc}", flush=True)
 
 
 def _read_run_row(client: Any, run_id: int | None) -> dict[str, Any] | None:
@@ -215,8 +215,8 @@ def _read_run_row(client: Any, run_id: int | None) -> dict[str, Any] | None:
         res = client.table("ops_runs").select("id,status,progress_json,error_summary").eq("id", run_id).limit(1).execute()
         if res.data and isinstance(res.data[0], dict):
             return res.data[0]
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[ops_worker] ops_runs read #{run_id} failed: {exc}", flush=True)
     return None
 
 

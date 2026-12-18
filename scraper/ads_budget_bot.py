@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -149,10 +150,51 @@ def load_storage_state(session_file: Path) -> str:
 
 def ensure_target_account(page: Page, target_account: str = TARGET_ACCOUNT) -> None:
     """Ensure top-right Amazon Ads account switcher is set to 'ehomekart AMS'."""
-    switcher = page.locator("header button, nav button").filter(
-        has_text=re.compile(r"eHomeKart|Sponsored ads", re.I)
-    ).first
-    switcher.wait_for(state="visible", timeout=25000)
+    switcher = page.locator(
+        "header button, nav button, [role='banner'] button, header [role='button'], nav [role='button']"
+    ).filter(has_text=re.compile(r"eHomeKart|Sponsored ads", re.I)).first
+
+    try:
+        switcher.wait_for(state="visible", timeout=25000)
+    except PlaywrightTimeoutError:
+        try:
+            body_txt = page.locator("body").inner_text(timeout=5000)
+        except Exception:
+            body_txt = ""
+        if re.search(r"payment\s+fail(?:ure|ed)|out\s+of\s+balance|insufficient\s+balance|billing\s+issue", body_txt, re.I):
+            print("[BILLING_ALERT] Payment/balance issue text visible while waiting for Ads account switcher.")
+        try:
+            page.reload(wait_until="domcontentloaded", timeout=35000)
+        except Exception:
+            pass
+        try:
+            switcher.wait_for(state="visible", timeout=25000)
+        except PlaywrightTimeoutError as exc:
+            has_entity = "entityId=ENTITY24TMYB3OTLG91" in (page.url or "")
+            has_grid_or_filter = (
+                page.locator('button:has-text("Filter by")').count() > 0
+                or page.locator('[role="grid"]').count() > 0
+            )
+            if has_entity and has_grid_or_filter:
+                print(
+                    f"[WARN] Account switcher not visible, but entityId=ENTITY24TMYB3OTLG91 & campaign grid/filter are present ({page.url}); continuing."
+                )
+                return
+            shot_dir = ROOT_DIR / "Data_and_CSVs"
+            shot_dir.mkdir(parents=True, exist_ok=True)
+            shot_path = shot_dir / "ads_switcher_timeout.png"
+            try:
+                page.screenshot(path=str(shot_path), full_page=False)
+            except Exception:
+                pass
+            try:
+                pg_title = page.title()
+            except Exception:
+                pg_title = ""
+            raise RuntimeError(
+                f"Account switcher timeout on url={page.url} title={pg_title!r}: {exc}"
+            ) from exc
+
     if target_account.lower() in switcher.inner_text().lower():
         print(f"Account verified: {target_account}")
         return
