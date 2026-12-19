@@ -19,8 +19,9 @@ interface OrdersJobHistoryProps {
   busyCancelId?: number | null;
 }
 
-type ChannelFilter = 'all' | 'sellerflex' | 'flex' | 'df' | 'fc' | 'flipkart' | 'ads';
+type ChannelFilter = 'all' | 'sellerflex' | 'flex' | 'df' | 'fc' | 'flipkart';
 type StatusFilter = 'all' | 'active' | 'ok' | 'partial' | 'error' | 'missed';
+type LogCategoryTab = 'orders' | 'syncs';
 
 function formatDur(startIso: string | null, endIso: string | null): string {
   if (!startIso) return '—';
@@ -107,9 +108,9 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
   onCancelJob,
   busyCancelId,
 }) => {
+  const [logCategory, setLogCategory] = useState<LogCategoryTab>('orders');
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [hideRoutineSyncs, setHideRoutineSyncs] = useState<boolean>(true);
 
   const runByJobId = useMemo(() => {
     const map = new Map<number, OpsRun>();
@@ -124,14 +125,19 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
   const filteredJobs = useMemo(() => {
     return jobs
       .filter((j) => {
-        if (hideRoutineSyncs && j.type === 'sync' && j.source === 'schedule') return false;
+        // Ads logs belong exclusively on the Ads Bot tab, never in Orders
+        if (j.type === 'ads') return false;
+        if (logCategory === 'orders') {
+          if (j.type !== 'pick' && j.type !== 'process') return false;
+        } else {
+          if (j.type !== 'sync' && j.type !== 'scan') return false;
+        }
         const ch = (j.channel || '').toLowerCase();
         if (channelFilter === 'sellerflex' && ch !== 'sellerflex' && j.type !== 'pick') return false;
         if (channelFilter === 'flex' && ch !== 'flex') return false;
         if (channelFilter === 'df' && ch !== 'df') return false;
         if (channelFilter === 'fc' && ch !== 'fc') return false;
         if (channelFilter === 'flipkart' && ch !== 'flipkart') return false;
-        if (channelFilter === 'ads' && j.type !== 'ads') return false;
 
         if (statusFilter === 'active' && !['queued', 'running'].includes(j.status)) return false;
         if (statusFilter === 'ok' && j.status !== 'ok') return false;
@@ -141,7 +147,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
         return true;
       })
       .slice(0, 20);
-  }, [jobs, hideRoutineSyncs, channelFilter, statusFilter]);
+  }, [jobs, logCategory, channelFilter, statusFilter]);
 
   return (
     <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
@@ -157,15 +163,27 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={hideRoutineSyncs}
-              onChange={(e) => setHideRoutineSyncs(e.target.checked)}
-              className="w-3.5 h-3.5 accent-blue-600"
-            />
-            <span>Hide routine syncs</span>
-          </label>
+          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-semibold">
+            {(
+              [
+                ['orders', 'Order Processing'],
+                ['syncs', 'Sync Logs'],
+              ] as [LogCategoryTab, string][]
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setLogCategory(k)}
+                className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                  logCategory === k
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
 
           <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium overflow-x-auto max-w-full">
             {(
@@ -176,7 +194,6 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                 ['df', 'DF'],
                 ['fc', 'FirstCry'],
                 ['flipkart', 'Flipkart'],
-                ['ads', 'Ads'],
               ] as [ChannelFilter, string][]
             ).map(([k, lbl]) => (
               <button
