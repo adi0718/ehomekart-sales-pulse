@@ -566,7 +566,14 @@ def _audit_and_recover_docs(
                         filter_firstcry_invoices(em_p)
                     if ("invoice" in em_low or "packing_slip" in em_low) and "label" not in em_low:
                         compact_orphan_invoice_pages(em_p)
-                    dest_p = by_ch_dir / em_p.name
+                    safe_batch = re.sub(r"[^A-Za-z0-9_-]+", "_", (batch_name or "").strip()).strip("_")
+                    base_stem = f"{em_p.stem}_{safe_batch}" if (safe_batch and safe_batch not in em_p.stem) else em_p.stem
+                    dest_p = by_ch_dir / f"{base_stem}{em_p.suffix}"
+                    if dest_p.exists():
+                        suffix_idx = 2
+                        while (by_ch_dir / f"{base_stem}_{suffix_idx}{em_p.suffix}").exists():
+                            suffix_idx += 1
+                        dest_p = by_ch_dir / f"{base_stem}_{suffix_idx}{em_p.suffix}"
                     os.replace(str(em_p), str(dest_p))
                     moved_paths.append(dest_p)
                 delta_info["emitted_files"] = moved_paths
