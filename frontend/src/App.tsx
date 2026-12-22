@@ -64,8 +64,12 @@ export function App() {
   const [unmappedOnly, setUnmappedOnly] = useState(false);
   const [statusMode, setStatusMode] = useState<StatusFilterMode>('active');
   const [theme, setTheme] = useState<DashboardTheme>(() => {
-    const saved = localStorage.getItem('ehomekart_theme') as DashboardTheme | null;
-    return saved || 'cloud';
+    const saved = localStorage.getItem('ehomekart_theme');
+    if (saved === 'ivory' || saved === 'linen' || saved === 'sage' || saved === 'espresso') {
+      return saved;
+    }
+    if (saved === 'midnight') return 'espresso';
+    return 'ivory';
   });
   const [editingSku, setEditingSku] = useState<SkuCatalogItem | null>(null);
   const [phoneLoginOpen, setPhoneLoginOpen] = useState(false);

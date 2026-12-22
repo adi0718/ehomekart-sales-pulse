@@ -15,7 +15,7 @@ import {
 import type { DashboardTab, DateRangePreset, StatusFilterMode } from '../types';
 import { formatRelativeTime, getNextSyncLabel, shortChannelLabel } from '../lib/formatters';
 
-export type DashboardTheme = 'cloud' | 'midnight' | 'emerald' | 'ivory';
+export type DashboardTheme = 'ivory' | 'linen' | 'sage' | 'espresso';
 
 interface ChannelOption {
   name: string;
@@ -312,10 +312,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   aria-label="Theme"
                   className="bg-transparent text-[11px] font-medium text-slate-700 focus:outline-none cursor-pointer"
                 >
-                  <option value="cloud">Cloud Light</option>
-                  <option value="midnight">Midnight Slate</option>
-                  <option value="emerald">Emerald Ledger</option>
                   <option value="ivory">Warm Ivory</option>
+                  <option value="linen">Sandstone Linen</option>
+                  <option value="sage">Warm Sage</option>
+                  <option value="espresso">Dark Espresso</option>
                 </select>
               </div>
 
@@ -394,10 +394,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       }}
                       className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-800"
                     >
-                      <option value="cloud">Cloud Light</option>
-                      <option value="midnight">Midnight Slate</option>
-                      <option value="emerald">Emerald Ledger</option>
                       <option value="ivory">Warm Ivory</option>
+                      <option value="linen">Sandstone Linen</option>
+                      <option value="sage">Warm Sage</option>
+                      <option value="espresso">Dark Espresso</option>
                     </select>
                   </div>
 
