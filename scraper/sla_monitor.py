@@ -145,30 +145,23 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
             continue
         odt = parse_cpt_datetime(str(r.get("order_date") or ""))
         sla_dt = parse_cpt_datetime(str(r.get("sla_date") or ""))
-        # Prefer explicit `sla_date` from OMSGuru/platform when present; otherwise use CPT heuristic.
-        cpt_at = sla_dt
+        sub_id = str(r.get("channel_sub_order_id") or "")
+        is_portal_row = sub_id.startswith("AMZSC_") or sub_id.startswith("FKSC_")
+        # Use ONLY real `sla_date` from OMSGuru / platform — never fabricate a fake CPT
+        # for brand-new Amazon SC / Flipkart orders that haven't entered Flex / OMS yet.
+        cpt_at = None if is_portal_row else sla_dt
         mins_left: int | None = None
-        if cpt_at is None and odt is not None:
-            if ch == "FLEX" and odt.date() == now.date():
-                # Round up next standard CPT cutoff (14:00, 15:00, 16:00, 16:30)
-                for hh, mm in ((14, 0), (15, 0), (16, 0), (16, 30)):
-                    cand = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-                    if cand >= odt:
-                        cpt_at = cand
-                        break
-            elif ch in ("DF", "FC", "FK") and odt.date() == now.date():
-                cpt_at = now.replace(hour=17, minute=0, second=0, microsecond=0)
         if cpt_at is not None:
             mins_left = int((cpt_at - now).total_seconds() // 60)
 
         is_actionable = status.lower() in ("new", "pending", "upcoming", "unprocessed", "")
-        sub_id = str(r.get("channel_sub_order_id") or "")
-        is_portal_row = sub_id.startswith("AMZSC_") or sub_id.startswith("FKSC_")
         plat_status = portal_status_by_oid.get(oid) or (
             ("SC: " if sub_id.startswith("AMZSC_") else "FK: ") + (status or "Pending")
             if is_portal_row
             else "OMS only"
         )
+        is_urgent = is_actionable and mins_left is not None and -60 <= mins_left <= 10
+        is_warning = is_actionable and mins_left is not None and 10 < mins_left <= 15
         item = {
             "order_id": oid,
             "sub_order_id": sub_id,
@@ -176,21 +169,22 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
             "channel_name": str(r.get("channel_name") or ""),
             "sku": str(r.get("product_sku_code") or r.get("listing_sku_code") or r.get("channel_sku_raw") or ""),
             "qty": int(r.get("qty") or 1),
-            "oms_status": "Not in OMS" if is_portal_row else (status or "New"),
+            "oms_status": "Pending" if is_portal_row else (status or "New"),
             "platform_status": plat_status,
             "picklist_id": picklist_by_oid.get(oid, ""),
             "invoice_number": str(r.get("invoice_number") or ""),
             "order_date": odt.isoformat() if odt else "",
             "cpt_at": cpt_at.isoformat() if cpt_at else "",
             "mins_left": mins_left,
-            "urgent": is_actionable and mins_left is not None and mins_left <= 10,
-            "warning": is_actionable and mins_left is not None and 10 < mins_left <= 15,
+            "sla_pending": cpt_at is None,
+            "urgent": is_urgent,
+            "warning": is_warning,
         }
         items.append(item)
         if fire_alarms and is_actionable:
-            if mins_left is not None and mins_left <= 10:
+            if is_urgent:
                 urgent_10m.append(item)
-            elif mins_left is not None and 10 < mins_left <= 15:
+            elif is_warning:
                 warn_15m.append(item)
 
     items.sort(key=lambda x: (x["mins_left"] is None, x["mins_left"] if x["mins_left"] is not None else 99999, x["channel"]))

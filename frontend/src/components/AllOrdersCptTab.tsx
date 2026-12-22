@@ -25,6 +25,7 @@ export interface CptOrderItem {
   order_date: string;
   cpt_at: string;
   mins_left: number | null;
+  sla_pending?: boolean;
   urgent: boolean;
   warning: boolean;
 }
@@ -372,7 +373,9 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                             {o.mins_left <= 0 ? 'DUE' : `${o.mins_left}m left`}
                           </span>
                         ) : (
-                          <span className="text-slate-400">{o.order_date ? formatIstTime(o.order_date) : '—'}</span>
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-medium">
+                            Pending
+                          </span>
                         )}
                       </td>
                       <td className="px-2.5 py-2 text-slate-600">{o.platform_status}</td>
