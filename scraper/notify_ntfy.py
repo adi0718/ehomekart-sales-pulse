@@ -105,66 +105,77 @@ def _build_card_html(
   body {{
     background: #F1F5F9;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "DejaVu Sans", sans-serif;
-    padding: 16px;
-    width: 600px;
+    padding: 8px;
+    width: 860px;
+    height: 360px;
+    display: flex;
+    align-items: stretch;
   }}
   .card {{
     background: #FFFFFF;
-    border-radius: 16px;
+    border-radius: 14px;
     border: 1px solid #E2E8F0;
     border-top: 6px solid {pal['accent']};
     overflow: hidden;
-    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
   }}
   .head {{
-    padding: 18px 20px 14px;
+    padding: 12px 18px 8px;
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
+    align-items: center;
     gap: 12px;
     border-bottom: 1px solid #F1F5F9;
   }}
   .brand {{
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
     letter-spacing: 0.08em;
     color: #64748B;
     text-transform: uppercase;
-    margin-bottom: 4px;
+    margin-bottom: 2px;
   }}
   .title {{
     font-size: 20px;
     font-weight: 800;
     color: #0F172A;
-    line-height: 1.25;
+    line-height: 1.2;
   }}
   .sub {{
     font-size: 12px;
     color: #64748B;
-    margin-top: 4px;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 660px;
   }}
   .pill {{
     background: {pal['pill_bg']};
     color: {pal['pill_fg']};
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 800;
-    padding: 5px 10px;
+    padding: 5px 12px;
     border-radius: 999px;
     white-space: nowrap;
+    flex-shrink: 0;
   }}
   .metrics {{
     display: grid;
     grid-template-columns: repeat({max(1, len(metrics_list))}, 1fr);
     gap: 10px;
-    padding: 14px 20px;
+    padding: 9px 18px;
     background: #F8FAFC;
     border-bottom: 1px solid #F1F5F9;
   }}
   .metric {{
     background: #FFFFFF;
     border: 1px solid #E2E8F0;
-    border-radius: 10px;
-    padding: 10px 12px;
+    border-radius: 9px;
+    padding: 7px 12px;
   }}
   .metric-label {{
     font-size: 11px;
@@ -172,43 +183,53 @@ def _build_card_html(
     color: #64748B;
   }}
   .metric-val {{
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 800;
     color: #0F172A;
-    margin-top: 2px;
+    margin-top: 1px;
     font-variant-numeric: tabular-nums;
   }}
   .rows {{
-    padding: 10px 20px;
+    padding: 6px 18px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
   }}
   .row {{
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 8px 0;
+    padding: 4px 0;
     border-bottom: 1px solid #F1F5F9;
-    gap: 10px;
+    gap: 12px;
   }}
   .row:last-child {{ border-bottom: none; }}
-  .row-left {{ display: flex; align-items: center; gap: 8px; min-width: 0; }}
-  .row-title {{ font-size: 13px; font-weight: 700; color: #1E293B; }}
+  .row-left {{ display: flex; align-items: center; gap: 7px; min-width: 0; }}
+  .row-title {{ font-size: 13px; font-weight: 700; color: #1E293B; white-space: nowrap; }}
   .row-tag {{
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 600;
     color: #475569;
     background: #F1F5F9;
-    padding: 2px 7px;
-    border-radius: 6px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    white-space: nowrap;
   }}
   .row-right {{
     font-size: 13px;
     font-weight: 700;
     color: #0F172A;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+    max-width: 480px;
     font-variant-numeric: tabular-nums;
   }}
   .foot-bar {{
-    padding: 10px 20px 14px;
+    padding: 7px 18px 9px;
     background: #F8FAFC;
     border-top: 1px solid #F1F5F9;
     display: flex;
@@ -248,7 +269,7 @@ def _render_png_with_playwright(html_content: str, out_path: Path) -> bool:
 
         with sync_playwright() as p:
             browser = launch_chromium(p, headless=True)
-            page = browser.new_page(viewport={"width": 640, "height": 800}, device_scale_factor=2)
+            page = browser.new_page(viewport={"width": 860, "height": 360}, device_scale_factor=2)
             page.set_content(html_content, wait_until="load")
             page.locator("body").screenshot(path=str(out_path))
             browser.close()
@@ -286,42 +307,65 @@ def _render_png_with_pillow(
             return ImageFont.load_default()
 
         metrics_list = list(metrics)[:4]
-        rows_list = list(rows)[:8]
-        width = 760
-        height = 175 + (95 if metrics_list else 0) + max(1, len(rows_list)) * 42 + 60
-        img = Image.new("RGB", (width, height), "#FFFFFF")
+        rows_list = list(rows)[:5]
+        # Fixed ~2.39:1 wide landscape canvas so Android ntfy feed previews NEVER crop top/bottom
+        width = 860
+        height = 360
+        img = Image.new("RGB", (width, height), "#F1F5F9")
         draw = ImageDraw.Draw(img)
         pal = STATUS_PALETTE.get(status, STATUS_PALETTE["info"])
 
-        draw.rectangle([0, 0, width, 12], fill=pal["accent"])
-        f_title = _load_font(26, bold=True)
-        f_sub = _load_font(16, bold=False)
-        f_bold = _load_font(18, bold=True)
-        f_small = _load_font(14, bold=False)
+        draw.rounded_rectangle([8, 8, width - 8, height - 8], radius=14, fill="#FFFFFF", outline="#E2E8F0", width=1)
+        draw.rounded_rectangle([8, 8, width - 8, 16], radius=4, fill=pal["accent"])
 
-        draw.text((28, 30), "EHOMEKART OPS PULSE", fill="#64748B", font=f_small)
-        draw.text((28, 54), title, fill="#0F172A", font=f_title)
-        draw.text((28, 90), subtitle, fill="#475569", font=f_sub)
+        f_brand = _load_font(12, bold=True)
+        f_title = _load_font(23, bold=True)
+        f_sub = _load_font(14, bold=False)
+        f_val = _load_font(22, bold=True)
+        f_row = _load_font(15, bold=False)
+        f_row_b = _load_font(15, bold=True)
+        f_small = _load_font(13, bold=False)
 
-        y = 136
+        draw.text((28, 24), "EHOMEKART OPS PULSE", fill="#64748B", font=f_brand)
+        draw.text((28, 42), title[:48], fill="#0F172A", font=f_title)
+        draw.text((28, 72), subtitle[:78], fill="#475569", font=f_sub)
+
+        pill_txt = pal["pill_text"]
+        pill_w = max(78, len(pill_txt) * 10 + 26)
+        draw.rounded_rectangle([width - 28 - pill_w, 34, width - 28, 68], radius=17, fill=pal["pill_bg"])
+        draw.text((width - 28 - pill_w // 2, 51), pill_txt, fill=pal["pill_fg"], font=f_brand, anchor="mm")
+
+        y = 100
+        draw.line([(10, y), (width - 10, y)], fill="#F1F5F9", width=1)
+        y += 10
         if metrics_list:
             col_w = (width - 56 - 12 * (len(metrics_list) - 1)) // len(metrics_list)
             for idx, (k, v) in enumerate(metrics_list):
                 x0 = 28 + idx * (col_w + 12)
-                draw.rounded_rectangle([x0, y, x0 + col_w, y + 76], radius=10, fill="#F8FAFC", outline="#E2E8F0")
-                draw.text((x0 + 14, y + 12), k, fill="#64748B", font=f_small)
-                draw.text((x0 + 14, y + 36), v, fill="#0F172A", font=f_bold)
-            y += 98
+                draw.rounded_rectangle([x0, y, x0 + col_w, y + 66], radius=10, fill="#F8FAFC", outline="#E2E8F0")
+                draw.text((x0 + 14, y + 10), k[:22], fill="#64748B", font=f_small)
+                draw.text((x0 + 14, y + 32), str(v)[:20], fill="#0F172A", font=f_val)
+            y += 78
 
+        # Dynamically space rows to fit cleanly above footer bar (y=316)
+        avail_h = max(32, 312 - y)
+        n_rows = max(1, len(rows_list))
+        row_step = min(38, max(24, avail_h // n_rows))
+        row_y = y + max(0, (avail_h - row_step * len(rows_list)) // 2)
         for lbl, tag, val in rows_list:
             left = f"{lbl}  [{tag}]" if tag else lbl
-            draw.text((28, y), left[:52], fill="#1E293B", font=f_sub)
-            draw.text((width - 200, y), val[:22], fill="#0F172A", font=f_bold)
-            draw.line([(28, y + 32), (width - 28, y + 32)], fill="#F1F5F9", width=1)
-            y += 42
+            draw.text((28, row_y + 4), left[:48], fill="#1E293B", font=f_row)
+            draw.text((width - 28, row_y + 4), str(val)[:54], fill="#0F172A", font=f_row_b, anchor="ra")
+            if row_step >= 26:
+                draw.line([(28, row_y + row_step - 2), (width - 28, row_y + row_step - 2)], fill="#F1F5F9", width=1)
+            row_y += row_step
 
-        if footer:
-            draw.text((28, height - 36), footer[:85], fill="#475569", font=f_small)
+        draw.line([(10, 318), (width - 10, 318)], fill="#F1F5F9", width=1)
+        foot_left = (footer or "Automated Cloud Bot")[:70]
+        draw.text((28, 334), foot_left, fill="#334155", font=f_small, anchor="lm")
+        from datetime import datetime, timedelta, timezone
+        ts_str = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%d %b %Y · %I:%M %p IST")
+        draw.text((width - 28, 334), ts_str, fill="#64748B", font=f_small, anchor="rm")
 
         img.save(out_path, format="PNG")
         return True
