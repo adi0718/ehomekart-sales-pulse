@@ -51,6 +51,7 @@ export interface PrintQueueManifest {
 
 interface OrdersPrintQueueProps {
   session: Session | null;
+  onCountChange?: (count: number) => void;
 }
 
 const CHANNEL_BADGE: Record<string, string> = {
@@ -72,7 +73,7 @@ function filesForItem(item: PrintQueueItem): string[] {
   return out;
 }
 
-export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session }) => {
+export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onCountChange }) => {
   const todayIst = useMemo(() => getIstDateStr(new Date()), []);
   const [dateStr, setDateStr] = useState<string>(todayIst);
   const [manifest, setManifest] = useState<PrintQueueManifest | null>(null);
@@ -97,6 +98,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session }) =
       const data = await resp.json();
       const m = (data?.manifest || null) as PrintQueueManifest | null;
       setManifest(m);
+      onCountChange?.(m?.summary?.item_count ?? 0);
       if (m?.items) {
         const validSet = new Set(m.items.map((it) => it.id));
         setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
@@ -110,7 +112,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session }) =
     } finally {
       setLoading(false);
     }
-  }, [dateStr, selectedPrinter, session?.access_token]);
+  }, [dateStr, onCountChange, selectedPrinter, session?.access_token]);
 
   useEffect(() => {
     loadManifest();

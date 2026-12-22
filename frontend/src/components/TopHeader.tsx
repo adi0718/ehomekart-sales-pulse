@@ -7,6 +7,7 @@ import {
   Palette,
   BarChart3,
   PackageCheck,
+  Printer,
   Zap,
   MoreHorizontal,
   ShieldCheck,
@@ -25,6 +26,7 @@ interface TopHeaderProps {
   activeTab: DashboardTab;
   onTabChange: (tab: DashboardTab) => void;
   orderLogsTodayCount?: number;
+  printQueueCount?: number;
   adsLogsTodayCount?: number;
   lastSyncedAt: string | null;
   datePreset: DateRangePreset;
@@ -58,6 +60,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   activeTab,
   onTabChange,
   orderLogsTodayCount = 0,
+  printQueueCount = 0,
   adsLogsTodayCount = 0,
   lastSyncedAt,
   datePreset,
@@ -170,6 +173,23 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 {orderLogsTodayCount > 0 && (
                   <span className="px-1.5 py-0.2 rounded-full bg-teal-100 text-teal-700 text-[9px] font-mono-num">
                     {orderLogsTodayCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => onTabChange('print')}
+                className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                  activeTab === 'print'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Printer className="w-3 h-3 text-indigo-600" />
+                <span>Print</span>
+                {printQueueCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-700 text-[9px] font-mono-num">
+                    {printQueueCount}
                   </span>
                 )}
               </button>

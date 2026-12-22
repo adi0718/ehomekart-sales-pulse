@@ -22,6 +22,7 @@ import { SkuTable } from './components/SkuTable';
 import { SkuModal } from './components/SkuModal';
 import { AdsBudgetLogTab } from './components/AdsBudgetLogTab';
 import { OrderProcessingTab } from './components/OrderProcessingTab';
+import { OrdersPrintQueue } from './components/OrdersPrintQueue';
 import { isOrderProcessingLog } from './lib/logFilters';
 import { AmazonSessionModal, type PortalReloginTarget } from './components/AmazonSessionModal';
 import { AccessRequestsModal, type AccessRequestEntry } from './components/AccessRequestsModal';
@@ -40,6 +41,7 @@ export function App() {
   const [orders, setOrders] = useState<OmsOrder[]>([]);
   const [adsLogs, setAdsLogs] = useState<AdsBudgetLog[]>([]);
   const [activeTab, setActiveTab] = useState<DashboardTab>('sales');
+  const [printQueueCount, setPrintQueueCount] = useState<number>(0);
   const [profitUnlocked, setProfitUnlocked] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem('ehk_profit_unlocked') === 'true';
@@ -512,6 +514,33 @@ export function App() {
     return <AuthGate onEnterDemoMode={() => setDemoMode(true)} externalError={authError} />;
   }
 
+  useEffect(() => {
+    if (demoMode || !session?.access_token) return;
+    let cancelled = false;
+    const fetchPrintCount = async () => {
+      try {
+        const todayStr = getIstDateString(new Date());
+        const resp = await fetch(
+          `/api/order-actions?print_queue=1&date=${encodeURIComponent(todayStr)}`,
+          { headers: { Authorization: `Bearer ${session.access_token}` }, cache: 'no-store' }
+        );
+        if (!resp.ok || cancelled) return;
+        const data = await resp.json();
+        if (!cancelled) {
+          setPrintQueueCount(Number(data?.manifest?.summary?.item_count ?? 0));
+        }
+      } catch {
+        // ignore transient errors on badge poll
+      }
+    };
+    fetchPrintCount();
+    const timer = window.setInterval(fetchPrintCount, 60000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [demoMode, session?.access_token]);
+
   const pendingAccessCount = accessRequests.filter((r) => r.status === 'pending').length;
   const canViewProfit = (demoMode || isOwner) && profitUnlocked;
 
@@ -522,6 +551,7 @@ export function App() {
         onTabChange={setActiveTab}
         onToggleProfitLock={toggleProfitUnlocked}
         orderLogsTodayCount={orderLogsTodayCount}
+        printQueueCount={printQueueCount}
         adsLogsTodayCount={adsLogsTodayCount}
         lastSyncedAt={lastSyncedAt}
         datePreset={datePreset}
@@ -600,6 +630,11 @@ export function App() {
               setPhoneLoginOpen(true);
             }}
             onRefreshLogs={refreshAdsLogsOnly}
+          />
+        ) : activeTab === 'print' ? (
+          <OrdersPrintQueue
+            session={session}
+            onCountChange={setPrintQueueCount}
           />
         ) : activeTab === 'ads' ? (
           <AdsBudgetLogTab

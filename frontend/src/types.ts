@@ -180,6 +180,6 @@ export interface OpsAttentionItem {
   handled_by: string;
 }
 
-export type DashboardTab = 'sales' | 'orders' | 'ads';
+export type DashboardTab = 'sales' | 'orders' | 'print' | 'ads';
 export type DateRangePreset = 'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom';
 export type StatusFilterMode = 'active' | 'all';
