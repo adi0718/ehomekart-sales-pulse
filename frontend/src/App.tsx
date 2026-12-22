@@ -124,7 +124,7 @@ export function App() {
   const refreshAdsLogsOnly = useCallback(async () => {
     if (!supabase || demoMode || !session) return;
     try {
-      const fetchedAdsLogs = await fetchAdsBudgetLogsFromSupabase();
+      const fetchedAdsLogs = await fetchAdsBudgetLogsFromSupabase(500);
       setAdsLogs(fetchedAdsLogs);
     } catch {
       // Keep polling silently without flashing error banner
@@ -133,24 +133,72 @@ export function App() {
 
   const loadFromSupabase = useCallback(async () => {
     if (!supabase) return;
-    setIsLoading(true);
-    setErrorBanner(null);
+    const SKU_CACHE_KEY = 'ehk_sku_cache_v1';
+    const ORDERS_CACHE_KEY = 'ehk_orders_fast_v1';
+
+    // Paint instantly from cached SKUs + recent orders when available
+    let usedCache = false;
     try {
-      const [fetchedOrders, fetchedSkus, fetchedAdsLogs] = await Promise.all([
-        fetchOrdersFromSupabase(),
+      const cachedSkus = localStorage.getItem(SKU_CACHE_KEY);
+      if (cachedSkus) {
+        const parsed = JSON.parse(cachedSkus) as SkuCatalogItem[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const skuMap: Record<string, SkuCatalogItem> = { ...SEEDED_SKUS };
+          for (const s of parsed) skuMap[s.product_sku_code] = s;
+          setSkuCatalog(skuMap);
+        }
+      }
+      const cachedOrders = localStorage.getItem(ORDERS_CACHE_KEY);
+      if (cachedOrders) {
+        const parsed = JSON.parse(cachedOrders) as OmsOrder[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setOrders(parsed);
+          usedCache = true;
+        }
+      }
+    } catch {
+      // ignore cache errors
+    }
+
+    if (!usedCache) setIsLoading(true);
+    setErrorBanner(null);
+
+    try {
+      // Stage 1: Fast boot (last 2 days + trimmed logs) so Today / Orders render in ~1s
+      const [recentOrders, fetchedSkus, fastAdsLogs] = await Promise.all([
+        fetchOrdersFromSupabase(2),
         fetchSkuCatalogFromSupabase(),
-        fetchAdsBudgetLogsFromSupabase(),
+        fetchAdsBudgetLogsFromSupabase(120),
       ]);
-      setOrders(fetchedOrders);
-      setAdsLogs(fetchedAdsLogs);
+      setOrders(recentOrders);
+      setAdsLogs(fastAdsLogs);
       const skuMap: Record<string, SkuCatalogItem> = { ...SEEDED_SKUS };
       for (const s of fetchedSkus) {
         skuMap[s.product_sku_code] = s;
       }
       setSkuCatalog(skuMap);
+      try {
+        localStorage.setItem(SKU_CACHE_KEY, JSON.stringify(fetchedSkus));
+        localStorage.setItem(ORDERS_CACHE_KEY, JSON.stringify(recentOrders.slice(0, 400)));
+      } catch {
+        // ignore quota errors
+      }
+      setIsLoading(false);
+
+      // Stage 2: Backfill full 62d order history & 500 logs silently in background
+      Promise.all([
+        fetchOrdersFromSupabase(62),
+        fetchAdsBudgetLogsFromSupabase(500),
+      ])
+        .then(([fullOrders, fullLogs]) => {
+          setOrders(fullOrders);
+          setAdsLogs(fullLogs);
+        })
+        .catch(() => {
+          // Keep Stage 1 data live if background backfill hits a transient blip
+        });
     } catch (err: unknown) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to fetch from Supabase');
-    } finally {
       setIsLoading(false);
     }
   }, []);

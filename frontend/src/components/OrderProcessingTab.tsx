@@ -1614,23 +1614,25 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   {/* Live CPT-Wise Breakdown (from oms_orders.sla_date) */}
                   {cptByChannel[meta.key].length > 0 && (
                     <div className="rounded-lg border border-slate-200 overflow-hidden text-[11px] font-mono-num">
-                      <div className="grid grid-cols-4 px-2 py-1 bg-slate-50 text-[10px] font-sans font-semibold text-slate-500 border-b border-slate-200">
+                      <div className="grid grid-cols-5 px-2 py-1 bg-slate-50 text-[10px] font-sans font-semibold text-slate-500 border-b border-slate-200">
                         <span>CPT</span>
                         <span className="text-right">New</span>
                         <span className="text-right">Done</span>
+                        <span className="text-right">Can</span>
                         <span className="text-right">Tot</span>
                       </div>
                       <div className="divide-y divide-slate-100">
                         {cptByChannel[meta.key].map((r) => (
                           <div
                             key={r.key}
-                            className={`grid grid-cols-4 px-2 py-1 items-center ${
+                            className={`grid grid-cols-5 px-2 py-1 items-center ${
                               r.alert ? 'bg-rose-50/80 text-rose-700 font-bold' : 'text-slate-700'
                             }`}
                           >
                             <span className="font-sans truncate">{r.label}</span>
                             <span className="text-right">{r.newCnt}</span>
                             <span className="text-right text-slate-500 font-normal">{r.doneCnt}</span>
+                            <span className="text-right text-amber-700 font-normal">{r.cancelCnt}</span>
                             <span className="text-right font-semibold">{r.total}</span>
                           </div>
                         ))}

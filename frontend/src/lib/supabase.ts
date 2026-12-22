@@ -94,13 +94,13 @@ export async function uploadSkuImage(skuCode: string, file: File): Promise<strin
   return data.publicUrl;
 }
 
-export async function fetchAdsBudgetLogsFromSupabase(): Promise<AdsBudgetLog[]> {
+export async function fetchAdsBudgetLogsFromSupabase(limit = 500): Promise<AdsBudgetLog[]> {
   if (!supabase) return [];
   const { data, error } = await supabase
     .from('ads_budget_logs')
     .select('*')
     .order('run_at', { ascending: false })
-    .limit(500);
+    .limit(limit);
 
   if (error) {
     console.warn('Could not load ads_budget_logs:', error.message);
