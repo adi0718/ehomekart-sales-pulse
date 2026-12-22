@@ -93,6 +93,8 @@ function summarizeRunResult(job: OpsJob, run: OpsRun | undefined): string {
     if (job.params?.pending_sync) {
       const attempt = Number(job.params?.retry_attempt || 1);
       parts.push(`Auto-retrying every 5m (#${attempt})`);
+    } else if (typeof prog.skipped === 'number' && prog.skipped > 0) {
+      parts.push(`${prog.skipped} skipped`);
     } else if (typeof prog.new === 'number' && prog.new > 0) {
       parts.push('Check OMSGuru / Retry');
     } else {
