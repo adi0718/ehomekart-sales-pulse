@@ -180,6 +180,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   // Per-column filters + global search + sort
   const [chFilter, setChFilter] = useState<string>('ALL');
   const [slotFilter, setSlotFilter] = useState<string>('ALL');
+  const [selectedSlotKeys, setSelectedSlotKeys] = useState<string[]>([]);
   const [picklistFilter, setPicklistFilter] = useState<string>('ALL');
   const [platformFilter, setPlatformFilter] = useState<string>('ALL');
   const [omsFilter, setOmsFilter] = useState<string>('ALL');
@@ -275,6 +276,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
     const list = allOrders.filter((o) => {
       if (chFilter !== 'ALL' && String(o.channel || '').toUpperCase() !== chFilter) return false;
+      if (selectedSlotKeys.length > 0 && !selectedSlotKeys.includes(getSlotKey(o))) return false;
       if (slotFilter === 'URGENT' && !o.urgent) return false;
       else if (slotFilter === 'SOON15' && !(o.urgent || o.warning)) return false;
       else if (slotFilter === 'SOON60' && !(o.mins_left !== null && o.mins_left <= 60)) return false;
@@ -316,7 +318,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
       return av.localeCompare(bv) * mult;
     });
     return list;
-  }, [allOrders, chFilter, slotFilter, picklistFilter, platformFilter, omsFilter, orderIdQuery, skuQuery, globalQuery, sortCol, sortDir]);
+  }, [allOrders, chFilter, slotFilter, selectedSlotKeys, picklistFilter, platformFilter, omsFilter, orderIdQuery, skuQuery, globalQuery, sortCol, sortDir]);
 
   // Grouped waves for Option B view
   const waves = useMemo(() => {
@@ -345,6 +347,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   const hasActiveFilter =
     chFilter !== 'ALL' ||
     slotFilter !== 'ALL' ||
+    selectedSlotKeys.length > 0 ||
     picklistFilter !== 'ALL' ||
     platformFilter !== 'ALL' ||
     omsFilter !== 'ALL' ||
@@ -355,6 +358,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   const clearFilters = () => {
     setChFilter('ALL');
     setSlotFilter('ALL');
+    setSelectedSlotKeys([]);
     setPicklistFilter('ALL');
     setPlatformFilter('ALL');
     setOmsFilter('ALL');
@@ -404,9 +408,16 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
   const selectSlot = (slotKey: string) => {
     const ids = allOrders.filter((o) => getSlotKey(o) === slotKey).map((o) => o.order_id);
-    setSlotFilter((cur) => (cur === slotKey ? 'ALL' : slotKey));
-    setSelected((prev) => Array.from(new Set([...prev, ...ids])));
-    setExpandedWaves((prev) => ({ ...prev, [slotKey]: true }));
+    const isCurrentlyActive = selectedSlotKeys.includes(slotKey);
+    if (isCurrentlyActive) {
+      setSelectedSlotKeys((prev) => prev.filter((k) => k !== slotKey));
+      setSelected((prev) => prev.filter((id) => !ids.includes(id)));
+    } else {
+      setSlotFilter('ALL');
+      setSelectedSlotKeys((prev) => [...prev, slotKey]);
+      setSelected((prev) => Array.from(new Set([...prev, ...ids])));
+      setExpandedWaves((prev) => ({ ...prev, [slotKey]: true }));
+    }
   };
 
   const copyText = (text: string, key: string) => {
@@ -713,7 +724,10 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
         <th className="px-1.5 py-1">
           <select
             value={slotFilter}
-            onChange={(e) => setSlotFilter(e.target.value)}
+            onChange={(e) => {
+              setSelectedSlotKeys([]);
+              setSlotFilter(e.target.value);
+            }}
             className="w-36 rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
           >
             <option value="ALL">All CPTs</option>
@@ -880,9 +894,12 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <span className="font-semibold text-slate-500 mr-0.5">CPT Slots:</span>
           <button
             type="button"
-            onClick={() => setSlotFilter('ALL')}
+            onClick={() => {
+              setSlotFilter('ALL');
+              setSelectedSlotKeys([]);
+            }}
             className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
-              slotFilter === 'ALL'
+              slotFilter === 'ALL' && selectedSlotKeys.length === 0
                 ? 'bg-slate-900 text-white border-slate-900'
                 : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
             }`}
@@ -891,7 +908,10 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           </button>
           <button
             type="button"
-            onClick={() => setSlotFilter(slotFilter === 'SOON60' ? 'ALL' : 'SOON60')}
+            onClick={() => {
+              setSelectedSlotKeys([]);
+              setSlotFilter(slotFilter === 'SOON60' ? 'ALL' : 'SOON60');
+            }}
             className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
               slotFilter === 'SOON60'
                 ? 'bg-rose-600 text-white border-rose-600'
@@ -901,14 +921,14 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             ≤60m ({soon60Count})
           </button>
           {facetOptions.slots.map((s) => {
-            const active = slotFilter === s.key;
+            const active = selectedSlotKeys.includes(s.key) || slotFilter === s.key;
             return (
               <button
                 key={s.key}
                 type="button"
                 onClick={() => selectSlot(s.key)}
-                title="Click to filter & select all orders in this CPT slot"
-                className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
+                title="Click to toggle this CPT wave (select multiple waves together)"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
                   active
                     ? 'bg-amber-600 text-white border-amber-600'
                     : s.urgent
@@ -918,6 +938,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                     : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
                 }`}
               >
+                {active && <Check className="w-3 h-3" />}
                 {s.label} ({s.count})
               </button>
             );
