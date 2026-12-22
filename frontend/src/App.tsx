@@ -622,6 +622,7 @@ export function App() {
         {activeTab === 'orders' ? (
           <OrderProcessingTab
             logs={orderProcessLogs}
+            orders={orders}
             isLoading={isLoading}
             isDemoMode={demoMode}
             session={session}

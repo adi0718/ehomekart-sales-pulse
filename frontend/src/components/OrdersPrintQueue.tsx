@@ -73,6 +73,8 @@ interface OrdersPrintQueueProps {
 }
 
 const PREFS_STORAGE_KEY = 'ehk_print_prefs_v1';
+const DEFAULT_LABEL_PRINTER = 'TSC DA310';
+const DEFAULT_INVOICE_PRINTER = 'HP LaserJet Pro MFP M126 plus series';
 
 const DEFAULT_LABEL_SETTINGS: PrinterAdvancedSettings = {
   paper: '4x6',
@@ -83,7 +85,7 @@ const DEFAULT_LABEL_SETTINGS: PrinterAdvancedSettings = {
 };
 
 const DEFAULT_INVOICE_SETTINGS: PrinterAdvancedSettings = {
-  paper: 'A4',
+  paper: 'A5',
   scaling: 'fit',
   orientation: 'portrait',
   duplex: 'simplex',
@@ -96,8 +98,14 @@ function loadSavedPrefs(): SavedPrintPrefs {
     if (raw) {
       const p = JSON.parse(raw) as Partial<SavedPrintPrefs>;
       return {
-        labelPrinter: typeof p.labelPrinter === 'string' ? p.labelPrinter : '',
-        invoicePrinter: typeof p.invoicePrinter === 'string' ? p.invoicePrinter : '',
+        labelPrinter:
+          typeof p.labelPrinter === 'string' && p.labelPrinter
+            ? p.labelPrinter
+            : DEFAULT_LABEL_PRINTER,
+        invoicePrinter:
+          typeof p.invoicePrinter === 'string' && p.invoicePrinter
+            ? p.invoicePrinter
+            : DEFAULT_INVOICE_PRINTER,
         labelSettings: { ...DEFAULT_LABEL_SETTINGS, ...(p.labelSettings || {}) },
         invoiceSettings: { ...DEFAULT_INVOICE_SETTINGS, ...(p.invoiceSettings || {}) },
         autoMovePrinted: p.autoMovePrinted !== false,
@@ -107,8 +115,8 @@ function loadSavedPrefs(): SavedPrintPrefs {
     // ignore storage errors
   }
   return {
-    labelPrinter: '',
-    invoicePrinter: '',
+    labelPrinter: DEFAULT_LABEL_PRINTER,
+    invoicePrinter: DEFAULT_INVOICE_PRINTER,
     labelSettings: { ...DEFAULT_LABEL_SETTINGS },
     invoiceSettings: { ...DEFAULT_INVOICE_SETTINGS },
     autoMovePrinted: true,

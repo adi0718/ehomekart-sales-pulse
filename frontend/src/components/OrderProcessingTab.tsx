@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type {
   AdsBudgetLog,
+  OmsOrder,
   OpsAttentionItem,
   OpsJob,
   OpsRun,
@@ -111,6 +112,7 @@ interface OrderAutomationConfig {
 
 interface OrderProcessingTabProps {
   logs: AdsBudgetLog[];
+  orders?: OmsOrder[];
   isLoading: boolean;
   isDemoMode: boolean;
   session: Session | null;
@@ -245,6 +247,7 @@ function describeSelectedDates(d: DateSelection): string {
 
 export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   logs,
+  orders = [],
   isLoading: _isLoading,
   isDemoMode,
   session,
@@ -258,6 +261,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [pendingBaselineId, setPendingBaselineId] = useState<number>(0);
   const [dirtySchedule, setDirtySchedule] = useState<boolean>(false);
+  const [cptDayView, setCptDayView] = useState<'today' | 'tomorrow'>('today');
   const [actionBanner, setActionBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
   const [opsRuns, setOpsRuns] = useState<OpsRun[]>([]);
@@ -1043,6 +1047,103 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     return { activeJob, activeRun, lastFinishedRun, clickRun, stateLabel, stateCls, lastResultText };
   };
 
+  const cptByChannel = useMemo(() => {
+    const nowIstMs = Date.now() + 5.5 * 3600 * 1000;
+    const todayStr = new Date(nowIstMs).toISOString().slice(0, 10);
+    const tmrStr = new Date(nowIstMs + 24 * 3600 * 1000).toISOString().slice(0, 10);
+    const targetDay = cptDayView === 'today' ? todayStr : tmrStr;
+    const nowMinIst = new Date(nowIstMs).getUTCHours() * 60 + new Date(nowIstMs).getUTCMinutes();
+
+    type CptRow = {
+      key: string;
+      label: string;
+      sortMin: number;
+      newCnt: number;
+      doneCnt: number;
+      cancelCnt: number;
+      total: number;
+      alert: boolean;
+    };
+    const buckets: Record<ChannelKey, Map<string, CptRow>> = {
+      flex: new Map(),
+      df: new Map(),
+      fc: new Map(),
+      flipkart: new Map(),
+    };
+
+    const mapCh = (chName: string): ChannelKey | null => {
+      const low = (chName || '').toLowerCase();
+      if (low.includes('flex')) return 'flex';
+      if (low.includes('direct') || low.includes(' df')) return 'df';
+      if (low.includes('firstcry') || low.includes('first cry')) return 'fc';
+      if (low.includes('flipkart')) return 'flipkart';
+      return null;
+    };
+
+    for (const o of orders) {
+      if (!o.sla_date) continue;
+      const ch = mapCh(o.channel_name);
+      if (!ch) continue;
+      const ms = Date.parse(o.sla_date);
+      if (Number.isNaN(ms)) continue;
+      const istDt = new Date(ms + 5.5 * 3600 * 1000);
+      const dayStr = istDt.toISOString().slice(0, 10);
+      if (dayStr !== targetDay) continue;
+
+      const hr = istDt.getUTCHours();
+      const mn = istDt.getUTCMinutes();
+      const mins = hr * 60 + mn;
+
+      let key: string;
+      let label: string;
+      let sortMin: number;
+      if (ch === 'fc') {
+        if (hr < 14) {
+          key = 'fc_am';
+          label = 'Before 2 PM';
+          sortMin = 840;
+        } else if (hr < 18) {
+          key = 'fc_pm';
+          label = '2–6 PM';
+          sortMin = 1080;
+        } else {
+          key = 'fc_eve';
+          label = 'After 6 PM';
+          sortMin = 1439;
+        }
+      } else {
+        const hh12 = hr % 12 === 0 ? 12 : hr % 12;
+        const ampm = hr >= 12 ? 'PM' : 'AM';
+        key = `${String(hr).padStart(2, '0')}:${String(mn).padStart(2, '0')}`;
+        label = `${hh12}:${String(mn).padStart(2, '0')} ${ampm}`;
+        sortMin = mins;
+      }
+
+      const map = buckets[ch];
+      let row = map.get(key);
+      if (!row) {
+        row = { key, label, sortMin, newCnt: 0, doneCnt: 0, cancelCnt: 0, total: 0, alert: false };
+        map.set(key, row);
+      }
+      row.total += 1;
+      const st = (o.order_status || '').toLowerCase();
+      if (st.includes('cancel')) {
+        row.cancelCnt += 1;
+      } else if (st === 'new' || st === 'pending' || st === 'unfulfillable') {
+        row.newCnt += 1;
+      } else {
+        row.doneCnt += 1;
+      }
+      row.alert = cptDayView === 'today' && row.newCnt > 0 && row.sortMin <= nowMinIst + 20;
+    }
+
+    const out: Record<ChannelKey, CptRow[]> = { flex: [], df: [], fc: [], flipkart: [] };
+    (['flex', 'df', 'fc', 'flipkart'] as ChannelKey[]).forEach((k) => {
+      out[k] = Array.from(buckets[k].values()).sort((a, b) => a.sortMin - b.sortMin);
+    });
+    return out;
+  }, [orders, cptDayView]);
+
   return (
     <div className="space-y-3">
       {/* 1. TOP STATUS STRIP */}
@@ -1394,11 +1495,33 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               </span>
             </p>
           </div>
-          {omsSnap && config.kpi_snapshot?.updated_at && (
-            <span className="text-[11px] font-mono-num text-slate-500">
-              OMSGuru snapshot {formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs)}
-            </span>
-          )}
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white overflow-hidden text-[11px]">
+              <button
+                type="button"
+                onClick={() => setCptDayView('today')}
+                className={`px-2 py-0.5 font-semibold cursor-pointer ${
+                  cptDayView === 'today' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                CPT Today
+              </button>
+              <button
+                type="button"
+                onClick={() => setCptDayView('tomorrow')}
+                className={`px-2 py-0.5 font-semibold cursor-pointer ${
+                  cptDayView === 'tomorrow' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                CPT Tmr
+              </button>
+            </div>
+            {omsSnap && config.kpi_snapshot?.updated_at && (
+              <span className="text-[11px] font-mono-num text-slate-500">
+                OMSGuru snapshot {formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs)}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1468,6 +1591,33 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                       </span>
                     )}
                   </div>
+
+                  {/* Live CPT-Wise Breakdown (from oms_orders.sla_date) */}
+                  {cptByChannel[meta.key].length > 0 && (
+                    <div className="rounded-lg border border-slate-200 overflow-hidden text-[11px] font-mono-num">
+                      <div className="grid grid-cols-4 px-2 py-1 bg-slate-50 text-[10px] font-sans font-semibold text-slate-500 border-b border-slate-200">
+                        <span>CPT</span>
+                        <span className="text-right">New</span>
+                        <span className="text-right">Done</span>
+                        <span className="text-right">Tot</span>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {cptByChannel[meta.key].map((r) => (
+                          <div
+                            key={r.key}
+                            className={`grid grid-cols-4 px-2 py-1 items-center ${
+                              r.alert ? 'bg-rose-50/80 text-rose-700 font-bold' : 'text-slate-700'
+                            }`}
+                          >
+                            <span className="font-sans truncate">{r.label}</span>
+                            <span className="text-right">{r.newCnt}</span>
+                            <span className="text-right text-slate-500 font-normal">{r.doneCnt}</span>
+                            <span className="text-right font-semibold">{r.total}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Next Slot Countdown & Last Result */}
                   <div className="pt-2 border-t border-slate-100 space-y-1 text-[11px]">

@@ -581,6 +581,24 @@ def open_printer_preferences(printer_name: str) -> dict[str, Any]:
     return {"action": "printer_prefs", "printer": chosen, "opened": True}
 
 
+DEFAULT_LABEL_PRINTER = "TSC DA310"
+DEFAULT_INVOICE_PRINTER = "HP LaserJet Pro MFP M126 plus series"
+DEFAULT_LABEL_SETTINGS: dict[str, Any] = {
+    "paper": "4x6",
+    "scaling": "fit",
+    "orientation": "auto",
+    "duplex": "simplex",
+    "copies": 1,
+}
+DEFAULT_INVOICE_SETTINGS: dict[str, Any] = {
+    "paper": "A5",
+    "scaling": "fit",
+    "orientation": "portrait",
+    "duplex": "simplex",
+    "copies": 1,
+}
+
+
 def print_items_on_pc(
     date_str: str,
     files: list[str],
@@ -608,6 +626,12 @@ def print_items_on_pc(
     valid_names = {p["name"] for p in printers}
     default_printer = next((p["name"] for p in printers if p.get("default")), "")
     fallback = (printer_name or "").strip() or default_printer
+    eff_label_printer = (label_printer or "").strip() or (
+        DEFAULT_LABEL_PRINTER if DEFAULT_LABEL_PRINTER in valid_names else fallback
+    )
+    eff_invoice_printer = (invoice_printer or "").strip() or (
+        DEFAULT_INVOICE_PRINTER if DEFAULT_INVOICE_PRINTER in valid_names else fallback
+    )
 
     def _pick_printer(preferred: str, kind: str) -> str:
         name = (preferred or "").strip() or fallback
@@ -633,11 +657,11 @@ def print_items_on_pc(
         meta = _parse_pdf_filename(sp.name)
         kind = meta["kind"]
         if kind == "invoices":
-            target_printer = _pick_printer(invoice_printer, "invoice")
-            opts = invoice_settings if isinstance(invoice_settings, dict) else {}
+            target_printer = _pick_printer(eff_invoice_printer, "invoice")
+            opts = {**DEFAULT_INVOICE_SETTINGS, **(invoice_settings if isinstance(invoice_settings, dict) else {})}
         else:
-            target_printer = _pick_printer(label_printer, "label")
-            opts = label_settings if isinstance(label_settings, dict) else {}
+            target_printer = _pick_printer(eff_label_printer, "label")
+            opts = {**DEFAULT_LABEL_SETTINGS, **(label_settings if isinstance(label_settings, dict) else {})}
 
         try:
             copies = max(1, min(20, int(opts.get("copies") or 1)))
