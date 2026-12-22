@@ -815,6 +815,149 @@ def print_items_on_pc(
     }
 
 
+def _extract_order_ids_from_pdf(path: Path) -> list[str]:
+    """Extract unique Order / Shipment IDs from label or invoice PDF text (best-effort, zero browser)."""
+    ids: list[str] = []
+    seen: set[str] = set()
+    try:
+        fitz = _fitz_mod()
+        doc = fitz.open(str(path))
+        try:
+            for page in doc:
+                txt = page.get_text("text") or ""
+                # Amazon Order IDs: 404-6905388-2629140 / 171-...
+                for m in re.findall(r"\b\d{3}-\d{7}-\d{7}\b", txt):
+                    if m not in seen:
+                        seen.add(m)
+                        ids.append(m)
+                # Flipkart Order IDs: OD339456109582003100
+                for m in re.findall(r"\bOD\d{14,22}\b", txt):
+                    if m not in seen:
+                        seen.add(m)
+                        ids.append(m)
+                # FirstCry Order IDs: 22378773HBPEC88907
+                for m in re.findall(r"\b\d{7,10}[A-Z0-9]{6,12}\b", txt):
+                    if re.search(r"[A-Z]", m) and m not in seen and len(m) >= 14:
+                        seen.add(m)
+                        ids.append(m)
+        finally:
+            doc.close()
+    except Exception:
+        pass
+    return ids[:200]
+
+
+def _append_print_log(date_str: str, entry: dict[str, Any]) -> None:
+    """Append a structured Print Log entry to local `_archive/print_logs.json` + Supabase Storage."""
+    d = (date_str or today_ist_str()).strip()
+    log_path = DAILY_SLIPS_ROOT / d / "_archive" / "print_logs.json"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    existing: list[dict[str, Any]] = []
+    if log_path.exists():
+        try:
+            parsed = json.loads(log_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, list):
+                existing = parsed
+        except Exception:
+            existing = []
+    full_entry = {
+        "id": f"pl_{int(_now_ist().timestamp() * 1000)}",
+        "ts": _now_ist().isoformat(),
+        **entry,
+    }
+    existing.insert(0, full_entry)
+    existing = existing[:300]
+    raw_bytes = json.dumps(existing, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        log_path.write_bytes(raw_bytes)
+    except Exception:
+        pass
+    try:
+        client = _get_supabase_client()
+        if client is not None:
+            for obj in (f"print_logs_{d}.json", "print_logs_latest.json"):
+                client.storage.from_(BUCKET_NAME).upload(
+                    obj, raw_bytes, {"content-type": "application/json", "upsert": "true"}
+                )
+    except Exception:
+        pass
+
+
+def audit_windows_print_events(date_str: str | None = None) -> dict[str, Any]:
+    """
+    Read Windows `Microsoft-Windows-PrintService/Operational` Event ID 307 for `date_str`
+    and compare actual printed pages vs TO_PRINT / PRINTED PDFs.
+    """
+    d = (date_str or today_ist_str()).strip()
+    tp_dir, pr_dir, _ = _get_day_dirs(d)
+    events: list[dict[str, Any]] = []
+    if os.name == "nt":
+        try:
+            ps = (
+                f"$start=[datetime]::ParseExact('{d}','yyyy-MM-dd',$null);"
+                "$end=$start.AddDays(1);"
+                "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-PrintService/Operational';Id=307;StartTime=$start;EndTime=$end} "
+                "-ErrorAction SilentlyContinue | Select-Object -First 200 TimeCreated,Message | ConvertTo-Json -Compress"
+            )
+            proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20)
+            if proc.returncode == 0 and proc.stdout.strip():
+                raw = json.loads(proc.stdout.strip())
+                if isinstance(raw, dict):
+                    raw = [raw]
+                for ev in raw:
+                    msg = str(ev.get("Message") or "")
+                    # Event 307: "Document <id>, <docname> owned by <user> on <host> was printed on <printer> ... Pages printed: <n>."
+                    m_doc = re.search(r"Document\s+\d+,\s*(.+?)\s+owned by", msg, re.I)
+                    m_pr = re.search(r"was printed on\s+(.+?)\s+through port", msg, re.I)
+                    m_pg = re.search(r"Pages printed:\s*(\d+)", msg, re.I)
+                    events.append({
+                        "time": str(ev.get("TimeCreated") or ""),
+                        "document": (m_doc.group(1).strip() if m_doc else msg[:80]),
+                        "printer": (m_pr.group(1).strip() if m_pr else ""),
+                        "pages": int(m_pg.group(1)) if m_pg else 0,
+                    })
+        except Exception:
+            pass
+
+    to_print_pdfs = list(tp_dir.glob("*.pdf")) if tp_dir.exists() else []
+    printed_pdfs = [p for p in pr_dir.rglob("*.pdf") if "MERGED_SOURCES" not in str(p)] if pr_dir.exists() else []
+    expected_pages = sum(_pdf_page_count(p) for p in to_print_pdfs + printed_pdfs)
+    printed_dir_pages = sum(_pdf_page_count(p) for p in printed_pdfs)
+    pending_dir_pages = sum(_pdf_page_count(p) for p in to_print_pdfs)
+    spooler_pages = sum(int(e.get("pages") or 0) for e in events)
+
+    mismatches: list[str] = []
+    if pending_dir_pages > 0:
+        mismatches.append(f"{len(to_print_pdfs)} PDF(s) ({pending_dir_pages} pages) still unprinted in TO_PRINT\\")
+    if spooler_pages > 0 and printed_dir_pages > 0 and spooler_pages < printed_dir_pages:
+        mismatches.append(f"Spooler printed {spooler_pages} pages vs {printed_dir_pages} pages in PRINTED\\")
+
+    audit = {
+        "date": d,
+        "audited_at": _now_ist().isoformat(),
+        "spooler_event_count": len(events),
+        "spooler_pages_printed": spooler_pages,
+        "to_print_files": len(to_print_pdfs),
+        "to_print_pages": pending_dir_pages,
+        "printed_files": len(printed_pdfs),
+        "printed_pages": printed_dir_pages,
+        "expected_total_pages": expected_pages,
+        "mismatches": mismatches,
+        "events": events[:50],
+    }
+    try:
+        client = _get_supabase_client()
+        if client is not None:
+            raw_b = json.dumps(audit, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            for obj in (f"print_audit_{d}.json", "print_audit_latest.json"):
+                client.storage.from_(BUCKET_NAME).upload(
+                    obj, raw_b, {"content-type": "application/json", "upsert": "true"}
+                )
+    except Exception:
+        pass
+    return audit
+
+
 def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
     action = str(params.get("print_action") or "scan").strip().lower()
     date_str = str(params.get("date") or today_ist_str()).strip()
@@ -825,20 +968,72 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
     label_settings = params.get("label_settings") if isinstance(params.get("label_settings"), dict) else None
     invoice_settings = params.get("invoice_settings") if isinstance(params.get("invoice_settings"), dict) else None
     auto_move_printed = params.get("auto_move_printed") is not False
+    actor = str(params.get("requested_by") or "portal").strip()
 
     if action == "scan":
         res = sync_print_queue_manifest(date_str, force=True)
         return {"action": "scan", "date": date_str, "items": len((res.get("manifest") or {}).get("items") or [])}
+    if action == "audit":
+        return audit_windows_print_events(date_str)
     if action == "merge":
-        return merge_print_items(date_str, files)
+        res = merge_print_items(date_str, files)
+        _append_print_log(date_str, {
+            "action": "merge",
+            "user": actor,
+            "files": res.get("moved_sources") or files,
+            "output": [x for x in (res.get("labels_file"), res.get("invoices_file")) if x],
+            "pages": int(res.get("labels_pages") or 0) + int(res.get("invoices_pages") or 0),
+            "order_ids": [],
+        })
+        return res
     if action == "mark_printed":
-        return mark_printed_items(date_str, files)
+        tp_dir, _, _ = _get_day_dirs(date_str)
+        oids: list[str] = []
+        pgs = 0
+        for fn in files:
+            sp = _safe_resolve_pdf(tp_dir, fn)
+            if sp is not None:
+                pgs += _pdf_page_count(sp)
+                for oid in _extract_order_ids_from_pdf(sp):
+                    if oid not in oids:
+                        oids.append(oid)
+        res = mark_printed_items(date_str, files)
+        _append_print_log(date_str, {
+            "action": "mark_printed",
+            "user": actor,
+            "files": res.get("moved") or files,
+            "pages": pgs,
+            "order_ids": oids[:200],
+        })
+        return res
     if action == "delete":
-        return delete_print_items(date_str, files)
+        res = delete_print_items(date_str, files)
+        _append_print_log(date_str, {
+            "action": "delete",
+            "user": actor,
+            "files": res.get("deleted") or files,
+            "pages": 0,
+            "order_ids": [],
+        })
+        return res
     if action == "printer_prefs":
         return open_printer_preferences(printer or label_printer or invoice_printer)
     if action == "print":
-        return print_items_on_pc(
+        tp_dir, _, _ = _get_day_dirs(date_str)
+        oids = []
+        pgs = 0
+        batch_ids: list[str] = []
+        for fn in files:
+            sp = _safe_resolve_pdf(tp_dir, fn)
+            if sp is not None:
+                pgs += _pdf_page_count(sp)
+                meta = _parse_pdf_filename(sp.name)
+                if meta.get("code") and meta["code"] not in batch_ids:
+                    batch_ids.append(meta["code"])
+                for oid in _extract_order_ids_from_pdf(sp):
+                    if oid not in oids:
+                        oids.append(oid)
+        res = print_items_on_pc(
             date_str,
             files,
             printer_name=printer,
@@ -848,6 +1043,21 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             invoice_settings=invoice_settings,
             auto_move_printed=auto_move_printed,
         )
+        _append_print_log(date_str, {
+            "action": "print",
+            "user": actor,
+            "engine": res.get("engine"),
+            "label_printer": res.get("label_printer"),
+            "invoice_printer": res.get("invoice_printer"),
+            "paper_label": (label_settings or {}).get("paper") or DEFAULT_LABEL_SETTINGS["paper"],
+            "paper_invoice": (invoice_settings or {}).get("paper") or DEFAULT_INVOICE_SETTINGS["paper"],
+            "files": res.get("printed") or files,
+            "batch_ids": batch_ids,
+            "pages": pgs,
+            "order_ids": oids[:200],
+            "auto_moved": res.get("auto_moved") or [],
+        })
+        return res
     raise ValueError(f"Unsupported print_action: {action!r}")
 
 

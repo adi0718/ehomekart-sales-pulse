@@ -330,11 +330,18 @@ def _render_png_with_pillow(
         return False
 
 
-def _load_ntfy_config() -> tuple[str, str, str]:
-    """Load (topic, server, token) from env vars first, then private Supabase Storage."""
-    topic = os.getenv("NTFY_TOPIC", "").strip()
+def _load_ntfy_config(level: str = "routine") -> tuple[str, str, str]:
+    """Load (topic, server, token) for level ('routine'|'alert'|'urgent') with safe fallback to NTFY_TOPIC."""
+    base_topic = os.getenv("NTFY_TOPIC", "").strip()
     server = os.getenv("NTFY_SERVER", "https://ntfy.sh").strip().rstrip("/")
     token = os.getenv("NTFY_TOKEN", "").strip()
+    lvl = (level or "routine").strip().lower()
+    if lvl == "urgent":
+        topic = os.getenv("NTFY_TOPIC_URGENT", "").strip() or os.getenv("NTFY_TOPIC_ALERTS", "").strip() or base_topic
+    elif lvl == "alert":
+        topic = os.getenv("NTFY_TOPIC_ALERTS", "").strip() or base_topic
+    else:
+        topic = base_topic
     if topic:
         return topic, server, token
 
@@ -347,7 +354,12 @@ def _load_ntfy_config() -> tuple[str, str, str]:
             client = create_client(supa_url, supa_key)
             raw = client.storage.from_("bot-sessions").download(NTFY_CONFIG_OBJECT)
             cfg = json.loads(raw.decode("utf-8"))
-            topic = str(cfg.get("topic") or "").strip()
+            if lvl == "urgent":
+                topic = str(cfg.get("topic_urgent") or cfg.get("topic_alerts") or cfg.get("topic") or "").strip()
+            elif lvl == "alert":
+                topic = str(cfg.get("topic_alerts") or cfg.get("topic") or "").strip()
+            else:
+                topic = str(cfg.get("topic") or "").strip()
             if cfg.get("server"):
                 server = str(cfg["server"]).strip().rstrip("/")
             if cfg.get("token"):
@@ -355,6 +367,9 @@ def _load_ntfy_config() -> tuple[str, str, str]:
         except Exception:
             pass
     return topic, server, token
+
+
+_NTFY_DEDUPE_CACHE: dict[str, float] = {}
 
 
 def send_ntfy_card(
@@ -368,15 +383,45 @@ def send_ntfy_card(
     click_url: str = "",
     priority: str = "default",
     topic_override: str = "",
+    level: str = "",
+    actions: str = "",
+    dedupe_key: str = "",
+    dedupe_sec: int = 900,
 ) -> bool:
-    """Render a summary card as PNG and push it cleanly to ntfy.sh."""
-    cfg_topic, server, token = _load_ntfy_config()
+    """Render a summary card as PNG and push it cleanly to ntfy.sh with 3-tier priority routing."""
+    import time
+
+    if dedupe_key:
+        now_ep = time.time()
+        last_ep = _NTFY_DEDUPE_CACHE.get(dedupe_key, 0.0)
+        if now_ep - last_ep < max(60, int(dedupe_sec or 900)):
+            print(f"[ntfy] Suppressed duplicate alert for key={dedupe_key}")
+            return True
+        _NTFY_DEDUPE_CACHE[dedupe_key] = now_ep
+
+    # Derive tier automatically if caller didn't pass `level` explicitly
+    eff_level = (level or "").strip().lower()
+    prio = (priority or "default").strip().lower()
+    if not eff_level:
+        if prio in ("max", "urgent", "5"):
+            eff_level = "urgent"
+        elif prio in ("high", "4") or status == "error":
+            eff_level = "alert"
+        else:
+            eff_level = "routine"
+    if eff_level == "urgent" and prio not in ("max", "urgent", "5"):
+        prio = "max"
+    elif eff_level == "alert" and prio == "default":
+        prio = "high"
+
+    cfg_topic, server, token = _load_ntfy_config(eff_level)
     topic = (topic_override or cfg_topic).strip()
     if not topic:
         print("NTFY_TOPIC not configured; skipping ntfy alert.")
         return False
 
     pal = STATUS_PALETTE.get(status, STATUS_PALETTE["info"])
+    tags = "rotating_light,alarm_clock,warning" if eff_level == "urgent" else pal["tags"]
 
     metrics_list = list(metrics)
     rows_list = list(rows)
@@ -404,9 +449,11 @@ def send_ntfy_card(
 
         headers = {
             "Title": title.encode("ascii", "ignore").decode("ascii") or "eHomeKart Alert",
-            "Priority": priority,
-            "Tags": pal["tags"],
+            "Priority": prio,
+            "Tags": tags,
         }
+        if actions:
+            headers["Actions"] = actions
         if click_url:
             headers["Click"] = click_url
         if token:

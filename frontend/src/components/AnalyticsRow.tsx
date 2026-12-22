@@ -385,18 +385,18 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         {chartMode === 'hourly' ? (
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={hourlyData} margin={{ top: 20, right: 6, left: -10, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border-card)" strokeOpacity={0.55} vertical={false} />
               <XAxis
                 dataKey="label"
-                tick={{ fontSize: 10, fill: '#64748B' }}
-                axisLine={{ stroke: '#E2E8F0' }}
+                tick={{ fontSize: 11, fill: 'var(--text-secondary)', fontWeight: 500 }}
+                axisLine={{ stroke: 'var(--border-card)' }}
                 tickLine={false}
                 interval={2}
               />
               <YAxis
                 yAxisId="left"
                 tickCount={4}
-                tick={{ fontSize: 10, fill: '#64748B' }}
+                tick={{ fontSize: 11, fill: 'var(--text-secondary)', fontWeight: 500 }}
                 axisLine={false}
                 tickLine={false}
                 tickFormatter={(v: number) => (Math.abs(v) >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${Math.round(v)}`)}
@@ -405,7 +405,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 yAxisId="right"
                 orientation="right"
                 tickCount={4}
-                tick={{ fontSize: 10, fill: lineColor }}
+                tick={{ fontSize: 11, fill: lineColor, fontWeight: 600 }}
                 axisLine={false}
                 tickLine={false}
                 allowDecimals={false}
@@ -414,17 +414,18 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 <ReferenceLine
                   x={currentHourLabel}
                   yAxisId="right"
-                  stroke="#94A3B8"
+                  stroke="var(--text-muted)"
                   strokeDasharray="3 3"
-                  label={{ value: 'Now', position: 'top', fontSize: 9, fill: '#64748B' }}
+                  label={{ value: 'Now', position: 'top', fontSize: 11, fill: 'var(--text-secondary)', fontWeight: 600 }}
                 />
               )}
               <Tooltip
                 contentStyle={{
-                  backgroundColor: '#FFFFFF',
-                  borderColor: '#E2E8F0',
+                  backgroundColor: 'var(--bg-card)',
+                  borderColor: 'var(--border-card)',
+                  color: 'var(--text-primary)',
                   borderRadius: '0.5rem',
-                  fontSize: '11px',
+                  fontSize: '12px',
                 }}
                 formatter={(value: number, name: string) => {
                   if (name === 'value') return [formatINR(value), metricLabel];
@@ -457,11 +458,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                         x={Number(x) + Number(width) / 2}
                         y={Number(y) - 5}
                         textAnchor="middle"
-                        fill={isProfit ? '#047857' : '#4338CA'}
-                        stroke="#FFFFFF"
-                        strokeWidth={3}
+                        fill="var(--text-primary)"
+                        stroke="var(--bg-card)"
+                        strokeWidth={3.5}
                         paintOrder="stroke"
-                        fontSize={9}
+                        fontSize={12}
                         fontWeight={700}
                       >
                         {fmtCompactInr(Number(value))}
@@ -491,17 +492,17 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   <stop offset="95%" stopColor="#10B981" stopOpacity={0.02} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border-card)" strokeOpacity={0.55} vertical={false} />
               <XAxis
                 dataKey="label"
-                tick={{ fontSize: 10, fill: '#64748B' }}
-                axisLine={{ stroke: '#E2E8F0' }}
+                tick={{ fontSize: 11, fill: 'var(--text-secondary)', fontWeight: 500 }}
+                axisLine={{ stroke: 'var(--border-card)' }}
                 tickLine={false}
                 interval={isMultiDayEquity ? 'preserveStartEnd' : 2}
               />
               <YAxis
                 tickCount={4}
-                tick={{ fontSize: 10, fill: '#64748B' }}
+                tick={{ fontSize: 11, fill: 'var(--text-secondary)', fontWeight: 500 }}
                 axisLine={false}
                 tickLine={false}
                 tickFormatter={(v: number) =>
@@ -515,17 +516,18 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               {!isMultiDayEquity && currentHourLabel && (
                 <ReferenceLine
                   x={currentHourLabel}
-                  stroke="#94A3B8"
+                  stroke="var(--text-muted)"
                   strokeDasharray="3 3"
-                  label={{ value: 'Now', position: 'top', fontSize: 9, fill: '#64748B' }}
+                  label={{ value: 'Now', position: 'top', fontSize: 11, fill: 'var(--text-secondary)', fontWeight: 600 }}
                 />
               )}
               <Tooltip
                 contentStyle={{
-                  backgroundColor: '#FFFFFF',
-                  borderColor: '#E2E8F0',
+                  backgroundColor: 'var(--bg-card)',
+                  borderColor: 'var(--border-card)',
+                  color: 'var(--text-primary)',
                   borderRadius: '0.5rem',
-                  fontSize: '11px',
+                  fontSize: '12px',
                 }}
                 formatter={(value: number, name: string, item: { payload?: { cumOrders?: number } }) => {
                   if (name === 'prevCumValue') return [formatINR(value), `Yesterday ${metricLabel} Pace`];
@@ -616,11 +618,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                         x={Number(x)}
                         y={Math.max(11, Number(y) - 9)}
                         textAnchor={index === 0 ? 'start' : isLast ? 'end' : 'middle'}
-                        fill={isLast ? '#065F46' : '#047857'}
-                        stroke="#FFFFFF"
-                        strokeWidth={3.5}
+                        fill="var(--text-primary)"
+                        stroke="var(--bg-card)"
+                        strokeWidth={4}
                         paintOrder="stroke"
-                        fontSize={isLast ? 10 : 9}
+                        fontSize={isLast ? 13 : 12}
                         fontWeight={isLast ? 800 : 700}
                       >
                         {fmtCompactInr(Number(value))}

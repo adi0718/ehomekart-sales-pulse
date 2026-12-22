@@ -441,7 +441,49 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
     jch_fast = str(job.get("channel") or "").strip().lower()
     params_fast = job.get("params") if isinstance(job.get("params"), dict) else {}
 
-    # Fast-path for local Print Queue filesystem actions (zero Chrome launch)
+    # Fast-path for local Print Queue filesystem actions & platform fallback (zero Chrome launch)
+    if jtype_fast == "scan" and jch_fast == "platform_fallback":
+        _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+        run_id = _create_run_row(client, job, host)
+        final_st = "error"
+        err_msg = ""
+        fb_res: dict[str, Any] = {}
+        try:
+            from platform_fallback import run_platform_fallback
+            fb_res = run_platform_fallback(
+                channel=str(params_fast.get("channel") or "flex"),
+                batch_name=str(params_fast.get("batch_name") or ""),
+                order_ids=params_fast.get("order_ids") if isinstance(params_fast.get("order_ids"), list) else None,
+                error_reason=str(params_fast.get("error_reason") or "manual_fallback"),
+                date_str=str(params_fast.get("date") or "") or None,
+            )
+            final_st = "ok"
+            with _LOG_LOCK:
+                print(f"[ops_worker:{host}] platform_fallback #{job_id} OK: {fb_res}", flush=True)
+        except Exception as exc:
+            err_msg = str(exc)[:400]
+            with _LOG_LOCK:
+                print(f"[ops_worker:{host}] platform_fallback #{job_id} ERROR: {err_msg}", flush=True)
+        now_done = _now_iso()
+        if run_id is not None:
+            _update_run_row(
+                client,
+                run_id,
+                {
+                    "status": final_st,
+                    "current_step": f"fallback {fb_res.get('diagnosed_reason') or ''}".strip(),
+                    "error_summary": err_msg,
+                    "progress_json": fb_res,
+                    "finished_at": now_done,
+                    "heartbeat_at": now_done,
+                },
+            )
+        try:
+            client.table("ops_jobs").update({"status": final_st, "finished_at": now_done}).eq("id", job_id).execute()
+        except Exception:
+            pass
+        return
+
     if jtype_fast == "scan" and jch_fast == "print_queue":
         _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
         run_id = _create_run_row(client, job, host)
@@ -450,7 +492,9 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         pq_res: dict[str, Any] = {}
         try:
             from print_queue import execute_print_queue_action
-            pq_res = execute_print_queue_action(params_fast)
+            pq_params = dict(params_fast)
+            pq_params["requested_by"] = str(job.get("requested_by") or "portal")
+            pq_res = execute_print_queue_action(pq_params)
             final_st = "ok"
             with _LOG_LOCK:
                 print(f"[ops_worker:{host}] print_queue #{job_id} OK: {pq_res}", flush=True)
@@ -1284,11 +1328,13 @@ def _planner_tick(client: Any, host: str) -> None:
 
 
 def _planner_loop(host: str) -> None:
-    """Dedicated daemon thread running _planner_tick() + Print Queue folder sync independently of Chrome."""
+    """Dedicated daemon thread running _planner_tick(), Print Queue sync, Print Audit & CPT SLA monitor."""
     planner_client = _get_client()
     if planner_client is None:
         return
     last_pq_sync = 0.0
+    last_cpt_sync = 0.0
+    ran_print_audit_keys: set[str] = set()
     while not _STOP_REQUESTED:
         try:
             _planner_tick(planner_client, host)
@@ -1306,6 +1352,41 @@ def _planner_loop(host: str) -> None:
                     sync_print_queue_manifest(tmr_str_pq, force=False)
             except Exception as pq_exc:
                 print(f"[planner:{host}] print_queue sync skipped ({pq_exc})", flush=True)
+        if now_ep - last_cpt_sync >= 60.0:
+            last_cpt_sync = now_ep
+            try:
+                from sla_monitor import sync_all_orders_cpt_feed, load_print_schedule
+                sync_all_orders_cpt_feed(fire_alarms=True)
+                psched = load_print_schedule()
+                if psched.get("enabled"):
+                    now_ist_pa = datetime.now(IST)
+                    day_s = now_ist_pa.strftime("%Y-%m-%d")
+                    hhmm_s = now_ist_pa.strftime("%H:%M")
+                    for slot in psched.get("times") or []:
+                        slot_s = str(slot).strip()
+                        akey = f"{day_s}|{slot_s}"
+                        if slot_s == hhmm_s and akey not in ran_print_audit_keys:
+                            ran_print_audit_keys.add(akey)
+                            from print_queue import audit_windows_print_events
+                            audit = audit_windows_print_events(day_s)
+                            print(f"[planner:{host}] Print audit {akey}: mismatches={len(audit.get('mismatches') or [])}", flush=True)
+                            if psched.get("alert_on_mismatch") and audit.get("mismatches"):
+                                from notify_ntfy import send_ntfy_card
+                                send_ntfy_card(
+                                    title=f"Print Audit Mismatch ({day_s})",
+                                    subtitle="; ".join(audit["mismatches"])[:240],
+                                    status="warning",
+                                    level="alert",
+                                    priority="high",
+                                    metrics=[
+                                        ("Printed", f"{audit.get('spooler_pages_printed', 0)}p"),
+                                        ("Pending", f"{audit.get('to_print_pages', 0)}p"),
+                                    ],
+                                    dedupe_key=f"printaudit|{akey}",
+                                    dedupe_sec=1800,
+                                )
+            except Exception as sla_exc:
+                print(f"[planner:{host}] sla/print_audit tick skipped ({sla_exc})", flush=True)
         for _ in range(int(PLANNER_INTERVAL_SEC)):
             if _STOP_REQUESTED:
                 break

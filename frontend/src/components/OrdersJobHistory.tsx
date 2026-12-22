@@ -19,7 +19,7 @@ interface OrdersJobHistoryProps {
   busyCancelId?: number | null;
 }
 
-type ChannelFilter = 'all' | 'sellerflex' | 'flex' | 'df' | 'fc' | 'flipkart';
+type ChannelFilter = 'all' | 'flex' | 'df' | 'fc' | 'flipkart';
 type StatusFilter = 'all' | 'active' | 'ok' | 'partial' | 'error' | 'missed';
 type LogCategoryTab = 'orders' | 'syncs';
 
@@ -141,8 +141,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
           if (j.type !== 'sync' && j.type !== 'scan') return false;
         }
         const ch = (j.channel || '').toLowerCase();
-        if (channelFilter === 'sellerflex' && ch !== 'sellerflex' && j.type !== 'pick') return false;
-        if (channelFilter === 'flex' && ch !== 'flex') return false;
+        if (channelFilter === 'flex' && ch !== 'flex' && ch !== 'sellerflex' && j.type !== 'pick') return false;
         if (channelFilter === 'df' && ch !== 'df') return false;
         if (channelFilter === 'fc' && ch !== 'fc') return false;
         if (channelFilter === 'flipkart' && ch !== 'flipkart') return false;
@@ -197,8 +196,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
             {(
               [
                 ['all', 'All'],
-                ['sellerflex', 'Seller Flex'],
-                ['flex', 'Flex'],
+                ['flex', 'Amazon Flex'],
                 ['df', 'DF'],
                 ['fc', 'FirstCry'],
                 ['flipkart', 'Flipkart'],

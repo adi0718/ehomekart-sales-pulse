@@ -54,35 +54,118 @@ def now_ist_str() -> str:
     return now_ist().strftime("%Y-%m-%d %I:%M:%S %p IST")
 
 
+ADS_CONFIG_OBJECT = "ads_bot_config.json"
+
+
+def load_ads_bot_config() -> dict[str, Any]:
+    """Load editable Ads Bot rules from Supabase Storage (`bot-sessions/ads_bot_config.json`)."""
+    default_cfg: dict[str, Any] = {
+        "reset_budget": 100.0,
+        "reset_window_start": "00:00",
+        "reset_window_end": "00:45",
+        "portfolio_inc": 300.0,
+        "portfolio_interval_hrs": 2.0,
+        "cooldown_min": 25,
+        "boost_rules": [
+            {"from": "00:45", "to": "14:00", "pct": 10.0, "label": "Pre-2PM Boost", "enabled": True},
+            {"from": "14:00", "to": "23:59", "pct": 6.0, "label": "Post-2PM Boost", "enabled": True},
+        ],
+    }
+    url = os.getenv("SUPABASE_URL", "").strip()
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not url or not key:
+        return default_cfg
+    try:
+        from supabase import create_client
+        client = create_client(url, key)
+        raw = client.storage.from_("bot-sessions").download(ADS_CONFIG_OBJECT)
+        if not raw:
+            return default_cfg
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            return default_cfg
+        out = dict(default_cfg)
+        if parsed.get("reset_budget") is not None:
+            out["reset_budget"] = max(1.0, float(parsed["reset_budget"]))
+        if parsed.get("portfolio_inc") is not None:
+            out["portfolio_inc"] = max(1.0, float(parsed["portfolio_inc"]))
+        if parsed.get("portfolio_interval_hrs") is not None:
+            out["portfolio_interval_hrs"] = max(0.5, float(parsed["portfolio_interval_hrs"]))
+        if parsed.get("cooldown_min") is not None:
+            out["cooldown_min"] = max(0, int(parsed["cooldown_min"]))
+        for k in ("reset_window_start", "reset_window_end"):
+            if isinstance(parsed.get(k), str) and re.fullmatch(r"\d{2}:\d{2}", parsed[k].strip()):
+                out[k] = parsed[k].strip()
+        if isinstance(parsed.get("boost_rules"), list) and parsed["boost_rules"]:
+            out["boost_rules"] = parsed["boost_rules"]
+        return out
+    except Exception:
+        return default_cfg
+
+
+def _hm_to_min(hhmm: str) -> int:
+    try:
+        h, m = [int(x) for x in str(hhmm).strip().split(":")]
+        return h * 60 + m
+    except Exception:
+        return 0
+
+
 def resolve_effective_mode_and_pct(
     requested_mode: str,
     boost_pct_override: float | None,
     portfolio_inc: float = 300.0,
     force_reset: bool = False,
+    cfg: dict[str, Any] | None = None,
 ) -> tuple[str, float, str]:
     """Resolve mode ('reset'|'boost'|'portfolio'), amount/%, and human-readable rule label for IST time."""
     dt = now_ist()
+    c = cfg or {}
+    reset_amt = int(round(float(c.get("reset_budget") or 100.0)))
+    r_start = _hm_to_min(str(c.get("reset_window_start") or "00:00"))
+    r_end = _hm_to_min(str(c.get("reset_window_end") or "00:45"))
+    cur_min = dt.hour * 60 + dt.minute
+    p_hrs = float(c.get("portfolio_interval_hrs") or 2.0)
+    p_tag = f"{int(p_hrs)}H" if p_hrs.is_integer() else f"{p_hrs}H"
+
     if requested_mode == "portfolio":
-        return "portfolio", float(portfolio_inc), f"2H Portfolio Check (+₹{int(portfolio_inc)})"
+        return "portfolio", float(portfolio_inc), f"{p_tag} Portfolio Check (+₹{int(portfolio_inc)})"
     if requested_mode == "reset":
-        if force_reset or (dt.hour == 0 and dt.minute <= 45):
-            return "reset", 0.0, "Midnight Reset (₹100)"
+        if force_reset or (r_start <= cur_min <= r_end):
+            return "reset", 0.0, f"Midnight Reset (₹{reset_amt})"
         print(
             f"SAFETY GUARD: Blocking delayed 'reset' trigger at {dt.strftime('%I:%M %p IST')} "
-            "(only allowed 12:00–12:45 AM IST unless --force-reset); running boost instead."
+            "(only allowed inside configured reset window unless --force-reset); running boost instead."
         )
     if requested_mode == "auto":
-        if (dt.hour == 0 and dt.minute >= 1) or (dt.hour == 1 and dt.minute <= 30):
-            return "reset", 0.0, "Midnight Reset (₹100)"
-    pct = boost_pct_override if boost_pct_override is not None else (10.0 if dt.hour < 14 else 6.0)
+        if (dt.hour == 0 and dt.minute >= 1) or (dt.hour == 1 and dt.minute <= 30) or (r_start <= cur_min <= r_end):
+            return "reset", 0.0, f"Midnight Reset (₹{reset_amt})"
+
+    pct = boost_pct_override
+    matched_label = ""
+    if pct is None:
+        rules = c.get("boost_rules") if isinstance(c.get("boost_rules"), list) else []
+        for rule in rules:
+            if not isinstance(rule, dict) or rule.get("enabled") is False:
+                continue
+            f_min = _hm_to_min(str(rule.get("from") or "00:00"))
+            t_min = _hm_to_min(str(rule.get("to") or "23:59"))
+            if f_min <= cur_min <= t_min:
+                try:
+                    pct = float(rule.get("pct"))
+                    matched_label = str(rule.get("label") or "").strip()
+                    break
+                except Exception:
+                    pass
+    if pct is None:
+        pct = 10.0 if dt.hour < 14 else 6.0
     pct_str = f"{int(pct)}" if float(pct).is_integer() else f"{pct}"
-    label = (
-        f"Pre-2PM Boost (+{pct_str}%)"
-        if dt.hour < 14 and boost_pct_override is None
-        else f"Post-2PM Boost (+{pct_str}%)"
-        if boost_pct_override is None
-        else f"30m Boost (+{pct_str}%)"
-    )
+    if boost_pct_override is not None:
+        label = f"30m Boost (+{pct_str}%)"
+    elif matched_label:
+        label = f"{matched_label} (+{pct_str}%)"
+    else:
+        label = f"Pre-2PM Boost (+{pct_str}%)" if dt.hour < 14 else f"Post-2PM Boost (+{pct_str}%)"
     return "boost", float(pct), label
 
 
@@ -1042,25 +1125,31 @@ def run(
     session_file: Path,
 ) -> None:
     load_office_env(ROOT_DIR / ".env")
+    ads_cfg = load_ads_bot_config()
+    if reset_amount == 100.0 and ads_cfg.get("reset_budget"):
+        reset_amount = float(ads_cfg["reset_budget"])
+    if portfolio_inc == 300.0 and ads_cfg.get("portfolio_inc"):
+        portfolio_inc = float(ads_cfg["portfolio_inc"])
+    cooldown_min = int(ads_cfg.get("cooldown_min") or 25)
     mode, boost_pct, rule_label = resolve_effective_mode_and_pct(
-        requested_mode, boost_pct_override, portfolio_inc=portfolio_inc, force_reset=force_reset
+        requested_mode, boost_pct_override, portfolio_inc=portfolio_inc, force_reset=force_reset, cfg=ads_cfg
     )
     if mode == "reset" and not force_reset and _has_reset_run_today_ist():
         print("Midnight Reset already completed today IST; switching to boost mode instead.")
         mode, boost_pct, rule_label = resolve_effective_mode_and_pct(
-            "boost", boost_pct_override, portfolio_inc=portfolio_inc
+            "boost", boost_pct_override, portfolio_inc=portfolio_inc, cfg=ads_cfg
         )
 
-    if mode == "boost" and not dry_run and boost_pct_override is None:
-        cool_age = _recent_boost_cooldown_minutes(25)
+    if mode == "boost" and not dry_run and boost_pct_override is None and cooldown_min > 0:
+        cool_age = _recent_boost_cooldown_minutes(cooldown_min)
         if cool_age is not None:
-            msg = f"Skipped +{int(boost_pct)}% boost — last boost succeeded {cool_age}m ago (25m Amazon OOB settle cooldown)."
+            msg = f"Skipped +{int(boost_pct)}% boost — last boost succeeded {cool_age}m ago ({cooldown_min}m Amazon OOB settle cooldown)."
             print(f"[COOLDOWN] {msg}")
             if record_log:
                 log_to_supabase(
                     mode="boost",
                     rule_label=rule_label,
-                    budget_action="Boost Cooldown (25m)",
+                    budget_action=f"Boost Cooldown ({cooldown_min}m)",
                     campaigns_count=0,
                     status="no_action",
                     message=msg,
@@ -1071,7 +1160,9 @@ def run(
                 finish_run(jr_cool, status="ok", current_step="boost cooldown skipped")
                 return
             mode = "portfolio"
-            rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
+            p_hrs = float(ads_cfg.get("portfolio_interval_hrs") or 2.0)
+            p_tag = f"{int(p_hrs)}H" if p_hrs.is_integer() else f"{p_hrs}H"
+            rule_label = f"{p_tag} Portfolio Check (+₹{int(portfolio_inc)})"
 
     print(f"[{now_ist_str()}] Amazon Ads Bot | mode={mode} | rule='{rule_label}' | dry_run={dry_run}")
 

@@ -544,6 +544,50 @@ export default async function handler(req, res) {
 
   if (req.method === 'GET') {
     const reqUrl = String(req.url || '');
+    const wantPrintLogs = req.query?.print_logs === '1' || reqUrl.includes('print_logs=1');
+    if (wantPrintLogs) {
+      const dateRaw = String(req.query?.date || '').trim();
+      const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '';
+      const logs = (await readBucketJson(supabaseUrl, serviceKey, dateStr ? `print_logs_${dateStr}.json` : 'print_logs_latest.json'))
+        || (dateStr ? await readBucketJson(supabaseUrl, serviceKey, 'print_logs_latest.json') : null)
+        || [];
+      const audit = (await readBucketJson(supabaseUrl, serviceKey, dateStr ? `print_audit_${dateStr}.json` : 'print_audit_latest.json'))
+        || (dateStr ? await readBucketJson(supabaseUrl, serviceKey, 'print_audit_latest.json') : null)
+        || null;
+      const printSchedule = (await readBucketJson(supabaseUrl, serviceKey, 'print_schedule.json')) || {
+        enabled: true,
+        times: ['09:15', '11:15', '13:45', '16:05'],
+        alert_on_mismatch: true,
+      };
+      return res.status(200).json({ ok: true, logs, audit, printSchedule });
+    }
+    const wantAdsConfig = req.query?.ads_config === '1' || reqUrl.includes('ads_config=1');
+    if (wantAdsConfig) {
+      const adsConfig = (await readBucketJson(supabaseUrl, serviceKey, 'ads_bot_config.json')) || {
+        reset_budget: 100,
+        reset_window_start: '00:00',
+        reset_window_end: '00:45',
+        portfolio_inc: 300,
+        portfolio_interval_hrs: 2,
+        cooldown_min: 25,
+        boost_rules: [
+          { from: '00:45', to: '14:00', pct: 10, label: 'Pre-2PM Boost', enabled: true },
+          { from: '14:00', to: '23:59', pct: 6, label: 'Post-2PM Boost', enabled: true },
+        ],
+      };
+      return res.status(200).json({ ok: true, isOwner: auth.isOwner, adsConfig });
+    }
+    const wantCptFeed = req.query?.cpt_feed === '1' || reqUrl.includes('cpt_feed=1');
+    if (wantCptFeed) {
+      const feed = (await readBucketJson(supabaseUrl, serviceKey, 'all_orders_cpt.json')) || {
+        updated_at: null,
+        total: 0,
+        urgent_count: 0,
+        warning_count: 0,
+        orders: [],
+      };
+      return res.status(200).json({ ok: true, feed });
+    }
     const wantPrintQueue = req.query?.print_queue === '1' || reqUrl.includes('print_queue=1');
     if (wantPrintQueue) {
       const dateRaw = String(req.query?.date || '').trim();
@@ -607,8 +651,73 @@ export default async function handler(req, res) {
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
   const action = String(body.action || '').trim();
 
+  if (action === 'save_ads_config') {
+    if (!auth.isOwner) {
+      return res.status(403).json({ error: 'Only the owner can edit Ads Bot rules.' });
+    }
+    const rawCfg = body.ads_config || {};
+    const safeTime = (v, fb) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '').trim()) ? String(v).trim() : fb);
+    const rules = Array.isArray(rawCfg.boost_rules)
+      ? rawCfg.boost_rules
+          .map((r) => ({
+            from: safeTime(r?.from, '00:45'),
+            to: safeTime(r?.to, '23:59'),
+            pct: Math.max(0.5, Math.min(100, Number(r?.pct || 6))),
+            label: String(r?.label || 'Boost').trim().slice(0, 40),
+            enabled: r?.enabled !== false,
+          }))
+          .slice(0, 12)
+      : [];
+    const cleaned = {
+      reset_budget: Math.max(1, Math.min(100000, Number(rawCfg.reset_budget || 100))),
+      reset_window_start: safeTime(rawCfg.reset_window_start, '00:00'),
+      reset_window_end: safeTime(rawCfg.reset_window_end, '00:45'),
+      portfolio_inc: Math.max(1, Math.min(50000, Number(rawCfg.portfolio_inc || 300))),
+      portfolio_interval_hrs: Math.max(0.5, Math.min(24, Number(rawCfg.portfolio_interval_hrs || 2))),
+      cooldown_min: Math.max(0, Math.min(240, Number(rawCfg.cooldown_min ?? 25))),
+      boost_rules: rules.length > 0 ? rules : [{ from: '00:45', to: '23:59', pct: 6, label: 'Default Boost', enabled: true }],
+      updated_at: new Date().toISOString(),
+      updated_by: auth.email || '',
+    };
+    await writeBucketJson(supabaseUrl, serviceKey, 'ads_bot_config.json', cleaned);
+    return res.status(200).json({ ok: true, adsConfig: cleaned, message: 'Saved Ads Bot rules.' });
+  }
+
+  if (action === 'save_print_schedule') {
+    const rawSched = body.print_schedule || {};
+    const times = validateTimes(Array.isArray(rawSched.times) ? rawSched.times : []);
+    const cleaned = {
+      enabled: rawSched.enabled !== false,
+      times,
+      alert_on_mismatch: rawSched.alert_on_mismatch !== false,
+      updated_at: new Date().toISOString(),
+      updated_by: auth.email || '',
+    };
+    await writeBucketJson(supabaseUrl, serviceKey, 'print_schedule.json', cleaned);
+    return res.status(200).json({ ok: true, printSchedule: cleaned, message: 'Saved print audit schedule.' });
+  }
+
+  if (action === 'platform_fallback') {
+    const channel = String(body.channel || 'flex').trim().toLowerCase();
+    const batchName = String(body.batch_name || '').trim().slice(0, 64);
+    const orderIds = Array.isArray(body.order_ids)
+      ? body.order_ids.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 50)
+      : [];
+    const errorReason = String(body.error_reason || 'manual_fallback').trim().slice(0, 240);
+    const dateRaw = String(body.date || '').trim();
+    const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '';
+    const job = await enqueueOpsJob(supabaseUrl, serviceKey, {
+      type: 'scan',
+      channel: 'platform_fallback',
+      params: { channel, batch_name: batchName, order_ids: orderIds, error_reason: errorReason, date: dateStr },
+      priority: 98,
+      requested_by: auth.email || '',
+    });
+    return res.status(200).json({ ok: true, mode: 'queue', job, message: `Platform fallback queued for ${channel.toUpperCase()}.` });
+  }
+
   if (action === 'print_queue') {
-    const allowedPrintActions = ['scan', 'merge', 'mark_printed', 'delete', 'print', 'printer_prefs', 'save_config'];
+    const allowedPrintActions = ['scan', 'audit', 'merge', 'mark_printed', 'delete', 'print', 'printer_prefs', 'save_config'];
     const printAction = String(body.print_action || 'scan').trim().toLowerCase();
     if (!allowedPrintActions.includes(printAction)) {
       return res.status(400).json({ error: `Invalid print_action: ${printAction}` });
@@ -674,7 +783,7 @@ export default async function handler(req, res) {
     const files = rawFiles
       .map((f) => String(f || '').trim())
       .filter((f) => f && safePdfRe.test(f));
-    const needsFiles = printAction !== 'scan' && printAction !== 'printer_prefs';
+    const needsFiles = printAction !== 'scan' && printAction !== 'audit' && printAction !== 'printer_prefs';
     if (needsFiles && files.length === 0) {
       return res.status(400).json({ error: 'Select at least one valid PDF file.' });
     }

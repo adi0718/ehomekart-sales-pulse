@@ -22,6 +22,8 @@ import { SkuTable } from './components/SkuTable';
 import { SkuModal } from './components/SkuModal';
 import { AdsBudgetLogTab } from './components/AdsBudgetLogTab';
 import { OrderProcessingTab } from './components/OrderProcessingTab';
+import { AllOrdersCptTab } from './components/AllOrdersCptTab';
+import { OrdersPrintLogs } from './components/OrdersPrintLogs';
 import { OrdersPrintQueue } from './components/OrdersPrintQueue';
 import { isOrderProcessingLog } from './lib/logFilters';
 import { AmazonSessionModal, type PortalReloginTarget } from './components/AmazonSessionModal';
@@ -684,11 +686,16 @@ export function App() {
             }}
             onRefreshLogs={refreshAdsLogsOnly}
           />
+        ) : activeTab === 'cpt' ? (
+          <AllOrdersCptTab session={session} />
         ) : activeTab === 'print' ? (
-          <OrdersPrintQueue
-            session={session}
-            onCountChange={setPrintQueueCount}
-          />
+          <div className="space-y-3">
+            <OrdersPrintQueue
+              session={session}
+              onCountChange={setPrintQueueCount}
+            />
+            <OrdersPrintLogs session={session} />
+          </div>
         ) : activeTab === 'ads' ? (
           <AdsBudgetLogTab
             logs={onlyAdsLogs}

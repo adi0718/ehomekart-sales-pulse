@@ -86,7 +86,10 @@ html[data-theme] header {
   border-color: var(--border-card) !important;
 }
 
-html[data-theme] .bg-white {
+html[data-theme] .bg-white,
+html[data-theme] .bg-white\/95,
+html[data-theme] .bg-white\/90,
+html[data-theme] .bg-white\/80 {
   background-color: var(--bg-card) !important;
 }
 
@@ -94,13 +97,44 @@ html[data-theme] .bg-slate-50,
 html[data-theme] .bg-slate-50\/80,
 html[data-theme] .bg-slate-50\/90,
 html[data-theme] .bg-slate-50\/70,
-html[data-theme] .bg-slate-100 {
+html[data-theme] .bg-slate-50\/60,
+html[data-theme] .bg-slate-100,
+html[data-theme] .bg-slate-200 {
   background-color: var(--bg-subtle) !important;
 }
 
 html[data-theme] .border-slate-200,
+html[data-theme] .border-slate-200\/80,
+html[data-theme] .border-slate-300,
 html[data-theme] .border-slate-100 {
   border-color: var(--border-card) !important;
+}
+
+:is(html[data-theme="espresso"], html[data-theme="olive"]) :is(.hover\:bg-slate-50:hover, .hover\:bg-slate-50\/70:hover, .hover\:bg-slate-100:hover, .hover\:bg-white:hover) {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+}
+:is(html[data-theme="espresso"], html[data-theme="olive"]) :is(.divide-slate-100 > :not(:first-child), .divide-slate-200 > :not(:first-child)) {
+  border-color: var(--border-card) !important;
+}
+:is(html[data-theme="espresso"], html[data-theme="olive"]) :is(.bg-slate-900, .bg-slate-800) {
+  background-color: var(--accent) !important;
+  color: #141414 !important;
+}
+:is(html[data-theme="espresso"], html[data-theme="olive"]) select option {
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+}
+:is(html[data-theme="espresso"], html[data-theme="olive"]) .recharts-tooltip-wrapper .recharts-default-tooltip {
+  background-color: var(--bg-card) !important;
+  border-color: var(--border-card) !important;
+  color: var(--text-primary) !important;
+}
+:is(html[data-theme="espresso"], html[data-theme="olive"]) .recharts-cartesian-grid line {
+  stroke: var(--border-card) !important;
+  stroke-opacity: 0.45;
+}
+:is(html[data-theme="espresso"], html[data-theme="olive"]) .recharts-text {
+  fill: var(--text-secondary);
 }
 
 html[data-theme="espresso"] .text-slate-900,
@@ -136,11 +170,11 @@ html[data-theme="olive"] .text-slate-400 {
   background-color: rgba(192, 132, 252, 0.16) !important;
   border-color: rgba(192, 132, 252, 0.32) !important;
 }
-:is(html[data-theme="espresso"], html[data-theme="olive"]) :is(.bg-rose-50, .bg-rose-100, .bg-rose-50\/80, .bg-pink-50, .bg-pink-100) {
+:is(html[data-theme="espresso"], html[data-theme="olive"]) :is(.bg-rose-50, .bg-rose-50\/70, .bg-rose-100, .bg-rose-50\/80, .bg-pink-50, .bg-pink-100) {
   background-color: rgba(251, 113, 133, 0.18) !important;
   border-color: rgba(251, 113, 133, 0.34) !important;
 }
-:is(html[data-theme="espresso"], html[data-theme="olive"]) :is(.bg-amber-50, .bg-amber-100, .bg-orange-50, .bg-orange-100) {
+:is(html[data-theme="espresso"], html[data-theme="olive"]) :is(.bg-amber-50, .bg-amber-50\/60, .bg-amber-100, .bg-orange-50, .bg-orange-100) {
   background-color: rgba(245, 158, 11, 0.18) !important;
   border-color: rgba(245, 158, 11, 0.36) !important;
 }

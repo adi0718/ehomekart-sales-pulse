@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AdsBudgetLog } from '../types';
 import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
+import { AdsRulesTable } from './AdsRulesTable';
 
 interface AdsBudgetLogTabProps {
   logs: AdsBudgetLog[];
@@ -736,6 +737,11 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           </>
         )}
       </section>
+
+      <AdsRulesTable
+        session={session || null}
+        isOwner={(session?.user?.email || '').toLowerCase() === 'adi0723@gmail.com'}
+      />
     </div>
   );
 };
