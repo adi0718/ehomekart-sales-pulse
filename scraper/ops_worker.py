@@ -46,13 +46,19 @@ PLANNER_INTERVAL_SEC = 15.0
 DAYTIME_SYNC_CADENCE_SEC = {
     "oms": 30 * 60,
     "flipkart": 45 * 60,
-    "amazon_sc": 60 * 60,
+    "amazon_sc": 10 * 60,
+}
+EVENING_SYNC_CADENCE_SEC = {
+    "oms": 30 * 60,
+    "flipkart": 45 * 60,
+    "amazon_sc": 5 * 60,
 }
 NIGHTTIME_SYNC_CADENCE_SEC = {
     "oms": 120 * 60,
     "flipkart": 120 * 60,
-    "amazon_sc": 120 * 60,
+    "amazon_sc": 30 * 60,
 }
+_LAST_FULL_AMZ_SC_TS = 0.0
 
 
 def _resolve_target_date_ist(explicit_date: str = "", now_ist_dt: datetime | None = None) -> str:
@@ -67,9 +73,11 @@ def _resolve_target_date_ist(explicit_date: str = "", now_ist_dt: datetime | Non
 
 
 def _current_sync_cadences(ist_now: datetime) -> dict[str, int]:
-    """Return Day (08:00-21:59 IST) or Night (22:00-07:59 IST) periodic sync cadences."""
-    if 8 <= ist_now.hour < 22:
+    """Return Day (08:00-15:59 IST), Evening (16:00-23:59 IST), or Night (00:00-07:59 IST) sync cadences."""
+    if 8 <= ist_now.hour < 16:
         return DAYTIME_SYNC_CADENCE_SEC
+    if 16 <= ist_now.hour <= 23:
+        return EVENING_SYNC_CADENCE_SEC
     return NIGHTTIME_SYNC_CADENCE_SEC
 
 _STOP_REQUESTED = False
@@ -308,7 +316,10 @@ def _build_commands_for_job(job: dict[str, Any]) -> list[tuple[str, list[str], i
             return [("sync_flipkart.py", [], 300)]
         if channel == "amazon_sc":
             days = str(params.get("days") or "3")
-            return [("sync_amazon_sc.py", ["--days", days, "--max-orders", "1200"], 300)]
+            args = ["--days", days, "--max-orders", "1200"]
+            if params.get("fast"):
+                args.append("--fast")
+            return [("sync_amazon_sc.py", args, 300)]
         days = str(params.get("days") or "1")
         args = ["--days", days]
         if params.get("scan_counts", True):
@@ -1065,9 +1076,16 @@ def _planner_tick(client: Any, host: str) -> None:
                     if (now_utc - ref_dt).total_seconds() >= cadence_sec:
                         should_enqueue = True
             if should_enqueue:
+                global _LAST_FULL_AMZ_SC_TS
                 sync_bucket = int(now_utc.timestamp() // cadence_sec)
                 sync_slot_key = f"sync|{sync_ch}|{sync_bucket}"
-                sync_params = {"days": "3"} if sync_ch == "amazon_sc" else ({"days": "3", "scan_counts": True} if sync_ch == "oms" else {})
+                if sync_ch == "amazon_sc":
+                    is_full_due = (time.time() - _LAST_FULL_AMZ_SC_TS) >= 3600.0
+                    sync_params = {"days": "3", "fast": False} if is_full_due else {"days": "1", "fast": True}
+                elif sync_ch == "oms":
+                    sync_params = {"days": "3", "scan_counts": True}
+                else:
+                    sync_params = {}
                 inserted_sync = _try_insert_slot_job(
                     client,
                     {
@@ -1082,6 +1100,8 @@ def _planner_tick(client: Any, host: str) -> None:
                     },
                 )
                 if inserted_sync:
+                    if sync_ch == "amazon_sc" and not sync_params.get("fast"):
+                        _LAST_FULL_AMZ_SC_TS = time.time()
                     print(f"[planner:{host}] Enqueued periodic sync {sync_slot_key}", flush=True)
         except Exception as exc:
             if "23505" not in str(exc):

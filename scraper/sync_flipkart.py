@@ -68,6 +68,31 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
 
         current_label = "Upcoming"
         last_page_info: dict[str, Any] = {}
+        graphql_seen = [0]
+        fsg_rows_seen = [0]
+
+        def _is_shipment_graphql(resp: Any) -> bool:
+            if "orchestrator/graphql" not in resp.url or resp.status != 200:
+                return False
+            pd = resp.request.post_data or ""
+            return ("GetShipmentListByOrderId" in pd) or ("filteredShipmentGroups" in pd) or ("shipment" in pd.lower())
+
+        def _tile_looks_empty() -> bool:
+            try:
+                txt = (page.locator("body").inner_text(timeout=1500) or "").lower()
+                return any(
+                    m in txt
+                    for m in (
+                        "no shipments",
+                        "no orders",
+                        "0 shipments",
+                        "0 orders",
+                        "no records found",
+                        "nothing to show",
+                    )
+                )
+            except Exception:
+                return False
 
         def on_response(resp: Any) -> None:
             if "orchestrator/graphql" in resp.url and resp.status == 200:
@@ -76,6 +101,7 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                     fsg = (data.get("data") or {}).get("filteredShipmentGroups") or {}
                     if not fsg:
                         return
+                    graphql_seen[0] += 1
                     last_page_info["hasMore"] = bool((fsg.get("pageInfo") or {}).get("hasMore"))
                     last_page_info["total"] = (fsg.get("pageInfo") or {}).get("total")
                     for sg in fsg.get("shipmentGroups") or []:
@@ -83,6 +109,7 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                             oid = sh.get("orderId")
                             if oid and oid not in results:
                                 results[oid] = (current_label, sh)
+                                fsg_rows_seen[0] += 1
                 except Exception:
                     pass
 
@@ -92,68 +119,56 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
             for idx, (tile_key, status_label) in enumerate(FLIPKART_TILES):
                 current_label = status_label
                 last_page_info.clear()
+                graphql_seen[0] = 0
+                fsg_rows_seen[0] = 0
                 query = quote(f'{{"activeShipmentTile":"{tile_key}"}}')
                 url = f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={query}"
 
                 try:
-                    with page.expect_response(
-                        lambda r: "orchestrator/graphql" in r.url
-                        and "GetShipmentListByOrderId" in (r.request.post_data or ""),
-                        timeout=12000,
-                    ):
+                    with page.expect_response(_is_shipment_graphql, timeout=5500):
                         page.goto(url, wait_until="domcontentloaded", timeout=60000)
                 except Exception:
+                    pass
+                page.wait_for_timeout(400)
+
+                if graphql_seen[0] == 0 and not _tile_looks_empty():
                     try:
-                        with page.expect_response(
-                            lambda r: "orchestrator/graphql" in r.url
-                            and "GetShipmentListByOrderId" in (r.request.post_data or ""),
-                            timeout=14000,
-                        ):
+                        with page.expect_response(_is_shipment_graphql, timeout=6500):
                             page.reload(wait_until="domcontentloaded", timeout=60000)
                     except Exception:
                         pass
-                page.wait_for_timeout(1200)
+                    page.wait_for_timeout(400)
 
-                if tile_key in {"pendingToAccept", "pendingToPack"}:
+                if tile_key in {"pendingToAccept", "pendingToPack"} and fsg_rows_seen[0] == 0 and not _tile_looks_empty():
                     order_id_btn = page.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')").last
                     if order_id_btn.count() > 0 and order_id_btn.is_visible():
                         try:
-                            with page.expect_response(
-                                lambda r: "orchestrator/graphql" in r.url
-                                and "GetShipmentListByOrderId" in (r.request.post_data or ""),
-                                timeout=10000,
-                            ):
+                            with page.expect_response(_is_shipment_graphql, timeout=4500):
                                 order_id_btn.click(force=True)
                         except Exception:
                             pass
-                        page.wait_for_timeout(1200)
+                        page.wait_for_timeout(400)
 
                 if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
                     relogin_ok, _ = try_auto_relogin(page, "flipkart")
                     if relogin_ok:
+                        graphql_seen[0] = 0
+                        fsg_rows_seen[0] = 0
                         try:
-                            with page.expect_response(
-                                lambda r: "orchestrator/graphql" in r.url
-                                and "GetShipmentListByOrderId" in (r.request.post_data or ""),
-                                timeout=14000,
-                            ):
+                            with page.expect_response(_is_shipment_graphql, timeout=6500):
                                 page.goto(url, wait_until="domcontentloaded", timeout=60000)
                         except Exception:
                             page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                        page.wait_for_timeout(1500)
-                        if tile_key in {"pendingToAccept", "pendingToPack"}:
+                        page.wait_for_timeout(600)
+                        if tile_key in {"pendingToAccept", "pendingToPack"} and fsg_rows_seen[0] == 0 and not _tile_looks_empty():
                             order_id_btn = page.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')").last
                             if order_id_btn.count() > 0 and order_id_btn.is_visible():
                                 try:
-                                    with page.expect_response(
-                                        lambda r: "orchestrator/graphql" in r.url
-                                        and "GetShipmentListByOrderId" in (r.request.post_data or ""),
-                                        timeout=10000,
-                                    ):
+                                    with page.expect_response(_is_shipment_graphql, timeout=4500):
                                         order_id_btn.click(force=True)
                                 except Exception:
                                     pass
-                                page.wait_for_timeout(1200)
+                                page.wait_for_timeout(400)
                 if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
                     logged_in_ok = False
                     print(
