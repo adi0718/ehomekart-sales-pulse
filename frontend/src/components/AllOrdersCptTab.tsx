@@ -102,9 +102,11 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
     [feed?.orders]
   );
 
-  const triggerChannelProcess = async (ch: string) => {
+  const triggerChannelProcess = async (ch: string, subset?: CptOrderItem[]) => {
     if (!session?.access_token) return;
     const apiCh = ch === 'FK' ? 'flipkart' : ch.toLowerCase();
+    const picklistIds = Array.from(new Set((subset || []).map((o) => o.picklist_id).filter(Boolean)));
+    const orderIds = (subset || []).map((o) => o.order_id).filter(Boolean);
     setBusy(`proc_${ch}`);
     setToast(null);
     try {
@@ -114,12 +116,19 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
         body: JSON.stringify({
           action: apiCh === 'flex' ? 'flex_chain' : 'oms_process',
           channel: apiCh,
-          dates: { today: true, tomorrow: false, future: false },
+          dates: { today: true, tomorrow: true, future: false },
+          batch_name: picklistIds[0] || undefined,
+          order_ids: orderIds.length > 0 ? orderIds : undefined,
           dry_run: false,
         }),
       });
       const data = await resp.json().catch(() => ({}));
-      setToast(resp.ok ? data?.message || `Queued ${ch} processing.` : data?.error || 'Failed to queue.');
+      setToast(
+        resp.ok
+          ? data?.message ||
+              `Queued ${ch} processing${orderIds.length ? ` (${orderIds.length} selected order(s))` : ''}.`
+          : data?.error || 'Failed to queue.'
+      );
     } finally {
       setBusy(null);
     }
@@ -168,7 +177,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               <button
                 type="button"
                 disabled={busy !== null}
-                onClick={() => triggerChannelProcess(urgentOrders[0].channel)}
+                onClick={() => triggerChannelProcess(urgentOrders[0].channel, urgentOrders.filter((o) => o.channel === urgentOrders[0].channel))}
                 className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 cursor-pointer"
               >
                 Process {urgentOrders[0].channel} Now
@@ -279,10 +288,10 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               <button
                 type="button"
                 disabled={busy !== null}
-                onClick={() => triggerChannelProcess(selectedOrders[0].channel)}
+                onClick={() => triggerChannelProcess(selectedOrders[0].channel, selectedOrders.filter((o) => o.channel === selectedOrders[0].channel))}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-medium cursor-pointer"
               >
-                <Play className="w-3 h-3" /> Process {selectedOrders[0].channel}
+                <Play className="w-3 h-3" /> Process Selected ({selectedOrders[0].channel})
               </button>
               <button
                 type="button"
@@ -304,6 +313,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 <th className="px-2.5 py-2 w-8"></th>
                 <th className="px-2.5 py-2">Channel</th>
                 <th className="px-2.5 py-2">Order ID</th>
+                <th className="px-2.5 py-2">Picklist / Batch</th>
                 <th className="px-2.5 py-2">SKU · Qty</th>
                 <th className="px-2.5 py-2">CPT / SLA</th>
                 <th className="px-2.5 py-2">Platform</th>
@@ -313,7 +323,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             <tbody className="divide-y divide-slate-100">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
+                  <td colSpan={8} className="px-3 py-6 text-center text-slate-500">
                     No active orders match these filters.
                   </td>
                 </tr>
@@ -343,6 +353,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                         </span>
                       </td>
                       <td className="px-2.5 py-2 font-mono text-slate-900 font-medium">{o.order_id}</td>
+                      <td className="px-2.5 py-2 font-mono text-[11px] text-slate-600">{o.picklist_id || '—'}</td>
                       <td className="px-2.5 py-2 text-slate-700 font-mono-num">
                         {o.sku} ×{o.qty}
                       </td>

@@ -39,6 +39,9 @@ export interface PrintAuditReport {
   printed_files: number;
   printed_pages: number;
   expected_total_pages: number;
+  oms_packed_orders?: number;
+  pdf_order_count?: number;
+  missing_from_pdfs?: string[];
   mismatches: string[];
 }
 
@@ -63,7 +66,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
   });
   const [timesText, setTimesText] = useState('09:15, 11:15, 13:45, 16:05');
   const [selected, setSelected] = useState<PrintLogEntry | null>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -220,31 +223,45 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
 
           {/* Audit Summary */}
           {audit && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <div className="rounded-lg border border-slate-200 p-2 bg-white">
-                <div className="text-[10px] text-slate-500">Spooler Printed (307)</div>
-                <div className="text-sm font-bold font-mono-num text-slate-900">
-                  {audit.spooler_pages_printed}p ({audit.spooler_event_count} jobs)
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="rounded-lg border border-slate-200 p-2 bg-white">
+                  <div className="text-[10px] text-slate-500">Spooler Printed (307)</div>
+                  <div className="text-sm font-bold font-mono-num text-slate-900">
+                    {audit.spooler_pages_printed}p ({audit.spooler_event_count} jobs)
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-2 bg-white">
+                  <div className="text-[10px] text-slate-500">In PRINTED\</div>
+                  <div className="text-sm font-bold font-mono-num text-emerald-700">
+                    {audit.printed_pages}p ({audit.printed_files} files)
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-2 bg-white">
+                  <div className="text-[10px] text-slate-500">Pending TO_PRINT\</div>
+                  <div className="text-sm font-bold font-mono-num text-amber-700">
+                    {audit.to_print_pages}p ({audit.to_print_files} files)
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-2 bg-white">
+                  <div className="text-[10px] text-slate-500">OMS vs PDF Orders</div>
+                  <div className="text-sm font-bold font-mono-num text-slate-900">
+                    {audit.pdf_order_count ?? 0} / {audit.oms_packed_orders ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-2 bg-white">
+                  <div className="text-[10px] text-slate-500">Mismatches</div>
+                  <div className={`text-sm font-bold font-mono-num ${audit.mismatches.length ? 'text-rose-700' : 'text-emerald-700'}`}>
+                    {audit.mismatches.length}
+                  </div>
                 </div>
               </div>
-              <div className="rounded-lg border border-slate-200 p-2 bg-white">
-                <div className="text-[10px] text-slate-500">In PRINTED\</div>
-                <div className="text-sm font-bold font-mono-num text-emerald-700">
-                  {audit.printed_pages}p ({audit.printed_files} files)
+              {audit.missing_from_pdfs && audit.missing_from_pdfs.length > 0 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900">
+                  <strong>Missing from PDFs:</strong>{' '}
+                  <span className="font-mono">{audit.missing_from_pdfs.slice(0, 12).join(', ')}</span>
                 </div>
-              </div>
-              <div className="rounded-lg border border-slate-200 p-2 bg-white">
-                <div className="text-[10px] text-slate-500">Pending TO_PRINT\</div>
-                <div className="text-sm font-bold font-mono-num text-amber-700">
-                  {audit.to_print_pages}p ({audit.to_print_files} files)
-                </div>
-              </div>
-              <div className="rounded-lg border border-slate-200 p-2 bg-white">
-                <div className="text-[10px] text-slate-500">Mismatches</div>
-                <div className={`text-sm font-bold font-mono-num ${audit.mismatches.length ? 'text-rose-700' : 'text-emerald-700'}`}>
-                  {audit.mismatches.length}
-                </div>
-              </div>
+              )}
             </div>
           )}
 
@@ -330,7 +347,21 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
               )}
             </div>
             <div>
-              <div className="font-semibold text-slate-700 mb-1">Batch / Files ({(selected.files || []).length})</div>
+              <div className="font-semibold text-slate-700 mb-1">Batch IDs ({(selected.batch_ids || []).length})</div>
+              {(selected.batch_ids || []).length === 0 ? (
+                <div className="text-slate-500">No batch IDs recorded for this action.</div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 bg-slate-50 border border-slate-200 rounded-lg p-2">
+                  {selected.batch_ids!.map((bid) => (
+                    <span key={bid} className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-900 font-semibold">
+                      {bid}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <div className="font-semibold text-slate-700 mb-1">Files ({(selected.files || []).length})</div>
               <ul className="space-y-1 font-mono text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2">
                 {(selected.files || []).map((f) => (
                   <li key={f} className="text-slate-800 break-all">{f}</li>

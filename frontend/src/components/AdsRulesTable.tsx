@@ -25,6 +25,7 @@ export interface AdsBotConfig {
 interface AdsRulesTableProps {
   session: Session | null;
   isOwner: boolean;
+  onConfigChange?: (cfg: AdsBotConfig) => void;
 }
 
 const DEFAULT_CFG: AdsBotConfig = {
@@ -40,8 +41,8 @@ const DEFAULT_CFG: AdsBotConfig = {
   ],
 };
 
-export const AdsRulesTable: React.FC<AdsRulesTableProps> = ({ session, isOwner }) => {
-  const [open, setOpen] = useState(false);
+export const AdsRulesTable: React.FC<AdsRulesTableProps> = ({ session, isOwner, onConfigChange }) => {
+  const [open, setOpen] = useState(true);
   const [cfg, setCfg] = useState<AdsBotConfig>(DEFAULT_CFG);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -58,14 +59,16 @@ export const AdsRulesTable: React.FC<AdsRulesTableProps> = ({ session, isOwner }
       if (!resp.ok) return;
       const data = await resp.json();
       if (data?.adsConfig) {
-        setCfg({ ...DEFAULT_CFG, ...data.adsConfig });
+        const merged = { ...DEFAULT_CFG, ...data.adsConfig };
+        setCfg(merged);
+        onConfigChange?.(merged);
       }
     } catch {
       // ignore transient error
     } finally {
       setLoading(false);
     }
-  }, [session?.access_token]);
+  }, [session?.access_token, onConfigChange]);
 
   useEffect(() => {
     load();
@@ -89,7 +92,10 @@ export const AdsRulesTable: React.FC<AdsRulesTableProps> = ({ session, isOwner }
         setMsg({ kind: 'err', text: data?.error || 'Failed to save Ads Bot rules.' });
         return;
       }
-      if (data.adsConfig) setCfg(data.adsConfig);
+      if (data.adsConfig) {
+        setCfg(data.adsConfig);
+        onConfigChange?.(data.adsConfig);
+      }
       setMsg({ kind: 'ok', text: 'Saved! Takes effect on the next Ads Bot run.' });
     } catch (err) {
       setMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Save failed' });

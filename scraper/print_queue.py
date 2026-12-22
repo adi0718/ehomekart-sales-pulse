@@ -932,6 +932,45 @@ def audit_windows_print_events(date_str: str | None = None) -> dict[str, Any]:
     if spooler_pages > 0 and printed_dir_pages > 0 and spooler_pages < printed_dir_pages:
         mismatches.append(f"Spooler printed {spooler_pages} pages vs {printed_dir_pages} pages in PRINTED\\")
 
+    # Cross-check packed/shipped OMS orders for this date against PDF Order IDs
+    pdf_order_ids: set[str] = set()
+    for p in to_print_pdfs + printed_pdfs:
+        for oid in _extract_order_ids_from_pdf(p):
+            pdf_order_ids.add(oid)
+    oms_packed_oids: set[str] = set()
+    oms_missing_pdfs: list[str] = []
+    try:
+        client_oms = _get_supabase_client()
+        if client_oms is not None:
+            start_utc = datetime.strptime(d, "%Y-%m-%d").replace(tzinfo=IST).astimezone(timezone.utc).isoformat()
+            end_utc = (datetime.strptime(d, "%Y-%m-%d").replace(tzinfo=IST) + timedelta(days=1)).astimezone(timezone.utc).isoformat()
+            oms_res = (
+                client_oms.table("oms_orders")
+                .select("channel_order_id,channel_sub_order_id,order_status,channel_name")
+                .gte("order_date", start_utc)
+                .lt("order_date", end_utc)
+                .limit(500)
+                .execute()
+            )
+            packed_tokens = ("packed", "ready to ship", "rts", "dispatched", "shipped", "manifest", "handover", "transit", "delivered")
+            for row in oms_res.data or []:
+                sub_id = str(row.get("channel_sub_order_id") or "")
+                if sub_id.startswith(("AMZSC_", "FKSC_")):
+                    continue
+                st = str(row.get("order_status") or "").lower()
+                if any(tok in st for tok in packed_tokens):
+                    oid_val = str(row.get("channel_order_id") or "").strip()
+                    if oid_val:
+                        oms_packed_oids.add(oid_val)
+            if pdf_order_ids and oms_packed_oids:
+                oms_missing_pdfs = sorted(oms_packed_oids - pdf_order_ids)
+                if oms_missing_pdfs:
+                    mismatches.append(
+                        f"{len(oms_missing_pdfs)} packed OMS order(s) missing from TO_PRINT\\/PRINTED\\ PDFs"
+                    )
+    except Exception:
+        pass
+
     audit = {
         "date": d,
         "audited_at": _now_ist().isoformat(),
@@ -942,6 +981,9 @@ def audit_windows_print_events(date_str: str | None = None) -> dict[str, Any]:
         "printed_files": len(printed_pdfs),
         "printed_pages": printed_dir_pages,
         "expected_total_pages": expected_pages,
+        "oms_packed_orders": len(oms_packed_oids),
+        "pdf_order_count": len(pdf_order_ids),
+        "missing_from_pdfs": oms_missing_pdfs[:40],
         "mismatches": mismatches,
         "events": events[:50],
     }

@@ -95,6 +95,38 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
     except Exception as exc:
         return {"ok": False, "reason": str(exc)[:200], "orders": []}
 
+    # Build real live platform_status map from AMZSC_/FKSC_ rows
+    portal_status_by_oid: dict[str, str] = {}
+    for r in rows:
+        sub_id = str(r.get("channel_sub_order_id") or "")
+        oid_k = str(r.get("channel_order_id") or "").strip()
+        if oid_k and (sub_id.startswith("AMZSC_") or sub_id.startswith("FKSC_")):
+            prefix = "SC" if sub_id.startswith("AMZSC_") else "FK"
+            portal_status_by_oid[oid_k] = f"{prefix}: {str(r.get('order_status') or 'Pending').strip()}"
+
+    # Build real picklist/batch map from recent ops_runs progress_json (order_ids -> batch_id)
+    picklist_by_oid: dict[str, str] = {}
+    try:
+        pr_res = (
+            sb.table("ops_runs")
+            .select("progress_json")
+            .in_("job_type", ["pick", "process"])
+            .order("id", desc=True)
+            .limit(40)
+            .execute()
+        )
+        for pr in pr_res.data or []:
+            pj = pr.get("progress_json") if isinstance(pr.get("progress_json"), dict) else {}
+            bid = str(pj.get("batch_id") or pj.get("picklist_id") or "").strip()
+            if not bid:
+                continue
+            for oid_val in pj.get("order_ids") or []:
+                ok_oid = str(oid_val or "").strip()
+                if ok_oid and ok_oid not in picklist_by_oid:
+                    picklist_by_oid[ok_oid] = bid
+    except Exception:
+        pass
+
     items: list[dict[str, Any]] = []
     urgent_10m: list[dict[str, Any]] = []
     warn_15m: list[dict[str, Any]] = []
@@ -130,16 +162,23 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
             mins_left = int((cpt_at - now).total_seconds() // 60)
 
         is_actionable = status.lower() in ("new", "pending", "upcoming", "unprocessed", "")
+        sub_id = str(r.get("channel_sub_order_id") or "")
+        is_portal_row = sub_id.startswith("AMZSC_") or sub_id.startswith("FKSC_")
+        plat_status = portal_status_by_oid.get(oid) or (
+            ("SC: " if sub_id.startswith("AMZSC_") else "FK: ") + (status or "Pending")
+            if is_portal_row
+            else "OMS only"
+        )
         item = {
             "order_id": oid,
-            "sub_order_id": str(r.get("channel_sub_order_id") or ""),
+            "sub_order_id": sub_id,
             "channel": ch,
             "channel_name": str(r.get("channel_name") or ""),
             "sku": str(r.get("product_sku_code") or r.get("listing_sku_code") or r.get("channel_sku_raw") or ""),
             "qty": int(r.get("qty") or 1),
-            "oms_status": status or "New",
-            "platform_status": status or "Pending",
-            "picklist_id": "",
+            "oms_status": "Not in OMS" if is_portal_row else (status or "New"),
+            "platform_status": plat_status,
+            "picklist_id": picklist_by_oid.get(oid, ""),
             "invoice_number": str(r.get("invoice_number") or ""),
             "order_date": odt.isoformat() if odt else "",
             "cpt_at": cpt_at.isoformat() if cpt_at else "",
@@ -149,7 +188,7 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
         }
         items.append(item)
         if fire_alarms and is_actionable:
-            if mins_left is not None and 0 <= mins_left <= 10:
+            if mins_left is not None and mins_left <= 10:
                 urgent_10m.append(item)
             elif mins_left is not None and 10 < mins_left <= 15:
                 warn_15m.append(item)

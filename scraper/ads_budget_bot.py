@@ -870,9 +870,11 @@ def _run_portfolio_check_on_page(
     portfolio_inc: float,
     dry_run: bool,
     record_log: bool,
+    portfolio_interval_hrs: float = 2.0,
 ) -> int:
-    """Navigate to Amazon Ads Portfolios page and boost any Out-of-budget / Not-delivering portfolio cap by +₹300."""
-    rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
+    """Navigate to Amazon Ads Portfolios page and boost any Out-of-budget / Not-delivering portfolio cap by +₹inc."""
+    p_tag = f"{int(portfolio_interval_hrs)}H" if float(portfolio_interval_hrs).is_integer() else f"{portfolio_interval_hrs}H"
+    rule_label = f"{p_tag} Portfolio Check (+₹{int(portfolio_inc)})"
     updated_names: list[str] = []
 
     page.goto(PORTFOLIOS_URL, wait_until="domcontentloaded", timeout=60000)
@@ -1130,7 +1132,10 @@ def run(
         reset_amount = float(ads_cfg["reset_budget"])
     if portfolio_inc == 300.0 and ads_cfg.get("portfolio_inc"):
         portfolio_inc = float(ads_cfg["portfolio_inc"])
-    cooldown_min = int(ads_cfg.get("cooldown_min") or 25)
+    cooldown_min = int(ads_cfg["cooldown_min"]) if ads_cfg.get("cooldown_min") is not None else 25
+    p_hrs = float(ads_cfg.get("portfolio_interval_hrs") or 2.0)
+    p_tag = f"{int(p_hrs)}H" if p_hrs.is_integer() else f"{p_hrs}H"
+    portfolio_interval_min = max(30, int(round(p_hrs * 60)) - 5)
     mode, boost_pct, rule_label = resolve_effective_mode_and_pct(
         requested_mode, boost_pct_override, portfolio_inc=portfolio_inc, force_reset=force_reset, cfg=ads_cfg
     )
@@ -1155,13 +1160,11 @@ def run(
                     message=msg,
                     dry_run=False,
                 )
-            if not (with_portfolio_if_due and _is_portfolio_check_due()):
+            if not (with_portfolio_if_due and _is_portfolio_check_due(portfolio_interval_min)):
                 jr_cool = start_run("ads", channel="Amazon Ads", initial_step="boost cooldown skipped", progress={"cooldown_age_min": cool_age})
                 finish_run(jr_cool, status="ok", current_step="boost cooldown skipped")
                 return
             mode = "portfolio"
-            p_hrs = float(ads_cfg.get("portfolio_interval_hrs") or 2.0)
-            p_tag = f"{int(p_hrs)}H" if p_hrs.is_integer() else f"{p_hrs}H"
             rule_label = f"{p_tag} Portfolio Check (+₹{int(portfolio_inc)})"
 
     print(f"[{now_ist_str()}] Amazon Ads Bot | mode={mode} | rule='{rule_label}' | dry_run={dry_run}")
@@ -1354,9 +1357,9 @@ def run(
                             message=msg,
                             dry_run=dry_run,
                         )
-                    if with_portfolio_if_due and _is_portfolio_check_due():
+                    if with_portfolio_if_due and _is_portfolio_check_due(portfolio_interval_min):
                         mode = "portfolio"
-                        rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
+                        rule_label = f"{p_tag} Portfolio Check (+₹{int(portfolio_inc)})"
                         action_desc = f"Increase out-of-budget portfolios by ₹{int(portfolio_inc)}"
                         step(jr, "checking portfolios")
                         total_updated = _run_portfolio_check_on_page(
@@ -1364,6 +1367,7 @@ def run(
                             portfolio_inc=portfolio_inc,
                             dry_run=dry_run,
                             record_log=record_log,
+                            portfolio_interval_hrs=p_hrs,
                         )
                     finish_run(jr, status="ok", current_step="finished", progress={"campaigns": total_updated})
                     return
@@ -1402,9 +1406,9 @@ def run(
                         message=msg,
                         dry_run=dry_run,
                     )
-                if with_portfolio_if_due and _is_portfolio_check_due():
+                if with_portfolio_if_due and _is_portfolio_check_due(portfolio_interval_min):
                     mode = "portfolio"
-                    rule_label = f"2H Portfolio Check (+₹{int(portfolio_inc)})"
+                    rule_label = f"{p_tag} Portfolio Check (+₹{int(portfolio_inc)})"
                     action_desc = f"Increase out-of-budget portfolios by ₹{int(portfolio_inc)}"
                     step(jr, "checking portfolios")
                     _run_portfolio_check_on_page(
@@ -1412,6 +1416,7 @@ def run(
                         portfolio_inc=portfolio_inc,
                         dry_run=dry_run,
                         record_log=record_log,
+                        portfolio_interval_hrs=p_hrs,
                     )
                 finish_run(jr, status="ok", current_step="finished", progress={"campaigns": total_updated})
             finally:

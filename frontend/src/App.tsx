@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import type { AdsBudgetLog, DashboardTab, DateRangePreset, OmsOrder, SkuCatalogItem, StatusFilterMode } from './types';
 import {
@@ -44,6 +44,8 @@ export function App() {
   const [adsLogs, setAdsLogs] = useState<AdsBudgetLog[]>([]);
   const [activeTab, setActiveTab] = useState<DashboardTab>('sales');
   const [printQueueCount, setPrintQueueCount] = useState<number>(0);
+  const [cptUrgentCount, setCptUrgentCount] = useState<number>(0);
+  const lastAutoOpenedUrgentKeyRef = useRef<string>('');
   const [profitUnlocked, setProfitUnlocked] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem('ehk_profit_unlocked') === 'true';
@@ -583,6 +585,45 @@ export function App() {
     };
   }, [demoMode, session?.access_token]);
 
+  useEffect(() => {
+    if (demoMode || !session?.access_token) return;
+    let cancelled = false;
+    const fetchCptUrgent = async () => {
+      try {
+        const resp = await fetch('/api/order-actions?cpt_feed=1', {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: 'no-store',
+        });
+        if (!resp.ok || cancelled) return;
+        const data = await resp.json();
+        const feed = data?.feed;
+        const ordersList: Array<{ urgent?: boolean; order_id?: string }> = Array.isArray(feed?.orders)
+          ? feed.orders
+          : [];
+        const urgentIds = ordersList.filter((o) => o?.urgent && o?.order_id).map((o) => String(o.order_id));
+        const cnt = urgentIds.length;
+        if (!cancelled) {
+          setCptUrgentCount(cnt);
+          if (cnt > 0) {
+            const key = urgentIds.slice(0, 5).sort().join(',');
+            if (key && key !== lastAutoOpenedUrgentKeyRef.current) {
+              lastAutoOpenedUrgentKeyRef.current = key;
+              setActiveTab('cpt');
+            }
+          }
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    };
+    fetchCptUrgent();
+    const timer = window.setInterval(fetchCptUrgent, 30000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [demoMode, session?.access_token]);
+
   if (!authChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center text-xs text-slate-500">
@@ -605,6 +646,7 @@ export function App() {
         onTabChange={setActiveTab}
         onToggleProfitLock={toggleProfitUnlocked}
         orderLogsTodayCount={orderLogsTodayCount}
+        cptUrgentCount={cptUrgentCount}
         printQueueCount={printQueueCount}
         adsLogsTodayCount={adsLogsTodayCount}
         lastSyncedAt={lastSyncedAt}

@@ -19,9 +19,17 @@ SCRAPER_DIR = Path(__file__).resolve().parent
 if str(SCRAPER_DIR) not in sys.path:
     sys.path.insert(0, str(SCRAPER_DIR))
 
+from amazon_session_store import _get_supabase_client
 from notify_ntfy import send_ntfy_card
 from ops_journal import record_attention
 from print_queue import format_clean_packet_name, sync_print_queue_manifest, DAILY_SLIPS_ROOT
+
+PORTAL_URLS = {
+    "FLEX": "https://sellerflex.amazon.in/fulfillment/orders",
+    "DF": "https://sellercentral.amazon.in/orders-v3/fba/pending",
+    "FC": "https://vendor.firstcry.com/",
+    "FK": "https://seller.flipkart.com/index.html#dashboard/active-orders",
+}
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -65,17 +73,48 @@ def run_platform_fallback(
         "batch_name": batch_name,
         "order_ids": oids,
         "diagnosed_reason": reason,
+        "portal_url": PORTAL_URLS.get(ch_code, ""),
         "recovered_files": [],
+        "already_resolved_orders": [],
         "escalated": False,
     }
 
-    if ch_code == "FLEX" and batch_name and reason not in ("cancelled_on_platform", "hazmat_blocked"):
+    # Read-only OMS/Supabase status pre-check (never escalate already cancelled/packed orders)
+    resolved_trackers: list[str] = []
+    if oids:
+        try:
+            sb = _get_supabase_client()
+            if sb is not None:
+                res = (
+                    sb.table("oms_orders")
+                    .select("channel_order_id,order_status,shipment_tracker")
+                    .in_("channel_order_id", oids[:40])
+                    .execute()
+                )
+                done_toks = ("cancel", "packed", "ready to ship", "rts", "dispatch", "ship", "deliver")
+                for row in res.data or []:
+                    st = str(row.get("order_status") or "").lower()
+                    oid_r = str(row.get("channel_order_id") or "").strip()
+                    trk = str(row.get("shipment_tracker") or "").strip()
+                    if trk and trk not in resolved_trackers:
+                        resolved_trackers.append(trk)
+                    if oid_r and any(t in st for t in done_toks):
+                        if oid_r not in result["already_resolved_orders"]:
+                            result["already_resolved_orders"].append(oid_r)
+        except Exception:
+            pass
+
+    if oids and len(result["already_resolved_orders"]) >= len(set(oids)):
+        result["diagnosed_reason"] = "already_resolved_in_oms"
+        return result
+
+    if ch_code == "FLEX" and (batch_name or resolved_trackers or oids) and reason not in ("cancelled_on_platform", "hazmat_blocked"):
         try:
             from sellerflex_docs import fetch_missing_sellerflex_docs
             saved = fetch_missing_sellerflex_docs(
-                batch_name=batch_name,
+                batch_name=batch_name or f"FALLBACK_{d}",
                 date_ist=d,
-                target_shipments=oids or None,
+                target_shipments=resolved_trackers or oids or None,
             )
             tp_dir = DAILY_SLIPS_ROOT / d / "TO_PRINT"
             tp_dir.mkdir(parents=True, exist_ok=True)
@@ -107,7 +146,12 @@ def run_platform_fallback(
         channel=ch_code.lower(),
         batch_id=batch_name,
         summary=summary[:300],
-        details={"reason": reason, "order_ids": oids[:20], "raw_error": (error_reason or "")[:300]},
+        details={
+            "reason": reason,
+            "order_ids": oids[:20],
+            "portal_url": result["portal_url"],
+            "raw_error": (error_reason or "")[:300],
+        },
     )
     send_ntfy_card(
         title=f"Fallback Needed: {ch_code}",
@@ -117,6 +161,7 @@ def run_platform_fallback(
         priority="max",
         metrics=[("Channel", ch_code), ("Orders", str(len(oids) or 1)), ("Cause", reason)],
         rows=[(ch_code, oid, "Check platform") for oid in oids[:5]],
+        click_url=result["portal_url"],
         dedupe_key=f"fallback|{ch_code}|{batch_name}|{reason}",
         dedupe_sec=900,
     )

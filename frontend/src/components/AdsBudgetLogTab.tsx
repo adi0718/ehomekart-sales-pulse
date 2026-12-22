@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import type { AdsBudgetLog } from '../types';
 import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
-import { AdsRulesTable } from './AdsRulesTable';
+import { AdsRulesTable, type AdsBotConfig } from './AdsRulesTable';
 
 interface AdsBudgetLogTabProps {
   logs: AdsBudgetLog[];
@@ -71,6 +71,18 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const [pendingBaselineId, setPendingBaselineId] = useState<number>(0);
   const [overrideMsg, setOverrideMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
+  const [adsCfg, setAdsCfg] = useState<AdsBotConfig>({
+    reset_budget: 100,
+    reset_window_start: '00:00',
+    reset_window_end: '00:45',
+    portfolio_inc: 300,
+    portfolio_interval_hrs: 2,
+    cooldown_min: 25,
+    boost_rules: [
+      { from: '00:45', to: '14:00', pct: 10, label: 'Pre-2PM Boost', enabled: true },
+      { from: '14:00', to: '23:59', pct: 6, label: 'Post-2PM Boost', enabled: true },
+    ],
+  });
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
@@ -104,15 +116,15 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
     }
     if (mode === 'reset') {
       const confirmed = window.confirm(
-        'Run Midnight Reset right now? This will set ALL Enabled Amazon Ads campaigns to ₹100 immediately.'
+        `Run Midnight Reset right now? This will set ALL Enabled Amazon Ads campaigns to ₹${adsCfg.reset_budget} immediately.`
       );
       if (!confirmed) return;
     }
     const maxIdBefore = logs.reduce((m, l) => Math.max(m, l.id || 0), 0);
     const labelMap = {
       boost: 'Out-of-Budget Boost',
-      portfolio: 'Portfolio Check (+₹300)',
-      reset: 'Midnight Reset (₹100)',
+      portfolio: `Portfolio Check (+₹${adsCfg.portfolio_inc})`,
+      reset: `Midnight Reset (₹${adsCfg.reset_budget})`,
     };
     setBusyMode(mode);
     setOverrideMsg(null);
@@ -182,8 +194,19 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const sevenDaysAgoIst = getIstDateStr(new Date(now.getTime() - 6 * 86400000));
   const { hour: istHour, minute: istMinute } = getIstHourMinute(now);
 
+  const curIstMin = istHour * 60 + istMinute;
+  const hmToMin = (hhmm: string) => {
+    const [h, m] = String(hhmm || '0:0').split(':').map((x) => Number(x) || 0);
+    return h * 60 + m;
+  };
+  const enabledRules = adsCfg.boost_rules.filter((r) => r.enabled !== false);
+  const activeRule =
+    enabledRules.find((r) => curIstMin >= hmToMin(r.from) && curIstMin <= hmToMin(r.to)) ||
+    enabledRules[0] ||
+    null;
   const isMorningPhase = istHour < 14;
-  const activePct = isMorningPhase ? 10 : 6;
+  const activePct = activeRule ? activeRule.pct : isMorningPhase ? 10 : 6;
+  const activeRuleLabel = activeRule ? activeRule.label : isMorningPhase ? 'Pre-2PM Boost' : 'Post-2PM Boost';
   const minsToNext30m =
     istMinute < 17 ? 17 - istMinute : istMinute < 47 ? 47 - istMinute : 77 - istMinute;
 
@@ -319,14 +342,21 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           </button>
         </div>
       )}
+      {/* Editable Ads Bot Rules at the TOP of the page */}
+      <AdsRulesTable
+        session={session || null}
+        isOwner={(session?.user?.email || '').toLowerCase() === 'adi0723@gmail.com'}
+        onConfigChange={setAdsCfg}
+      />
+
       {/* Top 4 Summary Cards */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {/* Card 1: Midnight Reset (12:01 AM IST) */}
+        {/* Card 1: Midnight Reset */}
         <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span className="flex items-center gap-1.5">
               <Moon className="w-3.5 h-3.5 text-indigo-500" />
-              12:01 AM Reset (₹100)
+              {adsCfg.reset_window_start} Reset (₹{adsCfg.reset_budget})
             </span>
             {todayResetLog ? (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
@@ -338,7 +368,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               </span>
             ) : (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700">
-                Scheduled 12:01 AM
+                Scheduled {adsCfg.reset_window_start}
               </span>
             )}
           </div>
@@ -348,15 +378,15 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             }`}
           >
             {todayResetLog
-              ? `${formatIstTime(todayResetLog.run_at)} · ₹100`
+              ? `${formatIstTime(todayResetLog.run_at)} · ₹${adsCfg.reset_budget}`
               : missedResetToday
               ? 'Not Run Yet'
-              : 'Waiting 12:01 AM'}
+              : `Waiting ${adsCfg.reset_window_start}`}
           </div>
           <p className="mt-1 text-[11px] text-slate-500 truncate">
             {todayResetLog
-              ? `Reset ${todayResetLog.campaigns_count} enabled campaigns to ₹100`
-              : 'Clears Out-of-budget filter & sets all Enabled to ₹100'}
+              ? `Reset ${todayResetLog.campaigns_count} enabled campaigns to ₹${adsCfg.reset_budget}`
+              : `Clears Out-of-budget filter & sets all Enabled to ₹${adsCfg.reset_budget}`}
           </p>
         </div>
 
@@ -375,9 +405,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             +{activePct}% every 30 min
           </div>
           <p className="mt-1 text-[11px] text-slate-500">
-            {isMorningPhase
-              ? 'Pre-2:00 PM IST phase (+10% on Out of budget)'
-              : 'Post-2:00 PM IST phase (+6% on Out of budget)'}
+            {activeRuleLabel} (+{activePct}% on Out of budget)
           </p>
         </div>
 
@@ -441,52 +469,42 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             }`}
           >
             <div>
-              <div className="font-bold">12:01 AM Daily Reset</div>
-              <div className="text-[11px] opacity-80">All Enabled → Set budget to ₹100</div>
+              <div className="font-bold">Daily Reset ({adsCfg.reset_window_start}–{adsCfg.reset_window_end})</div>
+              <div className="text-[11px] opacity-80">All Enabled → Set budget to ₹{adsCfg.reset_budget}</div>
             </div>
             <span className="font-mono-num text-[11px] font-bold">
-              {todayResetLog ? '✓ Done' : missedResetToday ? 'Missed' : '00:01 IST'}
+              {todayResetLog ? '✓ Done' : missedResetToday ? 'Missed' : `${adsCfg.reset_window_start} IST`}
             </span>
           </div>
 
-          <div
-            className={`rounded-lg border px-3 py-2 flex items-center justify-between text-xs ${
-              isMorningPhase
-                ? 'bg-amber-50 border-amber-300 text-amber-900 ring-1 ring-amber-300/60'
-                : 'bg-slate-50 border-slate-200 text-slate-600'
-            }`}
-          >
-            <div>
-              <div className="font-bold">12:30 AM – 1:30 PM (Pre-2 PM)</div>
-              <div className="text-[11px] opacity-80">Out of budget → +10% every 30 min</div>
-            </div>
-            <span className="font-mono-num text-[11px] font-bold">
-              {isMorningPhase ? '● ACTIVE' : '+10%'}
-            </span>
-          </div>
-
-          <div
-            className={`rounded-lg border px-3 py-2 flex items-center justify-between text-xs ${
-              !isMorningPhase
-                ? 'bg-orange-50 border-orange-300 text-orange-900 ring-1 ring-orange-300/60'
-                : 'bg-slate-50 border-slate-200 text-slate-600'
-            }`}
-          >
-            <div>
-              <div className="font-bold">2:00 PM – 11:30 PM (Post-2 PM)</div>
-              <div className="text-[11px] opacity-80">Out of budget → +6% every 30 min</div>
-            </div>
-            <span className="font-mono-num text-[11px] font-bold">
-              {!isMorningPhase ? '● ACTIVE' : '+6%'}
-            </span>
-          </div>
+          {enabledRules.slice(0, 2).map((rule, rIdx) => {
+            const isAct = curIstMin >= hmToMin(rule.from) && curIstMin <= hmToMin(rule.to);
+            return (
+              <div
+                key={`${rule.label}-${rIdx}`}
+                className={`rounded-lg border px-3 py-2 flex items-center justify-between text-xs ${
+                  isAct
+                    ? 'bg-amber-50 border-amber-300 text-amber-900 ring-1 ring-amber-300/60'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                <div>
+                  <div className="font-bold">{rule.from}–{rule.to} ({rule.label})</div>
+                  <div className="text-[11px] opacity-80">Out of budget → +{rule.pct}% every 30 min</div>
+                </div>
+                <span className="font-mono-num text-[11px] font-bold">
+                  {isAct ? '● ACTIVE' : `+${rule.pct}%`}
+                </span>
+              </div>
+            );
+          })}
 
           <div className="rounded-lg border border-purple-200 bg-purple-50/70 text-purple-900 px-3 py-2 flex items-center justify-between text-xs">
             <div>
-              <div className="font-bold">Every 2 Hours · Portfolios</div>
-              <div className="text-[11px] opacity-80">Out of budget → +₹300</div>
+              <div className="font-bold">Every {adsCfg.portfolio_interval_hrs}h · Portfolios</div>
+              <div className="text-[11px] opacity-80">Out of budget → +₹{adsCfg.portfolio_inc}</div>
             </div>
-            <span className="font-mono-num text-[11px] font-bold">+₹300</span>
+            <span className="font-mono-num text-[11px] font-bold">+₹{adsCfg.portfolio_inc}</span>
           </div>
         </div>
 
@@ -525,7 +543,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                   ? 'Starting...'
                   : pendingRunMode === 'portfolio'
                   ? 'Running Portfolio Check...'
-                  : 'Portfolio Check Now (+₹300)'}
+                  : `Portfolio Check Now (+₹${adsCfg.portfolio_inc})`}
               </span>
             </button>
 
@@ -541,7 +559,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                   ? 'Resetting...'
                   : pendingRunMode === 'reset'
                   ? 'Running Reset...'
-                  : 'Reset ₹100 Now'}
+                  : `Reset ₹${adsCfg.reset_budget} Now`}
               </span>
             </button>
           </div>
@@ -737,11 +755,6 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           </>
         )}
       </section>
-
-      <AdsRulesTable
-        session={session || null}
-        isOwner={(session?.user?.email || '').toLowerCase() === 'adi0723@gmail.com'}
-      />
     </div>
   );
 };

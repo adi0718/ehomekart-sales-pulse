@@ -27,6 +27,7 @@ interface TopHeaderProps {
   activeTab: DashboardTab;
   onTabChange: (tab: DashboardTab) => void;
   orderLogsTodayCount?: number;
+  cptUrgentCount?: number;
   printQueueCount?: number;
   adsLogsTodayCount?: number;
   lastSyncedAt: string | null;
@@ -61,6 +62,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   activeTab,
   onTabChange,
   orderLogsTodayCount = 0,
+  cptUrgentCount = 0,
   printQueueCount = 0,
   adsLogsTodayCount = 0,
   lastSyncedAt,
@@ -186,8 +188,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Clock className="w-3 h-3 text-rose-600" />
+                <Clock className={`w-3 h-3 ${cptUrgentCount > 0 ? 'text-rose-600 animate-pulse' : 'text-rose-600'}`} />
                 <span>CPT</span>
+                {cptUrgentCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[9px] font-mono-num animate-pulse">
+                    {cptUrgentCount}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
