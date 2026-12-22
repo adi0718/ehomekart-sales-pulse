@@ -451,6 +451,28 @@ def _release_global_browser_lock() -> None:
         lk.release()
 
 
+def _install_fast_route_blocker(context: Any) -> None:
+    """Abort heavy non-essential assets (images, video/audio, webfonts) for faster, lighter runs."""
+    if os.getenv("PW_BLOCK_HEAVY_ASSETS", "1").strip().lower() in ("0", "false", "no", "off"):
+        return
+    try:
+        def _handler(route: Any) -> None:
+            try:
+                if route.request.resource_type in ("image", "media", "font"):
+                    route.abort()
+                    return
+            except Exception:
+                pass
+            try:
+                route.continue_()
+            except Exception:
+                pass
+
+        context.route("**/*", _handler)
+    except Exception:
+        pass
+
+
 def open_portal_context(
     playwright: Any,
     *,
@@ -529,6 +551,7 @@ def open_portal_context(
                 setattr(context, "_ehk_cloud_loaded_ts", float(cloud_ts))
             except Exception:
                 pass
+            _install_fast_route_blocker(context)
             return None, context, f"office-profile:{profile_name}", profile_dir
         except Exception as exc:
             lock.release()
@@ -559,6 +582,7 @@ def open_portal_context(
         raise
     if global_lock_held:
         setattr(context, "_ehk_global_browser_lock_held", True)
+    _install_fast_route_blocker(context)
     try:
         client = _get_supabase_client()
         loaded_ts = _get_cloud_object_updated_ts(client, cloud_object_name) if (client is not None and cloud_object_name) else 0.0

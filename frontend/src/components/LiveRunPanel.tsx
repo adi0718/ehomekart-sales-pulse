@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,7 +11,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import type { OpsRun } from '../types';
+import type { OmsOrder, OpsRun } from '../types';
 
 export interface LiveRunFallbackInfo {
   id: number;
@@ -29,6 +29,7 @@ export interface LiveRunFallbackInfo {
 
 interface LiveRunPanelProps {
   run: OpsRun | null;
+  orders?: OmsOrder[];
   fallbackRun?: LiveRunFallbackInfo | null;
   onClose: () => void;
 }
@@ -86,7 +87,47 @@ function statusBadgeStyle(status: string): string {
   }
 }
 
-export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, fallbackRun, onClose }) => {
+export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fallbackRun, onClose }) => {
+  const [selectedMetric, setSelectedMetric] = useState<{ label: string; value: string } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const matchedOrders = useMemo(() => {
+    if (!run || orders.length === 0) return [];
+    const prog = (run.progress_json || {}) as Record<string, unknown>;
+    const recordedIds = Array.isArray(prog.order_ids)
+      ? new Set(prog.order_ids.map((x) => String(x || '').trim()).filter(Boolean))
+      : new Set<string>();
+    if (recordedIds.size > 0) {
+      return orders.filter(
+        (o) => recordedIds.has(o.channel_order_id) || recordedIds.has(o.channel_sub_order_id)
+      );
+    }
+
+    // Fallback for historical runs without progress_json.order_ids: match channel + invoice_date window
+    const chRaw = (run.channel || '').toLowerCase();
+    const matchCh = (chName: string): boolean => {
+      const low = (chName || '').toLowerCase();
+      if (chRaw.includes('flex')) return low.includes('flex');
+      if (chRaw === 'df' || chRaw.includes('direct')) return low.includes('direct') || low.includes(' df');
+      if (chRaw === 'fc' || chRaw.includes('firstcry')) return low.includes('firstcry') || low.includes('first cry');
+      if (chRaw.includes('flipkart') || chRaw === 'fk') return low.includes('flipkart');
+      return false;
+    };
+
+    const startMs = run.started_at ? new Date(run.started_at).getTime() : 0;
+    const endMs = run.finished_at ? new Date(run.finished_at).getTime() : startMs + 10 * 60000;
+    if (!startMs || Number.isNaN(startMs)) return [];
+    const winStart = startMs - 5 * 60000;
+    const winEnd = endMs + 5 * 60000;
+
+    return orders.filter((o) => {
+      if (!matchCh(o.channel_name)) return false;
+      const invMs = o.invoice_date ? new Date(o.invoice_date).getTime() : 0;
+      if (invMs >= winStart && invMs <= winEnd) return true;
+      return false;
+    });
+  }, [run, orders]);
+
   if (!run && !fallbackRun) return null;
 
   const isOps = Boolean(run);
@@ -249,22 +290,113 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, fallbackRun, on
             </div>
           )}
 
-          {/* Live Counts Grid */}
+          {/* Live Counts Grid (clickable to inspect matched Order IDs & details) */}
           {metricChips.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {metricChips.map((m) => (
-                <div
-                  key={m.label}
-                  className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2"
-                >
-                  <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-                    {m.label}
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {metricChips.map((m) => {
+                  const isActive = selectedMetric?.label === m.label;
+                  const canInspect = Boolean(run && run.job_type === 'process');
+                  return (
+                    <button
+                      type="button"
+                      key={m.label}
+                      disabled={!canInspect}
+                      onClick={() =>
+                        canInspect &&
+                        setSelectedMetric((prev) => (prev?.label === m.label ? null : m))
+                      }
+                      className={`text-left rounded-lg border px-3 py-2 transition-colors ${
+                        isActive
+                          ? 'border-blue-400 bg-blue-50 ring-1 ring-blue-300'
+                          : 'border-slate-200 bg-slate-50/70'
+                      } ${canInspect ? 'cursor-pointer hover:border-blue-300' : 'cursor-default'}`}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                        <span>{m.label}</span>
+                        {canInspect && (
+                          <span className="text-[9px] text-blue-600 normal-case font-medium">View</span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-sm font-bold text-slate-900 font-mono-num truncate">
+                        {m.value}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedMetric && (() => {
+                const lbl = selectedMetric.label.toLowerCase();
+                const filtered =
+                  lbl === 'new'
+                    ? matchedOrders.filter((o) => ['new', 'pending'].includes((o.order_status || '').toLowerCase()))
+                    : lbl === 'ready' || lbl === 'packed'
+                    ? matchedOrders.filter((o) => !['new', 'pending', 'cancelled'].includes((o.order_status || '').toLowerCase()))
+                    : matchedOrders;
+                return (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-blue-950">
+                        {selectedMetric.label}: {selectedMetric.value} — Matched Orders ({filtered.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMetric(null)}
+                        className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    {filtered.length === 0 ? (
+                      <div className="text-[11px] text-slate-600">
+                        No order records matched this run&apos;s window in loaded orders yet. (Future runs record exact <code>order_ids</code> automatically.)
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                        {filtered.map((o) => {
+                          const oid = o.channel_order_id || o.channel_sub_order_id;
+                          return (
+                            <div
+                              key={o.channel_sub_order_id}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[11px] space-y-0.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-mono-num font-bold text-slate-900">{oid}</span>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-semibold">
+                                    {o.order_status}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard?.writeText(oid).catch(() => {});
+                                      setCopiedId(oid);
+                                      window.setTimeout(() => setCopiedId(null), 1200);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-700 cursor-pointer"
+                                  >
+                                    {copiedId === oid ? 'Copied' : 'Copy'}
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="text-slate-700">
+                                SKU: <b className="font-mono-num">{o.product_sku_code || o.listing_sku_code || '—'}</b> · Qty <b>{o.qty}</b> · ₹{Number(o.total || 0).toLocaleString('en-IN')}
+                              </div>
+                              <div className="text-[10px] font-mono-num text-slate-500 flex flex-wrap gap-x-2">
+                                {o.invoice_number && <span>Inv: {o.invoice_number}</span>}
+                                {o.shipment_tracker && <span>· AWB: {o.shipment_tracker}</span>}
+                                {o.sla_date && <span>· SLA: {formatIstTimestamp(o.sla_date)}</span>}
+                                {o.invoice_date && <span>· InvAt: {formatIstTimestamp(o.invoice_date)}</span>}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                  <div className="mt-0.5 text-sm font-bold text-slate-900 font-mono-num truncate">
-                    {m.value}
-                  </div>
-                </div>
-              ))}
+                );
+              })()}
             </div>
           )}
 

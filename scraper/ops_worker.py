@@ -976,8 +976,27 @@ def _planner_tick(client: Any, host: str) -> None:
                     print(f"[planner:{host}] missed slot check note ({slot_key}): {exc}", flush=True)
 
     # 4) Low-priority periodic portal syncs (Day 08:00-21:59 IST vs Night 22:00-07:59 IST)
+    # Defer heavy Flipkart / Amazon SC syncs while any pick or process job is queued/running so urgent waves aren't starved.
+    active_dispatch_exists = False
+    try:
+        disp_rows = (
+            client.table("ops_jobs")
+            .select("id")
+            .in_("type", ["pick", "process"])
+            .in_("status", ["queued", "running"])
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        active_dispatch_exists = bool(disp_rows)
+    except Exception:
+        active_dispatch_exists = False
+
     now_utc = datetime.now(timezone.utc)
     for sync_ch, cadence_sec in _current_sync_cadences(now_ist_dt).items():
+        if active_dispatch_exists and sync_ch in ("flipkart", "amazon_sc"):
+            continue
         try:
             recent = (
                 client.table("ops_jobs")
@@ -1487,7 +1506,7 @@ def main() -> None:
     load_office_env(ROOT_DIR / ".env")
     parser = argparse.ArgumentParser(description="Local Windows Supabase queue worker for eHomeKart Sales Pulse.")
     parser.add_argument("--host", default="", help="Override worker hostname (default: RUNNER_NAME / COMPUTERNAME)")
-    parser.add_argument("--poll-interval", type=float, default=4.0, help="Poll interval in seconds (default: 4.0)")
+    parser.add_argument("--poll-interval", type=float, default=2.0, help="Poll interval in seconds (default: 2.0)")
     parser.add_argument("--once", action="store_true", help="Claim/run at most one iteration and exit")
     parser.add_argument("--no-planner", action="store_true", help="Disable scheduled slot planner ticks")
     args = parser.parse_args()

@@ -339,7 +339,7 @@ def _bulk_submit_until_settled(
         proc_deadline = time.time() + max(max_wait_sec, 180)
         settled = False
         while time.time() < proc_deadline:
-            page.wait_for_timeout(3000)
+            page.wait_for_timeout(1500)
             latest_status = _read_batch_status(page, batch_id)
             if not re.search(stop_no_pending_regex, latest_status, re.I):
                 settled = True
@@ -1856,6 +1856,11 @@ def _process_channel_orders_impl(
         ch_failed_cnt = _status_failed_count(post_status)
         has_ch_partial = bool(skipped_ch_orders) or ch_failed_cnt > 0
         ch_status = ("partial" if has_ch_partial else "ok") if ok_flag else "error"
+        packed_order_ids = [
+            str(r.get("orderCell") or "").split()[0].strip()
+            for r in matched_rows
+            if str(r.get("orderCell") or "").strip()
+        ][:50]
         step(
             jr,
             "audited",
@@ -1865,6 +1870,7 @@ def _process_channel_orders_impl(
                 "invoice_pages": audit["invoice_pages"],
                 "new": len(skipped_ch_orders) if has_ch_partial else 0,
                 "skipped": len(skipped_ch_orders),
+                "order_ids": packed_order_ids,
             },
         )
         step(
@@ -2508,6 +2514,7 @@ def _process_batch_id_impl(
             post_status = re.sub(r"\s*\|\s*Skipped\s+\d+\s+bad:[^|]*", "", post_status).strip()
     has_partial = bool(oms_new_shipment_ids) or bool(raw_skipped_batch) or batch_failed_cnt > 0
     batch_run_status = ("partial" if has_partial else "ok") if ok_batch else "error"
+    batch_order_ids = sorted({str(v).strip() for v in (oms_sid_to_order_id or {}).values() if str(v).strip()})[:50]
     step(
         jr,
         "audited",
@@ -2518,6 +2525,7 @@ def _process_batch_id_impl(
             "short": oms_short,
             "new": len(oms_new_shipment_ids),
             "skipped": len(raw_skipped_batch),
+            "order_ids": batch_order_ids,
         },
     )
     step(

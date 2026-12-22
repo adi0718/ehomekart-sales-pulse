@@ -1194,20 +1194,17 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* 1. OPTION A TOP ROW — 4 CPT KPI CARDS (LEFT 75%) + SYNC & WORKERS SIDEBAR (RIGHT 25%) */}
-      <div className="grid grid-cols-1 xl:grid-cols-4 gap-3 items-start">
-        <div className="xl:col-span-3">
+      {/* 1. COMPACT SINGLE-ROW TOP SECTION — 4 CHANNEL CPT CARDS + RIGHT SYNC SIDEBAR */}
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_235px] gap-2.5 items-start">
+        <div className="min-w-0">
       {/* 4. STEP 2 — PER-CHANNEL CARDS */}
-      <section className="space-y-2.5">
+      <section className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-          <div>
-            <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
-              <Package className="w-3.5 h-3.5 text-blue-600" />
-              Step 2 · Channel Order Processing (OMSGuru → Drive TO_PRINT)
-            </h2>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Click any New / Done / Can / Tot number to inspect exact orders.
-              <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num text-[10px] font-semibold">
+          <div className="min-w-0">
+            <h2 className="text-[11px] font-bold text-slate-900 uppercase tracking-wide flex flex-wrap items-center gap-1.5">
+              <Package className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span>Channel Orders &amp; CPT</span>
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num text-[10px] font-semibold normal-case">
                 TO_PRINT/{' '}
                 {(() => {
                   const baseMs = nowTickMs + (istHour >= 16 ? 86400000 : 0);
@@ -1217,10 +1214,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     month: '2-digit',
                     day: '2-digit',
                   }).format(new Date(baseMs));
-                  return istHour >= 16 ? `${dStr} (Tomorrow · post-4 PM IST)` : `${dStr} (Today)`;
+                  return istHour >= 16 ? `${dStr} (Tmr)` : `${dStr} (Today)`;
                 })()}
               </span>
-            </p>
+            </h2>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <div className="inline-flex rounded-lg border border-slate-200 bg-white overflow-hidden text-[11px]">
@@ -1244,14 +1241,14 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               </button>
             </div>
             {omsSnap && config.kpi_snapshot?.updated_at && (
-              <span className="text-[11px] font-mono-num text-slate-500">
-                Synced {formatIstTime(config.kpi_snapshot.updated_at)} ({formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs)})
+              <span className="text-[10.5px] font-mono-num text-slate-500">
+                {formatIstTime(config.kpi_snapshot.updated_at)} ({formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs)})
               </span>
             )}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-stretch">
           {CHANNEL_META.map((meta) => {
             const chCfg = config.channels[meta.key];
             const snap = omsSnap[meta.key] || {};
@@ -1270,19 +1267,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             return (
               <div
                 key={meta.key}
-                className={`rounded-xl border border-slate-200 border-t-4 ${meta.topBorder} bg-white p-3.5 shadow-2xs flex flex-col justify-between gap-3`}
+                className={`rounded-xl border border-slate-200 border-t-4 ${meta.topBorder} bg-white p-2.5 shadow-2xs flex flex-col justify-between gap-2 min-w-0`}
               >
-                <div className="space-y-2.5">
-                  {/* Card Header + Clickable Live State Chip */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-bold text-slate-900">{meta.title}</div>
-                      <div className="text-[11px] font-mono-num text-slate-500 mt-0.5">
-                        New: <b className="text-slate-900">{omsSnap ? (snap.total ?? 0) : '—'}</b> · Packed today:{' '}
+                <div className="space-y-1.5 min-w-0">
+                  {/* Compact Card Header */}
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-bold text-slate-900 truncate leading-tight">{meta.title}</div>
+                      <div className="text-[10.5px] font-mono-num text-slate-500 mt-0.5 truncate">
+                        New <b className="text-slate-900">{omsSnap ? (snap.total ?? 0) : '—'}</b> · Pkd{' '}
                         <b className="text-emerald-700">{packedToday}</b>
-                        <span className="ml-1.5 text-[10px] text-slate-400">
-                          · {config.kpi_snapshot?.updated_at ? `${formatIstTime(config.kpi_snapshot.updated_at)} (${formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs)})` : 'No snapshot'}
-                        </span>
                       </div>
                     </div>
                     <button
@@ -1290,7 +1284,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                       disabled={!liveInfo.clickRun}
                       onClick={() => liveInfo.clickRun && setSelectedOpsRunId(liveInfo.clickRun.id)}
                       title={liveInfo.clickRun ? 'Open Live Run Panel' : 'No run recorded yet'}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold max-w-[130px] truncate ${
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-bold max-w-[96px] shrink-0 truncate ${
                         liveInfo.stateCls
                       } ${liveInfo.clickRun ? 'cursor-pointer hover:opacity-85' : 'cursor-default'}`}
                     >
@@ -1301,48 +1295,48 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     </button>
                   </div>
 
-                  {/* Today / Tomorrow / Future (+ Unknown SLA) Counts */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-num">
+                  {/* Compact Today / Tomorrow / Future Pills */}
+                  <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono-num">
                     <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-semibold">
-                      Today: {snap.today ?? 0}
+                      T:{snap.today ?? 0}
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 font-semibold">
-                      Tmr: {snap.tomorrow ?? 0}
+                      Tmr:{snap.tomorrow ?? 0}
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-semibold">
-                      Fut: {snap.future ?? 0}
+                      F:{snap.future ?? 0}
                     </span>
                     {unknownCount > 0 && (
                       <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-semibold">
-                        Unk: {unknownCount}
+                        ?:{unknownCount}
                       </span>
                     )}
                   </div>
 
-                  {/* Live CPT-Wise Breakdown (from oms_orders.sla_date) */}
+                  {/* Compact Clickable CPT Table */}
                   {cptByChannel[meta.key].length > 0 && (
-                    <div className="rounded-lg border border-slate-200 overflow-hidden text-[11px] font-mono-num">
-                      <div className="grid grid-cols-5 px-2 py-1 bg-slate-50 text-[10px] font-sans font-semibold text-slate-500 border-b border-slate-200">
+                    <div className="rounded-lg border border-slate-200 overflow-hidden text-[10.5px] font-mono-num">
+                      <div className="grid grid-cols-[minmax(0,1.45fr)_repeat(4,minmax(0,0.7fr))] px-1.5 py-0.5 bg-slate-50 text-[9.5px] font-sans font-semibold text-slate-500 border-b border-slate-200">
                         <span>CPT</span>
-                        <span className="text-right">New</span>
-                        <span className="text-right">Done</span>
-                        <span className="text-right">Can</span>
+                        <span className="text-right">N</span>
+                        <span className="text-right">D</span>
+                        <span className="text-right">C</span>
                         <span className="text-right">Tot</span>
                       </div>
                       <div className="divide-y divide-slate-100">
                         {cptByChannel[meta.key].map((r) => (
                           <div
                             key={r.key}
-                            className={`grid grid-cols-5 px-2 py-1 items-center ${
+                            className={`grid grid-cols-[minmax(0,1.45fr)_repeat(4,minmax(0,0.7fr))] px-1.5 py-0.5 items-center ${
                               r.alert ? 'bg-rose-50/80 text-rose-700 font-bold' : 'text-slate-700'
                             }`}
                           >
-                            <span className="font-sans truncate">{r.label}</span>
+                            <span className="font-sans truncate pr-1">{r.label.replace('Before 2 PM', '<2 PM').replace('After 6 PM', '>6 PM')}</span>
                             <button
                               type="button"
                               disabled={r.newCnt === 0}
                               onClick={() => r.newCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'New', orders: r.newOrders })}
-                              className={`text-right ${r.newCnt > 0 ? 'underline font-bold cursor-pointer hover:opacity-75' : 'cursor-default opacity-60'}`}
+                              className={`text-right ${r.newCnt > 0 ? 'underline font-bold cursor-pointer hover:opacity-75' : 'cursor-default opacity-55'}`}
                             >
                               {r.newCnt}
                             </button>
@@ -1350,7 +1344,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                               type="button"
                               disabled={r.doneCnt === 0}
                               onClick={() => r.doneCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'Done', orders: r.doneOrders })}
-                              className={`text-right text-slate-500 font-normal ${r.doneCnt > 0 ? 'hover:underline cursor-pointer' : 'cursor-default opacity-60'}`}
+                              className={`text-right text-slate-500 font-normal ${r.doneCnt > 0 ? 'hover:underline cursor-pointer' : 'cursor-default opacity-55'}`}
                             >
                               {r.doneCnt}
                             </button>
@@ -1358,7 +1352,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                               type="button"
                               disabled={r.cancelCnt === 0}
                               onClick={() => r.cancelCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'Cancelled', orders: r.cancelOrders })}
-                              className={`text-right text-amber-700 font-normal ${r.cancelCnt > 0 ? 'underline cursor-pointer hover:opacity-75' : 'cursor-default opacity-60'}`}
+                              className={`text-right text-amber-700 font-normal ${r.cancelCnt > 0 ? 'underline cursor-pointer hover:opacity-75' : 'cursor-default opacity-55'}`}
                             >
                               {r.cancelCnt}
                             </button>
@@ -1376,29 +1370,25 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     </div>
                   )}
 
-                  {/* Next Slot Countdown & Last Result */}
-                  <div className="pt-2 border-t border-slate-100 space-y-1 text-[11px]">
-                    <div className="flex items-center gap-1.5">
+                  {/* Tight Next / Last / Date Checkboxes */}
+                  <div className="pt-1.5 border-t border-slate-100 space-y-0.5 text-[10.5px]">
+                    <div className="flex items-center gap-1 min-w-0">
                       <Clock className="w-3 h-3 text-slate-400 shrink-0" />
-                      <span
-                        className={`font-medium ${
-                          countdown.paused ? 'text-amber-700' : 'text-slate-700'
-                        }`}
-                      >
+                      <span className={`truncate font-medium ${countdown.paused ? 'text-amber-700' : 'text-slate-700'}`}>
                         {countdown.text}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5 text-slate-500">
+                    <div className="flex items-center gap-1 text-slate-500 min-w-0">
                       <CheckCircle2 className="w-3 h-3 text-slate-400 shrink-0" />
                       <span className="truncate font-mono-num" title={liveInfo.lastResultText}>
-                        Last: {liveInfo.lastResultText}
+                        {liveInfo.lastResultText}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2.5 pt-1 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[10.5px]">
                       {(['today', 'tomorrow', 'future'] as const).map((dk) => (
                         <label
                           key={dk}
-                          className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-slate-700"
+                          className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-slate-700 touch-manipulation py-0.5"
                         >
                           <input
                             type="checkbox"
@@ -1416,7 +1406,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                             }}
                             className="w-3.5 h-3.5 accent-blue-600"
                           />
-                          <span>{dk === 'today' ? 'Today' : dk === 'tomorrow' ? 'Tmr' : 'Future'}</span>
+                          <span>{dk === 'today' ? 'Today' : dk === 'tomorrow' ? 'Tmr' : 'Fut'}</span>
                         </label>
                       ))}
                     </div>
@@ -1435,16 +1425,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                           };
                           persistConfig({ ...config, channels: nextChannels });
                         }}
-                        className="w-full text-[11px] font-mono-num rounded border border-slate-200 bg-slate-50 px-2 py-1 text-slate-700"
+                        className="w-full text-base sm:text-[11px] font-mono-num rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700"
                       />
                     )}
                   </div>
                 </div>
 
-                {/* Live Current Step Inline Notice or Process / Dry Run Buttons */}
-                <div className="space-y-1.5 pt-1">
+                {/* Side-by-side compact action buttons */}
+                <div className="space-y-1 pt-0.5">
                   {liveInfo.activeJob && (
-                    <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-2.5 py-1.5 text-[11px] text-blue-900 flex items-center justify-between gap-2">
+                    <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-2 py-1 text-[10.5px] text-blue-900 flex items-center justify-between gap-1.5">
                       <span className="truncate">
                         {liveInfo.activeRun?.current_step || `${liveInfo.stateLabel}...`}
                       </span>
@@ -1460,33 +1450,36 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     </div>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={isChBusy}
-                    onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
-                    className={`w-full min-h-[40px] rounded-lg px-3 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors ${meta.btnCls}`}
-                  >
-                    {liveInfo.activeJob
-                      ? liveInfo.stateLabel
-                      : busyAction === procBusyKey
-                      ? 'Queuing...'
-                      : `Process ${meta.short} Now`}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isChBusy}
-                    onClick={() =>
-                      callOrderApi(`${procBusyKey}_dry`, {
-                        action: 'oms_process',
-                        channel: meta.key,
-                        dates: chCfg.dates,
-                        dry_run: true,
-                      })
-                    }
-                    className="w-full min-h-[34px] py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-[11px] font-semibold text-slate-600 cursor-pointer"
-                  >
-                    Dry-Run ({meta.short})
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isChBusy}
+                      onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
+                      className={`flex-1 min-h-[36px] rounded-lg px-2 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-50 transition-colors truncate touch-manipulation ${meta.btnCls}`}
+                    >
+                      {liveInfo.activeJob
+                        ? liveInfo.stateLabel
+                        : busyAction === procBusyKey
+                        ? 'Queuing...'
+                        : `Process ${meta.short}`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isChBusy}
+                      onClick={() =>
+                        callOrderApi(`${procBusyKey}_dry`, {
+                          action: 'oms_process',
+                          channel: meta.key,
+                          dates: chCfg.dates,
+                          dry_run: true,
+                        })
+                      }
+                      title={`Dry-Run (${meta.short})`}
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-[11px] font-semibold text-slate-600 cursor-pointer shrink-0 touch-manipulation"
+                    >
+                      Dry
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -1494,28 +1487,28 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         </div>
       </section>
         </div>
-        {/* RIGHT: COMPACT SYNC & WORKERS SIDEBAR (OPTION A) */}
-        <aside className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs space-y-2.5 text-xs xl:sticky xl:top-20">
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <span className="font-bold text-slate-900">Sync &amp; Workers</span>
+        {/* RIGHT: ULTRA-COMPACT SYNC & WORKERS RAIL (responsive horizontal bar on mobile) */}
+        <aside className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-2xs space-y-2 text-xs xl:sticky xl:top-20">
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+            <span className="font-bold text-slate-900 text-[11.5px]">Sync &amp; Workers</span>
             {opsSnapshotStatus === 'loading' && opsWorkers.length === 0 ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-slate-200 bg-slate-50 text-slate-700 text-[10px] font-semibold">
-                <Server className="w-3 h-3" /> Checking...
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-slate-200 bg-slate-50 text-slate-700 text-[10px] font-semibold">
+                <Server className="w-2.5 h-2.5" /> Checking...
               </span>
             ) : opsSnapshotStatus === 'error' && opsWorkers.length === 0 ? (
               <span
                 title={opsSnapshotError || 'Snapshot error'}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-semibold"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-semibold"
               >
-                <AlertTriangle className="w-3 h-3" /> Error
+                <AlertTriangle className="w-2.5 h-2.5" /> Error
               </span>
             ) : onlineWorkers.length > 0 ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 text-[10px] font-semibold">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 text-[10px] font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                 {onlineWorkers.some((w) => w.active_job_id !== null) ? 'Working' : 'Online'}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-200 bg-rose-50 text-rose-800 text-[10px] font-semibold">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-rose-200 bg-rose-50 text-rose-800 text-[10px] font-semibold">
                 Offline
               </span>
             )}
@@ -1524,13 +1517,13 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           <div className="space-y-1">
             <div
               title={syncAgeInfo.title}
-              className={`w-full inline-flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold font-mono-num ${syncAgeInfo.cls}`}
+              className={`w-full inline-flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-[10.5px] font-semibold font-mono-num ${syncAgeInfo.cls}`}
             >
-              <span className="inline-flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full shrink-0 ${syncAgeInfo.dot}`} />
-                {syncAgeInfo.label}
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${syncAgeInfo.dot}`} />
+                <span className="truncate">{syncAgeInfo.label}</span>
               </span>
-              <span className="text-[10px] opacity-85">
+              <span className="text-[10px] opacity-85 shrink-0">
                 {config.kpi_snapshot?.updated_at ? formatIstTime(config.kpi_snapshot.updated_at) : ''}
               </span>
             </div>
@@ -1539,15 +1532,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 Realtime: {realtimeStatus}
               </div>
             )}
-            <div className="text-[10px] text-slate-500 font-mono-num px-0.5">
-              Worker:{' '}
-              {onlineWorkers.length > 0
-                ? onlineWorkers.map((w) => w.host).join(' · ')
-                : `offline${queuedWaitingJobs.length > 0 ? ` (${queuedWaitingJobs.length} queued)` : ''}`}
-            </div>
           </div>
 
-          <div className="pt-2 border-t border-slate-100 space-y-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-1 gap-1">
             {portalSessionChips.map((chip) => {
               const syncKey =
                 chip.label === 'OMSGuru'
@@ -1561,7 +1548,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               return (
                 <div
                   key={chip.label}
-                  className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-[11px] ${
+                  className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[10px] ${
                     chip.bad
                       ? 'bg-rose-50 text-rose-800 border-rose-200'
                       : 'bg-slate-50 text-slate-700 border-slate-200'
@@ -1569,20 +1556,20 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 >
                   <span className="inline-flex items-center gap-1 font-semibold truncate">
                     {chip.bad ? (
-                      <ShieldAlert className="w-3 h-3 text-rose-600 shrink-0" />
+                      <ShieldAlert className="w-2.5 h-2.5 text-rose-600 shrink-0" />
                     ) : (
-                      <ShieldCheck className="w-3 h-3 text-emerald-600 shrink-0" />
+                      <ShieldCheck className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
                     )}
                     <span className="truncate">{chip.label.replace(' (Local session)', '')}</span>
                   </span>
-                  <span className="text-[10px] font-mono-num opacity-85 whitespace-nowrap">
+                  <span className="text-[9.5px] font-mono-num opacity-85 whitespace-nowrap">
                     {chip.bad && chip.reloginTarget ? (
                       <button
                         type="button"
                         onClick={() => onOpenPhoneLogin(chip.reloginTarget!)}
                         className="underline font-bold text-rose-700 cursor-pointer"
                       >
-                        Re-login
+                        Fix
                       </button>
                     ) : exactIso ? (
                       formatIstTime(exactIso)
@@ -1595,32 +1582,32 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             })}
           </div>
 
-          <div className="pt-2 border-t border-slate-100 grid grid-cols-1 gap-1.5">
+          <div className="pt-1.5 border-t border-slate-100 grid grid-cols-3 xl:grid-cols-1 gap-1">
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}
               onClick={() => callOrderApi('scan_oms', { action: 'scan_oms' })}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[10.5px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50 touch-manipulation"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'scan_oms' ? 'animate-spin' : ''}`} />
-              <span>{busyAction === 'scan_oms' ? 'Scanning...' : 'Refresh OMS Counts'}</span>
+              <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'scan_oms' ? 'animate-spin' : ''}`} />
+              <span className="truncate">{busyAction === 'scan_oms' ? 'Scanning' : 'OMS Cnts'}</span>
             </button>
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}
               onClick={() => callOrderApi('oms_sync', { action: 'oms_sync' })}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-semibold text-blue-700 cursor-pointer disabled:opacity-50"
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[10.5px] font-semibold text-blue-700 cursor-pointer disabled:opacity-50 touch-manipulation"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'oms_sync' ? 'animate-spin' : ''}`} />
-              <span>{busyAction === 'oms_sync' ? 'Syncing...' : 'Sync Portals'}</span>
+              <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'oms_sync' ? 'animate-spin' : ''}`} />
+              <span className="truncate">{busyAction === 'oms_sync' ? 'Syncing' : 'Sync All'}</span>
             </button>
             <button
               type="button"
               onClick={() => onOpenPhoneLogin('amazon')}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-orange-50 hover:bg-orange-100 border border-orange-200 text-[11px] font-semibold text-orange-700 cursor-pointer"
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 border border-orange-200 text-[10.5px] font-semibold text-orange-700 cursor-pointer touch-manipulation"
             >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>Re-Login</span>
+              <Smartphone className="w-3 h-3 shrink-0" />
+              <span className="truncate">Re-Login</span>
             </button>
           </div>
         </aside>
@@ -2119,6 +2106,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       {selectedOpsRunId !== null && (
         <LiveRunPanel
           run={opsRuns.find((r) => r.id === selectedOpsRunId) || null}
+          orders={orders}
           onClose={() => setSelectedOpsRunId(null)}
         />
       )}
