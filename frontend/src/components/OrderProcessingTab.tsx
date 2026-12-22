@@ -262,6 +262,13 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [pendingBaselineId, setPendingBaselineId] = useState<number>(0);
   const [dirtySchedule, setDirtySchedule] = useState<boolean>(false);
   const [cptDayView, setCptDayView] = useState<'today' | 'tomorrow'>('today');
+  const [cptModal, setCptModal] = useState<{
+    channelTitle: string;
+    cptLabel: string;
+    kind: 'New' | 'Done' | 'Cancelled' | 'All';
+    orders: OmsOrder[];
+  } | null>(null);
+  const [copiedOid, setCopiedOid] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
   const [opsRuns, setOpsRuns] = useState<OpsRun[]>([]);
@@ -1063,6 +1070,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       cancelCnt: number;
       total: number;
       alert: boolean;
+      newOrders: OmsOrder[];
+      doneOrders: OmsOrder[];
+      cancelOrders: OmsOrder[];
+      allOrders: OmsOrder[];
     };
     const buckets: Record<ChannelKey, Map<string, CptRow>> = {
       flex: new Map(),
@@ -1131,24 +1142,42 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       const map = buckets[ch];
       let row = map.get(key);
       if (!row) {
-        row = { key, label, sortMin, newCnt: 0, doneCnt: 0, cancelCnt: 0, total: 0, alert: false };
+        row = {
+          key,
+          label,
+          sortMin,
+          newCnt: 0,
+          doneCnt: 0,
+          cancelCnt: 0,
+          total: 0,
+          alert: false,
+          newOrders: [],
+          doneOrders: [],
+          cancelOrders: [],
+          allOrders: [],
+        };
         map.set(key, row);
       }
       row.total += 1;
+      row.allOrders.push(o);
       const st = (o.order_status || '').toLowerCase();
       if (st.includes('cancel')) {
         row.cancelCnt += 1;
+        row.cancelOrders.push(o);
       } else if (st === 'new' || st === 'pending' || st === 'unfulfillable') {
         // Ignore stale 'New' rows left over from older order_date ranges not refreshed in the latest sync
         const syMs = o.synced_at ? Date.parse(o.synced_at) : 0;
         const isStale = latestSyncByCh[ch] > 0 && (!syMs || latestSyncByCh[ch] - syMs > staleCutoffMs);
         if (isStale) {
           row.doneCnt += 1;
+          row.doneOrders.push(o);
         } else {
           row.newCnt += 1;
+          row.newOrders.push(o);
         }
       } else {
         row.doneCnt += 1;
+        row.doneOrders.push(o);
       }
       const liveChSnap = omsSnap?.[ch] || {};
       const liveDayNew = cptDayView === 'today' ? liveChSnap.today : liveChSnap.tomorrow;
@@ -1165,132 +1194,437 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* 1. TOP STATUS STRIP */}
-      <section className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Last Sync Age Chip */}
-          <span
-            title={syncAgeInfo.title}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold font-mono-num ${syncAgeInfo.cls}`}
-          >
-            <span className={`w-2 h-2 rounded-full ${syncAgeInfo.dot}`} />
-            {syncAgeInfo.label}
-          </span>
-
-          {realtimeStatus !== 'SUBSCRIBED' && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-semibold">
-              Realtime: {realtimeStatus}
-            </span>
-          )}
-
-          {/* Worker Health Badge */}
-          {opsSnapshotStatus === 'loading' && opsWorkers.length === 0 ? (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-200 bg-slate-50 text-slate-700 text-[11px] font-semibold">
-              <Server className="w-3.5 h-3.5" />
-              <span>Checking workers...</span>
-            </span>
-          ) : opsSnapshotStatus === 'error' && opsWorkers.length === 0 ? (
-            <span
-              title={opsSnapshotError || 'Snapshot error'}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold"
-            >
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Worker status error</span>
-            </span>
-          ) : onlineWorkers.length > 0 ? (
-            <span
-              title={
-                opsSnapshotUpdatedAt && nowTickMs - opsSnapshotUpdatedAt > 120000 && realtimeStatus !== 'SUBSCRIBED'
-                  ? 'Snapshot may be stale (Realtime disconnected)'
-                  : undefined
-              }
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px] font-semibold"
-            >
-              <Server className="w-3.5 h-3.5" />
-              <span>
-                {onlineWorkers.map((w) => w.host).join(' · ')}
-                {onlineWorkers.some((w) => w.active_job_id !== null)
-                  ? ' · Working'
-                  : ' · Online'}
-                {opsSnapshotUpdatedAt && nowTickMs - opsSnapshotUpdatedAt > 120000 && realtimeStatus !== 'SUBSCRIBED'
-                  ? ' (stale)'
-                  : ''}
+      {/* 1. OPTION A TOP ROW — 4 CPT KPI CARDS (LEFT 75%) + SYNC & WORKERS SIDEBAR (RIGHT 25%) */}
+      <div className="grid grid-cols-1 xl:grid-cols-4 gap-3 items-start">
+        <div className="xl:col-span-3">
+      {/* 4. STEP 2 — PER-CHANNEL CARDS */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <div>
+            <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
+              <Package className="w-3.5 h-3.5 text-blue-600" />
+              Step 2 · Channel Order Processing (OMSGuru → Drive TO_PRINT)
+            </h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Click any New / Done / Can / Tot number to inspect exact orders.
+              <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num text-[10px] font-semibold">
+                TO_PRINT/{' '}
+                {(() => {
+                  const baseMs = nowTickMs + (istHour >= 16 ? 86400000 : 0);
+                  const dStr = new Intl.DateTimeFormat('en-CA', {
+                    timeZone: 'Asia/Kolkata',
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                  }).format(new Date(baseMs));
+                  return istHour >= 16 ? `${dStr} (Tomorrow · post-4 PM IST)` : `${dStr} (Today)`;
+                })()}
               </span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-rose-200 bg-rose-50 text-rose-800 text-[11px] font-semibold">
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>
-                Office PC offline
-                {queuedWaitingJobs.length > 0 ? ` · ${queuedWaitingJobs.length} jobs waiting` : ''}
-              </span>
-            </span>
-          )}
-
-          {/* 4 Portal Session Chips */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {portalSessionChips.map((chip) => (
-              <span
-                key={chip.label}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
-                  chip.bad
-                    ? 'bg-rose-50 text-rose-800 border-rose-200'
-                    : 'bg-slate-50 text-slate-700 border-slate-200'
+            </p>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white overflow-hidden text-[11px]">
+              <button
+                type="button"
+                onClick={() => setCptDayView('today')}
+                className={`px-2 py-0.5 font-semibold cursor-pointer ${
+                  cptDayView === 'today' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
                 }`}
               >
-                {chip.bad ? (
-                  <ShieldAlert className="w-3 h-3 text-rose-600" />
-                ) : (
-                  <ShieldCheck className="w-3 h-3 text-emerald-600" />
-                )}
-                <span>{chip.label}</span>
-                {chip.verifiedLabel && (
-                  <span className="text-[9px] opacity-75 font-mono-num">· {chip.verifiedLabel}</span>
-                )}
-                {chip.bad && chip.reloginTarget && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenPhoneLogin(chip.reloginTarget!)}
-                    className="ml-1 underline font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
-                  >
-                    Re-login
-                  </button>
-                )}
+                CPT Today
+              </button>
+              <button
+                type="button"
+                onClick={() => setCptDayView('tomorrow')}
+                className={`px-2 py-0.5 font-semibold cursor-pointer ${
+                  cptDayView === 'tomorrow' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                CPT Tmr
+              </button>
+            </div>
+            {omsSnap && config.kpi_snapshot?.updated_at && (
+              <span className="text-[11px] font-mono-num text-slate-500">
+                Synced {formatIstTime(config.kpi_snapshot.updated_at)} ({formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs)})
               </span>
-            ))}
+            )}
           </div>
         </div>
 
-        {/* Action Strip */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            disabled={busyAction !== null || !canDispatch}
-            onClick={() => callOrderApi('scan_oms', { action: 'scan_oms' })}
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'scan_oms' ? 'animate-spin' : ''}`} />
-            <span>{busyAction === 'scan_oms' ? 'Scanning...' : 'Refresh OMS Counts'}</span>
-          </button>
-          <button
-            type="button"
-            disabled={busyAction !== null || !canDispatch}
-            onClick={() => callOrderApi('oms_sync', { action: 'oms_sync' })}
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-semibold text-blue-700 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'oms_sync' ? 'animate-spin' : ''}`} />
-            <span>{busyAction === 'oms_sync' ? 'Syncing...' : 'Sync Portals'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenPhoneLogin('amazon')}
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-orange-50 hover:bg-orange-100 border border-orange-200 text-[11px] font-semibold text-orange-700 cursor-pointer"
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>Re-Login</span>
-          </button>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {CHANNEL_META.map((meta) => {
+            const chCfg = config.channels[meta.key];
+            const snap = omsSnap[meta.key] || {};
+            const countdown = getNextSlotCountdown(chCfg.times, chCfg.enabled, istHour, istMin);
+            const liveInfo = getChannelLiveInfo(meta.key);
+            const procBusyKey = `oms_process_${meta.key}`;
+            const isChBusy = liveInfo.activeJob !== null || busyAction !== null || !canDispatch;
+            const packedToday =
+              meta.key === 'df'
+                ? getPackedTodayCount('df') + getPackedTodayCount('direct')
+                : meta.key === 'fc'
+                ? getPackedTodayCount('firstcry')
+                : getPackedTodayCount(meta.key);
+            const unknownCount = snap.unknown ?? 0;
+
+            return (
+              <div
+                key={meta.key}
+                className={`rounded-xl border border-slate-200 border-t-4 ${meta.topBorder} bg-white p-3.5 shadow-2xs flex flex-col justify-between gap-3`}
+              >
+                <div className="space-y-2.5">
+                  {/* Card Header + Clickable Live State Chip */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-bold text-slate-900">{meta.title}</div>
+                      <div className="text-[11px] font-mono-num text-slate-500 mt-0.5">
+                        New: <b className="text-slate-900">{omsSnap ? (snap.total ?? 0) : '—'}</b> · Packed today:{' '}
+                        <b className="text-emerald-700">{packedToday}</b>
+                        <span className="ml-1.5 text-[10px] text-slate-400">
+                          · {config.kpi_snapshot?.updated_at ? `${formatIstTime(config.kpi_snapshot.updated_at)} (${formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs)})` : 'No snapshot'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!liveInfo.clickRun}
+                      onClick={() => liveInfo.clickRun && setSelectedOpsRunId(liveInfo.clickRun.id)}
+                      title={liveInfo.clickRun ? 'Open Live Run Panel' : 'No run recorded yet'}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold max-w-[130px] truncate ${
+                        liveInfo.stateCls
+                      } ${liveInfo.clickRun ? 'cursor-pointer hover:opacity-85' : 'cursor-default'}`}
+                    >
+                      {liveInfo.activeJob?.status === 'running' && (
+                        <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                      )}
+                      <span className="truncate">{liveInfo.stateLabel}</span>
+                    </button>
+                  </div>
+
+                  {/* Today / Tomorrow / Future (+ Unknown SLA) Counts */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-num">
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-semibold">
+                      Today: {snap.today ?? 0}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 font-semibold">
+                      Tmr: {snap.tomorrow ?? 0}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-semibold">
+                      Fut: {snap.future ?? 0}
+                    </span>
+                    {unknownCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-semibold">
+                        Unk: {unknownCount}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Live CPT-Wise Breakdown (from oms_orders.sla_date) */}
+                  {cptByChannel[meta.key].length > 0 && (
+                    <div className="rounded-lg border border-slate-200 overflow-hidden text-[11px] font-mono-num">
+                      <div className="grid grid-cols-5 px-2 py-1 bg-slate-50 text-[10px] font-sans font-semibold text-slate-500 border-b border-slate-200">
+                        <span>CPT</span>
+                        <span className="text-right">New</span>
+                        <span className="text-right">Done</span>
+                        <span className="text-right">Can</span>
+                        <span className="text-right">Tot</span>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {cptByChannel[meta.key].map((r) => (
+                          <div
+                            key={r.key}
+                            className={`grid grid-cols-5 px-2 py-1 items-center ${
+                              r.alert ? 'bg-rose-50/80 text-rose-700 font-bold' : 'text-slate-700'
+                            }`}
+                          >
+                            <span className="font-sans truncate">{r.label}</span>
+                            <button
+                              type="button"
+                              disabled={r.newCnt === 0}
+                              onClick={() => r.newCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'New', orders: r.newOrders })}
+                              className={`text-right ${r.newCnt > 0 ? 'underline font-bold cursor-pointer hover:opacity-75' : 'cursor-default opacity-60'}`}
+                            >
+                              {r.newCnt}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={r.doneCnt === 0}
+                              onClick={() => r.doneCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'Done', orders: r.doneOrders })}
+                              className={`text-right text-slate-500 font-normal ${r.doneCnt > 0 ? 'hover:underline cursor-pointer' : 'cursor-default opacity-60'}`}
+                            >
+                              {r.doneCnt}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={r.cancelCnt === 0}
+                              onClick={() => r.cancelCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'Cancelled', orders: r.cancelOrders })}
+                              className={`text-right text-amber-700 font-normal ${r.cancelCnt > 0 ? 'underline cursor-pointer hover:opacity-75' : 'cursor-default opacity-60'}`}
+                            >
+                              {r.cancelCnt}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={r.total === 0}
+                              onClick={() => r.total > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'All', orders: r.allOrders })}
+                              className={`text-right font-semibold ${r.total > 0 ? 'hover:underline cursor-pointer' : 'cursor-default'}`}
+                            >
+                              {r.total}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Next Slot Countdown & Last Result */}
+                  <div className="pt-2 border-t border-slate-100 space-y-1 text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      <Clock className="w-3 h-3 text-slate-400 shrink-0" />
+                      <span
+                        className={`font-medium ${
+                          countdown.paused ? 'text-amber-700' : 'text-slate-700'
+                        }`}
+                      >
+                        {countdown.text}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-slate-500">
+                      <CheckCircle2 className="w-3 h-3 text-slate-400 shrink-0" />
+                      <span className="truncate font-mono-num" title={liveInfo.lastResultText}>
+                        Last: {liveInfo.lastResultText}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1 text-[11px]">
+                      {(['today', 'tomorrow', 'future'] as const).map((dk) => (
+                        <label
+                          key={dk}
+                          className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-slate-700"
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={busyAction !== null}
+                            checked={chCfg.dates[dk]}
+                            onChange={(e) => {
+                              const nextChannels = {
+                                ...config.channels,
+                                [meta.key]: {
+                                  ...chCfg,
+                                  dates: { ...chCfg.dates, [dk]: e.target.checked },
+                                },
+                              };
+                              persistConfig({ ...config, channels: nextChannels }, undefined, { changedChannel: meta.key });
+                            }}
+                            className="w-3.5 h-3.5 accent-blue-600"
+                          />
+                          <span>{dk === 'today' ? 'Today' : dk === 'tomorrow' ? 'Tmr' : 'Future'}</span>
+                        </label>
+                      ))}
+                    </div>
+                    {chCfg.dates.future && (
+                      <input
+                        type="date"
+                        disabled={busyAction !== null}
+                        value={chCfg.dates.future_date || ''}
+                        onChange={(e) => {
+                          const nextChannels = {
+                            ...config.channels,
+                            [meta.key]: {
+                              ...chCfg,
+                              dates: { ...chCfg.dates, future_date: e.target.value },
+                            },
+                          };
+                          persistConfig({ ...config, channels: nextChannels });
+                        }}
+                        className="w-full text-[11px] font-mono-num rounded border border-slate-200 bg-slate-50 px-2 py-1 text-slate-700"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Live Current Step Inline Notice or Process / Dry Run Buttons */}
+                <div className="space-y-1.5 pt-1">
+                  {liveInfo.activeJob && (
+                    <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-2.5 py-1.5 text-[11px] text-blue-900 flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {liveInfo.activeRun?.current_step || `${liveInfo.stateLabel}...`}
+                      </span>
+                      {liveInfo.clickRun && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedOpsRunId(liveInfo.clickRun!.id)}
+                          className="underline font-bold shrink-0 cursor-pointer"
+                        >
+                          View
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={isChBusy}
+                    onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
+                    className={`w-full min-h-[40px] rounded-lg px-3 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors ${meta.btnCls}`}
+                  >
+                    {liveInfo.activeJob
+                      ? liveInfo.stateLabel
+                      : busyAction === procBusyKey
+                      ? 'Queuing...'
+                      : `Process ${meta.short} Now`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isChBusy}
+                    onClick={() =>
+                      callOrderApi(`${procBusyKey}_dry`, {
+                        action: 'oms_process',
+                        channel: meta.key,
+                        dates: chCfg.dates,
+                        dry_run: true,
+                      })
+                    }
+                    className="w-full min-h-[34px] py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-[11px] font-semibold text-slate-600 cursor-pointer"
+                  >
+                    Dry-Run ({meta.short})
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
+        </div>
+        {/* RIGHT: COMPACT SYNC & WORKERS SIDEBAR (OPTION A) */}
+        <aside className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs space-y-2.5 text-xs xl:sticky xl:top-20">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <span className="font-bold text-slate-900">Sync &amp; Workers</span>
+            {opsSnapshotStatus === 'loading' && opsWorkers.length === 0 ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-slate-200 bg-slate-50 text-slate-700 text-[10px] font-semibold">
+                <Server className="w-3 h-3" /> Checking...
+              </span>
+            ) : opsSnapshotStatus === 'error' && opsWorkers.length === 0 ? (
+              <span
+                title={opsSnapshotError || 'Snapshot error'}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-semibold"
+              >
+                <AlertTriangle className="w-3 h-3" /> Error
+              </span>
+            ) : onlineWorkers.length > 0 ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 text-[10px] font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                {onlineWorkers.some((w) => w.active_job_id !== null) ? 'Working' : 'Online'}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-200 bg-rose-50 text-rose-800 text-[10px] font-semibold">
+                Offline
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-1">
+            <div
+              title={syncAgeInfo.title}
+              className={`w-full inline-flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold font-mono-num ${syncAgeInfo.cls}`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <span className={`w-2 h-2 rounded-full shrink-0 ${syncAgeInfo.dot}`} />
+                {syncAgeInfo.label}
+              </span>
+              <span className="text-[10px] opacity-85">
+                {config.kpi_snapshot?.updated_at ? formatIstTime(config.kpi_snapshot.updated_at) : ''}
+              </span>
+            </div>
+            {realtimeStatus !== 'SUBSCRIBED' && (
+              <div className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-0.5 font-semibold">
+                Realtime: {realtimeStatus}
+              </div>
+            )}
+            <div className="text-[10px] text-slate-500 font-mono-num px-0.5">
+              Worker:{' '}
+              {onlineWorkers.length > 0
+                ? onlineWorkers.map((w) => w.host).join(' · ')
+                : `offline${queuedWaitingJobs.length > 0 ? ` (${queuedWaitingJobs.length} queued)` : ''}`}
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 space-y-1.5">
+            {portalSessionChips.map((chip) => {
+              const syncKey =
+                chip.label === 'OMSGuru'
+                  ? 'oms'
+                  : chip.label.startsWith('Flipkart')
+                  ? 'flipkart'
+                  : chip.label === 'Amazon'
+                  ? 'amazon_sc'
+                  : '';
+              const exactIso = syncKey ? syncOkByChannel[syncKey] : '';
+              return (
+                <div
+                  key={chip.label}
+                  className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-[11px] ${
+                    chip.bad
+                      ? 'bg-rose-50 text-rose-800 border-rose-200'
+                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1 font-semibold truncate">
+                    {chip.bad ? (
+                      <ShieldAlert className="w-3 h-3 text-rose-600 shrink-0" />
+                    ) : (
+                      <ShieldCheck className="w-3 h-3 text-emerald-600 shrink-0" />
+                    )}
+                    <span className="truncate">{chip.label.replace(' (Local session)', '')}</span>
+                  </span>
+                  <span className="text-[10px] font-mono-num opacity-85 whitespace-nowrap">
+                    {chip.bad && chip.reloginTarget ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPhoneLogin(chip.reloginTarget!)}
+                        className="underline font-bold text-rose-700 cursor-pointer"
+                      >
+                        Re-login
+                      </button>
+                    ) : exactIso ? (
+                      formatIstTime(exactIso)
+                    ) : (
+                      chip.verifiedLabel || '—'
+                    )}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 grid grid-cols-1 gap-1.5">
+            <button
+              type="button"
+              disabled={busyAction !== null || !canDispatch}
+              onClick={() => callOrderApi('scan_oms', { action: 'scan_oms' })}
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'scan_oms' ? 'animate-spin' : ''}`} />
+              <span>{busyAction === 'scan_oms' ? 'Scanning...' : 'Refresh OMS Counts'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null || !canDispatch}
+              onClick={() => callOrderApi('oms_sync', { action: 'oms_sync' })}
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[11px] font-semibold text-blue-700 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'oms_sync' ? 'animate-spin' : ''}`} />
+              <span>{busyAction === 'oms_sync' ? 'Syncing...' : 'Sync Portals'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenPhoneLogin('amazon')}
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-orange-50 hover:bg-orange-100 border border-orange-200 text-[11px] font-semibold text-orange-700 cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>Re-Login</span>
+            </button>
+          </div>
+        </aside>
+      </div>
 
       <LiveRunnerBanner
         session={session}
@@ -1486,275 +1820,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               </span>
             </button>
           </div>
-        </div>
-      </section>
-
-      {/* 4. STEP 2 — PER-CHANNEL CARDS */}
-      <section className="space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-          <div>
-            <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
-              <Package className="w-3.5 h-3.5 text-blue-600" />
-              Step 2 · Channel Order Processing (OMSGuru → Drive TO_PRINT)
-            </h2>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Today / Tomorrow / Future pending buckets, live worker state, and one-tap dispatch with confirmation.
-              <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num text-[10px] font-semibold">
-                TO_PRINT/{' '}
-                {(() => {
-                  const baseMs = nowTickMs + (istHour >= 16 ? 86400000 : 0);
-                  const dStr = new Intl.DateTimeFormat('en-CA', {
-                    timeZone: 'Asia/Kolkata',
-                    year: 'numeric',
-                    month: '2-digit',
-                    day: '2-digit',
-                  }).format(new Date(baseMs));
-                  return istHour >= 16 ? `${dStr} (Tomorrow · post-4 PM IST)` : `${dStr} (Today)`;
-                })()}
-              </span>
-            </p>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex rounded-lg border border-slate-200 bg-white overflow-hidden text-[11px]">
-              <button
-                type="button"
-                onClick={() => setCptDayView('today')}
-                className={`px-2 py-0.5 font-semibold cursor-pointer ${
-                  cptDayView === 'today' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                CPT Today
-              </button>
-              <button
-                type="button"
-                onClick={() => setCptDayView('tomorrow')}
-                className={`px-2 py-0.5 font-semibold cursor-pointer ${
-                  cptDayView === 'tomorrow' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                CPT Tmr
-              </button>
-            </div>
-            {omsSnap && config.kpi_snapshot?.updated_at && (
-              <span className="text-[11px] font-mono-num text-slate-500">
-                OMSGuru snapshot {formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs)}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-          {CHANNEL_META.map((meta) => {
-            const chCfg = config.channels[meta.key];
-            const snap = omsSnap[meta.key] || {};
-            const countdown = getNextSlotCountdown(chCfg.times, chCfg.enabled, istHour, istMin);
-            const liveInfo = getChannelLiveInfo(meta.key);
-            const procBusyKey = `oms_process_${meta.key}`;
-            const isChBusy = liveInfo.activeJob !== null || busyAction !== null || !canDispatch;
-            const packedToday =
-              meta.key === 'df'
-                ? getPackedTodayCount('df') + getPackedTodayCount('direct')
-                : meta.key === 'fc'
-                ? getPackedTodayCount('firstcry')
-                : getPackedTodayCount(meta.key);
-            const unknownCount = snap.unknown ?? 0;
-
-            return (
-              <div
-                key={meta.key}
-                className={`rounded-xl border border-slate-200 border-t-4 ${meta.topBorder} bg-white p-3.5 shadow-2xs flex flex-col justify-between gap-3`}
-              >
-                <div className="space-y-2.5">
-                  {/* Card Header + Clickable Live State Chip */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-bold text-slate-900">{meta.title}</div>
-                      <div className="text-[11px] font-mono-num text-slate-500 mt-0.5">
-                        New: <b className="text-slate-900">{omsSnap ? (snap.total ?? 0) : '—'}</b> · Packed today:{' '}
-                        <b className="text-emerald-700">{packedToday}</b>
-                        <span className="ml-1.5 text-[10px] text-slate-400">
-                          · {config.kpi_snapshot?.updated_at ? formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs) : 'No snapshot'}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={!liveInfo.clickRun}
-                      onClick={() => liveInfo.clickRun && setSelectedOpsRunId(liveInfo.clickRun.id)}
-                      title={liveInfo.clickRun ? 'Open Live Run Panel' : 'No run recorded yet'}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold max-w-[130px] truncate ${
-                        liveInfo.stateCls
-                      } ${liveInfo.clickRun ? 'cursor-pointer hover:opacity-85' : 'cursor-default'}`}
-                    >
-                      {liveInfo.activeJob?.status === 'running' && (
-                        <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
-                      )}
-                      <span className="truncate">{liveInfo.stateLabel}</span>
-                    </button>
-                  </div>
-
-                  {/* Today / Tomorrow / Future (+ Unknown SLA) Counts */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-num">
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-semibold">
-                      Today: {snap.today ?? 0}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 font-semibold">
-                      Tmr: {snap.tomorrow ?? 0}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-semibold">
-                      Fut: {snap.future ?? 0}
-                    </span>
-                    {unknownCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-semibold">
-                        Unk: {unknownCount}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Live CPT-Wise Breakdown (from oms_orders.sla_date) */}
-                  {cptByChannel[meta.key].length > 0 && (
-                    <div className="rounded-lg border border-slate-200 overflow-hidden text-[11px] font-mono-num">
-                      <div className="grid grid-cols-5 px-2 py-1 bg-slate-50 text-[10px] font-sans font-semibold text-slate-500 border-b border-slate-200">
-                        <span>CPT</span>
-                        <span className="text-right">New</span>
-                        <span className="text-right">Done</span>
-                        <span className="text-right">Can</span>
-                        <span className="text-right">Tot</span>
-                      </div>
-                      <div className="divide-y divide-slate-100">
-                        {cptByChannel[meta.key].map((r) => (
-                          <div
-                            key={r.key}
-                            className={`grid grid-cols-5 px-2 py-1 items-center ${
-                              r.alert ? 'bg-rose-50/80 text-rose-700 font-bold' : 'text-slate-700'
-                            }`}
-                          >
-                            <span className="font-sans truncate">{r.label}</span>
-                            <span className="text-right">{r.newCnt}</span>
-                            <span className="text-right text-slate-500 font-normal">{r.doneCnt}</span>
-                            <span className="text-right text-amber-700 font-normal">{r.cancelCnt}</span>
-                            <span className="text-right font-semibold">{r.total}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Next Slot Countdown & Last Result */}
-                  <div className="pt-2 border-t border-slate-100 space-y-1 text-[11px]">
-                    <div className="flex items-center gap-1.5">
-                      <Clock className="w-3 h-3 text-slate-400 shrink-0" />
-                      <span
-                        className={`font-medium ${
-                          countdown.paused ? 'text-amber-700' : 'text-slate-700'
-                        }`}
-                      >
-                        {countdown.text}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 text-slate-500">
-                      <CheckCircle2 className="w-3 h-3 text-slate-400 shrink-0" />
-                      <span className="truncate font-mono-num" title={liveInfo.lastResultText}>
-                        Last: {liveInfo.lastResultText}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2.5 pt-1 text-[11px]">
-                      {(['today', 'tomorrow', 'future'] as const).map((dk) => (
-                        <label
-                          key={dk}
-                          className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-slate-700"
-                        >
-                          <input
-                            type="checkbox"
-                            disabled={busyAction !== null}
-                            checked={chCfg.dates[dk]}
-                            onChange={(e) => {
-                              const nextChannels = {
-                                ...config.channels,
-                                [meta.key]: {
-                                  ...chCfg,
-                                  dates: { ...chCfg.dates, [dk]: e.target.checked },
-                                },
-                              };
-                              persistConfig({ ...config, channels: nextChannels }, undefined, { changedChannel: meta.key });
-                            }}
-                            className="w-3.5 h-3.5 accent-blue-600"
-                          />
-                          <span>{dk === 'today' ? 'Today' : dk === 'tomorrow' ? 'Tmr' : 'Future'}</span>
-                        </label>
-                      ))}
-                    </div>
-                    {chCfg.dates.future && (
-                      <input
-                        type="date"
-                        disabled={busyAction !== null}
-                        value={chCfg.dates.future_date || ''}
-                        onChange={(e) => {
-                          const nextChannels = {
-                            ...config.channels,
-                            [meta.key]: {
-                              ...chCfg,
-                              dates: { ...chCfg.dates, future_date: e.target.value },
-                            },
-                          };
-                          persistConfig({ ...config, channels: nextChannels });
-                        }}
-                        className="w-full text-[11px] font-mono-num rounded border border-slate-200 bg-slate-50 px-2 py-1 text-slate-700"
-                      />
-                    )}
-                  </div>
-                </div>
-
-                {/* Live Current Step Inline Notice or Process / Dry Run Buttons */}
-                <div className="space-y-1.5 pt-1">
-                  {liveInfo.activeJob && (
-                    <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-2.5 py-1.5 text-[11px] text-blue-900 flex items-center justify-between gap-2">
-                      <span className="truncate">
-                        {liveInfo.activeRun?.current_step || `${liveInfo.stateLabel}...`}
-                      </span>
-                      {liveInfo.clickRun && (
-                        <button
-                          type="button"
-                          onClick={() => setSelectedOpsRunId(liveInfo.clickRun!.id)}
-                          className="underline font-bold shrink-0 cursor-pointer"
-                        >
-                          View
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={isChBusy}
-                    onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
-                    className={`w-full min-h-[40px] rounded-lg px-3 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors ${meta.btnCls}`}
-                  >
-                    {liveInfo.activeJob
-                      ? liveInfo.stateLabel
-                      : busyAction === procBusyKey
-                      ? 'Queuing...'
-                      : `Process ${meta.short} Now`}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isChBusy}
-                    onClick={() =>
-                      callOrderApi(`${procBusyKey}_dry`, {
-                        action: 'oms_process',
-                        channel: meta.key,
-                        dates: chCfg.dates,
-                        dry_run: true,
-                      })
-                    }
-                    className="w-full min-h-[34px] py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-[11px] font-semibold text-slate-600 cursor-pointer"
-                  >
-                    Dry-Run ({meta.short})
-                  </button>
-                </div>
-              </div>
-            );
-          })}
         </div>
       </section>
 
@@ -1974,6 +2039,78 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               >
                 Confirm &amp; Run Now
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {cptModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-3"
+          onClick={() => setCptModal(null)}
+        >
+          <div
+            className="w-full max-w-xl max-h-[85vh] rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  {cptModal.channelTitle} · {cptModal.cptLabel} CPT · {cptModal.kind} ({cptModal.orders.length})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {cptDayView === 'today' ? 'Today' : 'Tomorrow'} orders · exact last sync time shown per order
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCptModal(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 overflow-y-auto space-y-2 text-xs">
+              {cptModal.orders.map((o) => {
+                const oid = o.channel_order_id || o.channel_sub_order_id;
+                return (
+                  <div
+                    key={o.channel_sub_order_id}
+                    className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono-num font-bold text-slate-900">{oid}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-semibold">
+                          {o.order_status}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(oid).catch(() => {});
+                            setCopiedOid(oid);
+                            window.setTimeout(() => setCopiedOid(null), 1200);
+                          }}
+                          className="px-2 py-0.5 rounded border border-slate-200 bg-white text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          {copiedOid === oid ? 'Copied' : 'Copy ID'}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-slate-700">
+                      SKU: <b className="font-mono-num">{o.product_sku_code || o.listing_sku_code || '—'}</b> · Qty{' '}
+                      <b>{o.qty}</b> · ₹{Number(o.total || 0).toLocaleString('en-IN')}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-mono-num text-slate-500">
+                      <span>Ordered: {o.order_date ? formatIstTime(o.order_date) : '—'}</span>
+                      <span>· SLA: {o.sla_date ? formatIstTime(o.sla_date) : '—'}</span>
+                      <span>· Synced: {o.synced_at ? formatIstTime(o.synced_at) : '—'}</span>
+                      {o.invoice_number && <span>· Inv: {o.invoice_number}</span>}
+                      {o.shipment_tracker && <span>· AWB: {o.shipment_tracker}</span>}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

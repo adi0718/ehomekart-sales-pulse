@@ -1110,11 +1110,15 @@ def _scan_channel_rows(page: Page, endpoint: str, channel_id: str) -> list[dict[
               const cb = tr.querySelector('input.orders_cb_select');
               if (!cb) return null;
               const tds = Array.from(tr.querySelectorAll('td')).map(td => (td.innerText || '').replace(/\\s+/g, ' ').trim());
+              const skuCell = tds[4] || '';
+              const trText = (tr.innerText || '').replace(/\\s+/g, ' ').trim();
+              const skuCount = (trText.match(/\\bSkuCode\\b/gi) || []).length;
               return {
                 cb: cb.value || '',
                 orderCell: tds[1] || '',
                 dateCell: tds[2] || '',
-                skuCell: tds[4] || '',
+                skuCell,
+                skuCount: String(skuCount),
                 slaCell: tds[6] || ''
               };
             }).filter(Boolean)"""
@@ -1337,12 +1341,67 @@ def _process_channel_orders_impl(
             matched_rows = [
                 r for r in rows if _matches_date_selection(r.get("slaCell", ""), dates_set, future_date=future_date)
             ]
+            # FirstCry multi-SKU orders MUST be processed manually on the FirstCry portal (never touch in OMSGuru).
+            skipped_multi_sku: list[dict[str, str]] = []
+            if channel_key == "fc" and matched_rows:
+                def _fc_oid(row: dict[str, str]) -> str:
+                    txt = row.get("orderCell", "")
+                    m = re.search(r"OrderID\s*[: ]?\s*([A-Za-z0-9_-]{6,})", txt, re.I)
+                    return m.group(1).strip() if m else (txt.split()[0].strip() if txt.strip() else "")
+
+                oid_counts: dict[str, int] = {}
+                for r in matched_rows:
+                    oid = _fc_oid(r)
+                    if oid:
+                        oid_counts[oid] = oid_counts.get(oid, 0) + 1
+
+                single_sku_rows: list[dict[str, str]] = []
+                for r in matched_rows:
+                    oid = _fc_oid(r)
+                    try:
+                        sc = int(r.get("skuCount") or 0)
+                    except Exception:
+                        sc = 0
+                    if sc <= 0:
+                        sc = len(re.findall(r"\bSkuCode\b", r.get("skuCell", ""), re.I))
+                    is_multi = sc > 1 or (bool(oid) and oid_counts.get(oid, 0) > 1)
+                    if is_multi:
+                        skipped_multi_sku.append(r)
+                    else:
+                        single_sku_rows.append(r)
+
+                if skipped_multi_sku:
+                    multi_oids = sorted({(_fc_oid(r) or r.get("cb") or "unknown") for r in skipped_multi_sku})
+                    print(
+                        f"[FC_SKIP_MULTI_SKU] Skipping {len(skipped_multi_sku)} FirstCry multi-SKU row(s) "
+                        f"for manual processing on FirstCry portal: {multi_oids}"
+                    )
+                    if not dry_run:
+                        record_attention(
+                            "pack_failed",
+                            channel="fc",
+                            summary=f"FirstCry manual portal action required (multi-SKU): {', '.join(multi_oids[:5])}",
+                            details={"reason": "multi_sku_manual_fc", "order_ids": multi_oids[:50]},
+                            run_id=jr.run_id if jr else None,
+                        )
+                    matched_rows = single_sku_rows
+
             matched_ids = [r["cb"] for r in matched_rows if r.get("cb")]
-            step(jr, "opened OMSGuru", {"new": len(matched_ids), "scanned_total": len(rows)})
+            step(jr, "opened OMSGuru", {"new": len(matched_ids), "scanned_total": len(rows), "multi_sku_skipped": len(skipped_multi_sku)})
             dates_desc = "+".join(sorted(dates_set)) + (f" ({future_date})" if future_date else "")
             print(f"{channel_label}: {len(matched_ids)} of {len(rows)} New order(s) match [{dates_desc}]")
             for r in matched_rows[:10]:
                 print("  *", r["orderCell"], "|", r["slaCell"])
+
+            if not matched_ids and skipped_multi_sku:
+                multi_oids = sorted({(re.search(r"OrderID\s*[: ]?\s*([A-Za-z0-9_-]{6,})", r.get("orderCell", ""), re.I).group(1).strip() if re.search(r"OrderID\s*[: ]?\s*([A-Za-z0-9_-]{6,})", r.get("orderCell", ""), re.I) else r.get("cb") or "unknown") for r in skipped_multi_sku})
+                finish_run(
+                    jr,
+                    status="partial" if not dry_run else "ok",
+                    current_step="multi-SKU skipped (manual FC)",
+                    progress={"new": len(multi_oids), "multi_sku_skipped": len(multi_oids)},
+                )
+                return 0
 
             if not matched_ids:
                 # Check if any batch created TODAY for this channel is still waiting in 'Packed' (needs Dispatch + Slip download)
