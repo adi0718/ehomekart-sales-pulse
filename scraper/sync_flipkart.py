@@ -127,6 +127,27 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
 
         page.on("response", on_response)
 
+        def _looks_logged_out() -> bool:
+            low_url = (page.url or "").lower()
+            if "login" in low_url:
+                return True
+            try:
+                if page.locator("input[type='password']").count() > 0:
+                    return True
+                txt = (page.locator("body").inner_text(timeout=1200) or "").lower()
+                return any(
+                    m in txt
+                    for m in (
+                        "existing seller?",
+                        "start selling",
+                        "become a seller",
+                        "sell online",
+                        "explore our product recommendations",
+                    )
+                )
+            except Exception:
+                return False
+
         try:
             for idx, (tile_key, status_label) in enumerate(FLIPKART_TILES):
                 t_tile = time.time()
@@ -147,6 +168,29 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                     pass
                 page.wait_for_timeout(400)
                 t_goto = time.time() - t_tile
+
+                # Fail fast on Flipkart marketing/logged-out landing page (don't waste 75s reloading 5 tiles!)
+                if graphql_seen[0] == 0 and _looks_logged_out():
+                    relogin_ok, _ = try_auto_relogin(page, "flipkart")
+                    if relogin_ok:
+                        graphql_seen[0] = 0
+                        fsg_rows_seen[0] = 0
+                        try:
+                            with page.expect_response(_is_shipment_graphql, timeout=6500):
+                                page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                        except Exception:
+                            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                        page.wait_for_timeout(600)
+                    if graphql_seen[0] == 0 and _looks_logged_out():
+                        logged_in_ok = False
+                        print(
+                            "FLIPKART_SESSION_EXPIRED: Flipkart redirected to logged-out seller landing page "
+                            "(not logged in). Re-login via Phone Re-Login or run scraper/save_flipkart_session.py.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        sys.exit(2)
+
                 is_empty_after_goto = _tile_looks_empty()
 
                 if graphql_seen[0] == 0 and not is_empty_after_goto:

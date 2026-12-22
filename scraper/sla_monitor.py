@@ -84,7 +84,8 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
             sb.table("oms_orders")
             .select(
                 "channel_order_id,channel_sub_order_id,channel_name,listing_sku_code,product_sku_code,"
-                "channel_sku_raw,qty,order_status,order_date,sla_date,total,invoice_number,shipment_tracker"
+                "channel_sku_raw,product_name,qty,selling_price_per_item,order_type,order_status,"
+                "order_date,sla_date,total,invoice_number,shipment_tracker,buyer_city,buyer_state"
             )
             .gte("order_date", since_iso)
             .order("order_date", desc=True)
@@ -127,7 +128,13 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
     except Exception:
         pass
 
-    items: list[dict[str, Any]] = []
+    portal_urls = {
+        "FLEX": "https://sellerflex.amazon.in/fulfillment/orders",
+        "DF": "https://sellercentral.amazon.in/orders-v3/fba/pending",
+        "FC": "https://vendor.firstcry.com/",
+        "FK": "https://seller.flipkart.com/index.html#dashboard/active-orders",
+    }
+    items_by_oid: dict[str, dict[str, Any]] = {}
     urgent_10m: list[dict[str, Any]] = []
     warn_15m: list[dict[str, Any]] = []
 
@@ -151,8 +158,12 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
         # for brand-new Amazon SC / Flipkart orders that haven't entered Flex / OMS yet.
         cpt_at = None if is_portal_row else sla_dt
         mins_left: int | None = None
+        cpt_slot_key = "pending"
+        cpt_slot_label = "Pending SLA"
         if cpt_at is not None:
             mins_left = int((cpt_at - now).total_seconds() // 60)
+            cpt_slot_key = cpt_at.strftime("%Y-%m-%dT%H:%M")
+            cpt_slot_label = cpt_at.strftime("%d %b · %I:%M %p").lstrip("0").replace(" 0", " ")
 
         is_actionable = status.lower() in ("new", "pending", "upcoming", "unprocessed", "")
         plat_status = portal_status_by_oid.get(oid) or (
@@ -162,29 +173,81 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
         )
         is_urgent = is_actionable and mins_left is not None and -60 <= mins_left <= 10
         is_warning = is_actionable and mins_left is not None and 10 < mins_left <= 15
+
+        sku_val = str(r.get("product_sku_code") or r.get("listing_sku_code") or r.get("channel_sku_raw") or "")
+        qty_val = int(r.get("qty") or 1)
+        line_total = float(r.get("total") or 0.0)
+        line_entry = {
+            "sub_order_id": sub_id,
+            "sku": sku_val,
+            "product_name": str(r.get("product_name") or "")[:120],
+            "qty": qty_val,
+            "unit_price": float(r.get("selling_price_per_item") or 0.0),
+            "total": line_total,
+            "status": status or "Pending",
+        }
+
+        if oid in items_by_oid:
+            grp = items_by_oid[oid]
+            # Avoid adding duplicate placeholder + OMS rows for same sub_order_id
+            if not any(ln["sub_order_id"] == sub_id for ln in grp["lines"]):
+                grp["lines"].append(line_entry)
+                grp["line_count"] = len(grp["lines"])
+                grp["qty"] = sum(int(ln["qty"] or 0) for ln in grp["lines"])
+                grp["order_total"] = round(sum(float(ln["total"] or 0.0) for ln in grp["lines"]), 2)
+            if grp.get("sla_pending") and cpt_at is not None:
+                grp["cpt_at"] = cpt_at.isoformat()
+                grp["cpt_slot_key"] = cpt_slot_key
+                grp["cpt_slot_label"] = cpt_slot_label
+                grp["mins_left"] = mins_left
+                grp["sla_pending"] = False
+                grp["urgent"] = is_urgent
+                grp["warning"] = is_warning
+            if not grp.get("oms_status") or grp.get("oms_status") == "Pending":
+                if not is_portal_row:
+                    grp["oms_status"] = status or "New"
+            if not grp.get("invoice_number") and r.get("invoice_number"):
+                grp["invoice_number"] = str(r.get("invoice_number") or "")
+            if not grp.get("shipment_tracker") and r.get("shipment_tracker"):
+                grp["shipment_tracker"] = str(r.get("shipment_tracker") or "")
+            continue
+
         item = {
             "order_id": oid,
             "sub_order_id": sub_id,
             "channel": ch,
             "channel_name": str(r.get("channel_name") or ""),
-            "sku": str(r.get("product_sku_code") or r.get("listing_sku_code") or r.get("channel_sku_raw") or ""),
-            "qty": int(r.get("qty") or 1),
+            "sku": sku_val,
+            "qty": qty_val,
+            "line_count": 1,
+            "order_total": round(line_total, 2),
+            "order_type": str(r.get("order_type") or ""),
+            "buyer_city": str(r.get("buyer_city") or ""),
+            "buyer_state": str(r.get("buyer_state") or ""),
+            "shipment_tracker": str(r.get("shipment_tracker") or ""),
+            "portal_url": portal_urls.get(ch, ""),
+            "lines": [line_entry],
             "oms_status": "Pending" if is_portal_row else (status or "New"),
             "platform_status": plat_status,
             "picklist_id": picklist_by_oid.get(oid, ""),
             "invoice_number": str(r.get("invoice_number") or ""),
             "order_date": odt.isoformat() if odt else "",
             "cpt_at": cpt_at.isoformat() if cpt_at else "",
+            "cpt_slot_key": cpt_slot_key,
+            "cpt_slot_label": cpt_slot_label,
             "mins_left": mins_left,
             "sla_pending": cpt_at is None,
             "urgent": is_urgent,
             "warning": is_warning,
         }
-        items.append(item)
-        if fire_alarms and is_actionable:
-            if is_urgent:
+        items_by_oid[oid] = item
+
+    items = list(items_by_oid.values())
+    for item in items:
+        if fire_alarms and str(item.get("oms_status") or "").lower() in ("new", "pending", "upcoming", "unprocessed", ""):
+            if item.get("urgent"):
                 urgent_10m.append(item)
-            elif is_warning:
+            elif item.get("warning"):
                 warn_15m.append(item)
 
     items.sort(key=lambda x: (x["mins_left"] is None, x["mins_left"] if x["mins_left"] is not None else 99999, x["channel"]))

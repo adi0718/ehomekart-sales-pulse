@@ -2,14 +2,36 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  Copy,
+  Download,
+  ExternalLink,
+  Layers,
+  List,
   Loader2,
   Play,
   RefreshCw,
   Search,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import { formatIstTime } from '../lib/logFilters';
+
+export interface CptOrderLine {
+  sub_order_id: string;
+  sku: string;
+  product_name?: string;
+  qty: number;
+  unit_price?: number;
+  total?: number;
+  status?: string;
+}
 
 export interface CptOrderItem {
   order_id: string;
@@ -18,12 +40,22 @@ export interface CptOrderItem {
   channel_name: string;
   sku: string;
   qty: number;
+  line_count?: number;
+  order_total?: number;
+  order_type?: string;
+  buyer_city?: string;
+  buyer_state?: string;
+  shipment_tracker?: string;
+  portal_url?: string;
+  lines?: CptOrderLine[];
   oms_status: string;
   platform_status: string;
   picklist_id: string;
   invoice_number: string;
   order_date: string;
   cpt_at: string;
+  cpt_slot_key?: string;
+  cpt_slot_label?: string;
   mins_left: number | null;
   sla_pending?: boolean;
   urgent: boolean;
@@ -42,12 +74,22 @@ interface AllOrdersCptTabProps {
   session: Session | null;
 }
 
+type SortCol = 'channel' | 'order_id' | 'picklist_id' | 'sku' | 'cpt_at' | 'platform_status' | 'oms_status' | 'order_total';
+type SortDir = 'asc' | 'desc';
+
 const CH_BADGE: Record<string, string> = {
   FLEX: 'bg-orange-100 text-orange-800 border-orange-200',
   DF: 'bg-blue-100 text-blue-800 border-blue-200',
   FC: 'bg-pink-100 text-pink-800 border-pink-200',
   FK: 'bg-amber-100 text-amber-800 border-amber-200',
   OTHER: 'bg-slate-100 text-slate-700 border-slate-200',
+};
+
+const PORTAL_URLS: Record<string, string> = {
+  FLEX: 'https://sellerflex.amazon.in/fulfillment/orders',
+  DF: 'https://sellercentral.amazon.in/orders-v3/fba/pending',
+  FC: 'https://vendor.firstcry.com/',
+  FK: 'https://seller.flipkart.com/index.html#dashboard/active-orders',
 };
 
 function formatCptDateTime(isoStr: string): string {
@@ -64,19 +106,88 @@ function formatCptDateTime(isoStr: string): string {
   });
 }
 
-function getRowKey(o: CptOrderItem): string {
-  return o.sub_order_id || `${o.channel}-${o.order_id}-${o.sku}`;
+function formatInr(val: number): string {
+  return `₹${Math.round(val).toLocaleString('en-IN')}`;
+}
+
+function getSlotKey(o: CptOrderItem): string {
+  if (o.cpt_slot_key) return o.cpt_slot_key;
+  if (!o.cpt_at) return 'pending';
+  return o.cpt_at.slice(0, 16);
+}
+
+function getSlotLabel(o: CptOrderItem): string {
+  if (o.cpt_slot_label) return o.cpt_slot_label;
+  if (!o.cpt_at) return 'Pending SLA';
+  return formatCptDateTime(o.cpt_at);
+}
+
+/** Group by order_id client-side as well so even pre-upgrade feeds render 1 row per Order ID. */
+function groupFeedOrders(raw: CptOrderItem[]): CptOrderItem[] {
+  const map = new Map<string, CptOrderItem>();
+  for (const o of raw) {
+    const oid = o.order_id;
+    const existing = map.get(oid);
+    const incomingLines: CptOrderLine[] = Array.isArray(o.lines) && o.lines.length > 0
+      ? o.lines
+      : [{ sub_order_id: o.sub_order_id, sku: o.sku, qty: o.qty, total: o.order_total || 0, status: o.oms_status }];
+    if (!existing) {
+      map.set(oid, {
+        ...o,
+        lines: [...incomingLines],
+        line_count: incomingLines.length,
+        qty: incomingLines.reduce((s, l) => s + (Number(l.qty) || 0), 0),
+        portal_url: o.portal_url || PORTAL_URLS[o.channel] || '',
+      });
+    } else {
+      const mergedLines = [...(existing.lines || [])];
+      for (const ln of incomingLines) {
+        if (!mergedLines.some((m) => m.sub_order_id === ln.sub_order_id)) {
+          mergedLines.push(ln);
+        }
+      }
+      existing.lines = mergedLines;
+      existing.line_count = mergedLines.length;
+      existing.qty = mergedLines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+      if ((o.order_total || 0) > (existing.order_total || 0)) existing.order_total = o.order_total;
+      if (!existing.cpt_at && o.cpt_at) {
+        existing.cpt_at = o.cpt_at;
+        existing.cpt_slot_key = o.cpt_slot_key;
+        existing.cpt_slot_label = o.cpt_slot_label;
+        existing.mins_left = o.mins_left;
+        existing.sla_pending = false;
+        existing.urgent = o.urgent;
+        existing.warning = o.warning;
+      }
+      if (!existing.picklist_id && o.picklist_id) existing.picklist_id = o.picklist_id;
+      if (!existing.invoice_number && o.invoice_number) existing.invoice_number = o.invoice_number;
+    }
+  }
+  return Array.from(map.values());
 }
 
 export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => {
   const [feed, setFeed] = useState<CptFeed | null>(null);
   const [loading, setLoading] = useState(false);
-  const [chFilter, setChFilter] = useState<string>('ALL');
-  const [slaFilter, setSlaFilter] = useState<'ALL' | 'URGENT' | 'SOON'>('ALL');
-  const [query, setQuery] = useState('');
+  const [viewMode, setViewMode] = useState<'waves' | 'table'>('waves');
+  const [expandedWaves, setExpandedWaves] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<string[]>([]);
+  const [modalOrder, setModalOrder] = useState<CptOrderItem | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  // Per-column filters + global search + sort
+  const [chFilter, setChFilter] = useState<string>('ALL');
+  const [slotFilter, setSlotFilter] = useState<string>('ALL');
+  const [picklistFilter, setPicklistFilter] = useState<string>('ALL');
+  const [platformFilter, setPlatformFilter] = useState<string>('ALL');
+  const [omsFilter, setOmsFilter] = useState<string>('ALL');
+  const [orderIdQuery, setOrderIdQuery] = useState('');
+  const [skuQuery, setSkuQuery] = useState('');
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [sortCol, setSortCol] = useState<SortCol>('cpt_at');
+  const [sortDir, setSortDir] = useState<SortDir>('asc');
 
   const load = useCallback(async () => {
     if (!session?.access_token) return;
@@ -102,52 +213,272 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
     return () => window.clearInterval(t);
   }, [load]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModalOrder(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const allOrders = useMemo(() => groupFeedOrders(feed?.orders || []), [feed?.orders]);
+
+  // Distinct dropdown values & CPT wave chips
+  const facetOptions = useMemo(() => {
+    const picklists = new Set<string>();
+    const platforms = new Set<string>();
+    const omsStatuses = new Set<string>();
+    const slots = new Map<string, { key: string; label: string; count: number; minMins: number | null; urgent: boolean }>();
+
+    for (const o of allOrders) {
+      if (o.picklist_id) picklists.add(o.picklist_id);
+      if (o.platform_status) platforms.add(o.platform_status);
+      if (o.oms_status) omsStatuses.add(o.oms_status);
+      const sk = getSlotKey(o);
+      const sl = getSlotLabel(o);
+      const cur = slots.get(sk);
+      if (!cur) {
+        slots.set(sk, { key: sk, label: sl, count: 1, minMins: o.mins_left, urgent: o.urgent });
+      } else {
+        cur.count += 1;
+        if (o.urgent) cur.urgent = true;
+        if (o.mins_left !== null && (cur.minMins === null || o.mins_left < cur.minMins)) {
+          cur.minMins = o.mins_left;
+        }
+      }
+    }
+
+    const sortedSlots = Array.from(slots.values()).sort((a, b) => {
+      if (a.key === 'pending') return 1;
+      if (b.key === 'pending') return -1;
+      return a.key.localeCompare(b.key);
+    });
+
+    return {
+      picklists: Array.from(picklists).sort(),
+      platforms: Array.from(platforms).sort(),
+      omsStatuses: Array.from(omsStatuses).sort(),
+      slots: sortedSlots,
+    };
+  }, [allOrders]);
+
+  const urgentOrders = useMemo(() => allOrders.filter((o) => o.urgent), [allOrders]);
+  const soon60Count = useMemo(
+    () => allOrders.filter((o) => o.mins_left !== null && o.mins_left <= 60).length,
+    [allOrders]
+  );
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return (feed?.orders || []).filter((o) => {
+    const gq = globalQuery.trim().toLowerCase();
+    const oq = orderIdQuery.trim().toLowerCase();
+    const sq = skuQuery.trim().toLowerCase();
+
+    const list = allOrders.filter((o) => {
       if (chFilter !== 'ALL' && String(o.channel || '').toUpperCase() !== chFilter) return false;
-      if (slaFilter === 'URGENT' && !o.urgent) return false;
-      if (slaFilter === 'SOON' && !(o.urgent || o.warning)) return false;
-      if (q) {
-        const hay = `${o.order_id} ${o.sub_order_id} ${o.sku} ${o.picklist_id} ${o.channel_name}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (slotFilter === 'URGENT' && !o.urgent) return false;
+      else if (slotFilter === 'SOON15' && !(o.urgent || o.warning)) return false;
+      else if (slotFilter === 'SOON60' && !(o.mins_left !== null && o.mins_left <= 60)) return false;
+      else if (slotFilter !== 'ALL' && slotFilter !== 'URGENT' && slotFilter !== 'SOON15' && slotFilter !== 'SOON60') {
+        if (getSlotKey(o) !== slotFilter) return false;
+      }
+      if (picklistFilter === 'NONE' && o.picklist_id) return false;
+      else if (picklistFilter !== 'ALL' && picklistFilter !== 'NONE' && o.picklist_id !== picklistFilter) return false;
+      if (platformFilter !== 'ALL' && o.platform_status !== platformFilter) return false;
+      if (omsFilter !== 'ALL' && o.oms_status !== omsFilter) return false;
+      if (oq && !o.order_id.toLowerCase().includes(oq) && !(o.invoice_number || '').toLowerCase().includes(oq)) return false;
+      if (sq) {
+        const lineSkus = (o.lines || []).map((l) => `${l.sku} ${l.product_name || ''}`).join(' ').toLowerCase();
+        if (!lineSkus.includes(sq) && !o.sku.toLowerCase().includes(sq)) return false;
+      }
+      if (gq) {
+        const lineSkus = (o.lines || []).map((l) => `${l.sku} ${l.product_name || ''}`).join(' ');
+        const hay = `${o.order_id} ${o.invoice_number} ${o.picklist_id} ${o.sku} ${lineSkus} ${o.channel_name} ${o.buyer_city || ''} ${o.buyer_state || ''}`.toLowerCase();
+        if (!hay.includes(gq)) return false;
       }
       return true;
     });
-  }, [feed?.orders, chFilter, slaFilter, query]);
 
-  const urgentOrders = useMemo(
-    () => (feed?.orders || []).filter((o) => o.urgent),
-    [feed?.orders]
+    const mult = sortDir === 'asc' ? 1 : -1;
+    list.sort((a, b) => {
+      if (sortCol === 'cpt_at') {
+        const av = a.cpt_at || '';
+        const bv = b.cpt_at || '';
+        if (!av && !bv) return a.order_id.localeCompare(b.order_id);
+        if (!av) return 1; // Pending SLA always last
+        if (!bv) return -1;
+        return av.localeCompare(bv) * mult;
+      }
+      if (sortCol === 'order_total') {
+        return ((a.order_total || 0) - (b.order_total || 0)) * mult;
+      }
+      const av = String(a[sortCol] || '');
+      const bv = String(b[sortCol] || '');
+      return av.localeCompare(bv) * mult;
+    });
+    return list;
+  }, [allOrders, chFilter, slotFilter, picklistFilter, platformFilter, omsFilter, orderIdQuery, skuQuery, globalQuery, sortCol, sortDir]);
+
+  // Grouped waves for Option B view
+  const waves = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; orders: CptOrderItem[]; minMins: number | null; urgent: boolean; totalValue: number; chCounts: Record<string, number> }>();
+    for (const o of filtered) {
+      const key = getSlotKey(o);
+      const label = getSlotLabel(o);
+      let w = map.get(key);
+      if (!w) {
+        w = { key, label, orders: [], minMins: o.mins_left, urgent: o.urgent, totalValue: 0, chCounts: {} };
+        map.set(key, w);
+      }
+      w.orders.push(o);
+      w.totalValue += o.order_total || 0;
+      w.chCounts[o.channel] = (w.chCounts[o.channel] || 0) + 1;
+      if (o.urgent) w.urgent = true;
+      if (o.mins_left !== null && (w.minMins === null || o.mins_left < w.minMins)) w.minMins = o.mins_left;
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.key === 'pending') return 1;
+      if (b.key === 'pending') return -1;
+      return sortCol === 'cpt_at' && sortDir === 'desc' ? b.key.localeCompare(a.key) : a.key.localeCompare(b.key);
+    });
+  }, [filtered, sortCol, sortDir]);
+
+  const hasActiveFilter =
+    chFilter !== 'ALL' ||
+    slotFilter !== 'ALL' ||
+    picklistFilter !== 'ALL' ||
+    platformFilter !== 'ALL' ||
+    omsFilter !== 'ALL' ||
+    orderIdQuery !== '' ||
+    skuQuery !== '' ||
+    globalQuery !== '';
+
+  const clearFilters = () => {
+    setChFilter('ALL');
+    setSlotFilter('ALL');
+    setPicklistFilter('ALL');
+    setPlatformFilter('ALL');
+    setOmsFilter('ALL');
+    setOrderIdQuery('');
+    setSkuQuery('');
+    setGlobalQuery('');
+  };
+
+  const toggleSort = (col: SortCol) => {
+    if (sortCol === col) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortCol(col);
+      setSortDir('asc');
+    }
+  };
+
+  const selectedOrders = useMemo(
+    () => allOrders.filter((o) => selected.includes(o.order_id)),
+    [allOrders, selected]
   );
+  const selectedTotalValue = useMemo(
+    () => selectedOrders.reduce((s, o) => s + (o.order_total || 0), 0),
+    [selectedOrders]
+  );
+  const selectedTotalQty = useMemo(
+    () => selectedOrders.reduce((s, o) => s + (o.qty || 0), 0),
+    [selectedOrders]
+  );
+  const selectedChBreakdown = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const o of selectedOrders) counts[o.channel] = (counts[o.channel] || 0) + 1;
+    return counts;
+  }, [selectedOrders]);
 
-  const triggerChannelProcess = async (ch: string, subset?: CptOrderItem[]) => {
-    if (!session?.access_token) return;
-    const apiCh = ch === 'FK' ? 'flipkart' : ch.toLowerCase();
-    const picklistIds = Array.from(new Set((subset || []).map((o) => o.picklist_id).filter(Boolean)));
-    const orderIds = Array.from(new Set((subset || []).map((o) => o.order_id).filter(Boolean)));
-    setBusy(`proc_${ch}`);
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((o) => selected.includes(o.order_id));
+
+  const toggleSelectAllFiltered = () => {
+    const visIds = filtered.map((o) => o.order_id);
+    if (allFilteredSelected) {
+      setSelected((prev) => prev.filter((id) => !visIds.includes(id)));
+    } else {
+      setSelected((prev) => Array.from(new Set([...prev, ...visIds])));
+    }
+  };
+
+  const selectSlot = (slotKey: string) => {
+    const ids = allOrders.filter((o) => getSlotKey(o) === slotKey).map((o) => o.order_id);
+    setSlotFilter((cur) => (cur === slotKey ? 'ALL' : slotKey));
+    setSelected((prev) => Array.from(new Set([...prev, ...ids])));
+    setExpandedWaves((prev) => ({ ...prev, [slotKey]: true }));
+  };
+
+  const copyText = (text: string, key: string) => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey(null), 1500);
+  };
+
+  const exportCsv = (rows: CptOrderItem[]) => {
+    const header = ['Channel', 'Order ID', 'Picklist', 'SKU', 'Qty', 'Order Value', 'CPT (IST)', 'Platform', 'OMS Status', 'Invoice', 'Buyer City', 'Buyer State'];
+    const lines = rows.map((o) => [
+      o.channel,
+      o.order_id,
+      o.picklist_id || '',
+      (o.lines || []).map((l) => `${l.sku} x${l.qty}`).join('; ') || `${o.sku} x${o.qty}`,
+      o.qty,
+      o.order_total || 0,
+      o.cpt_at ? formatCptDateTime(o.cpt_at) : 'Pending SLA',
+      o.platform_status,
+      o.oms_status,
+      o.invoice_number || '',
+      o.buyer_city || '',
+      o.buyer_state || '',
+    ].map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','));
+    const blob = new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ehomekart_cpt_orders_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const triggerProcessOrders = async (orders: CptOrderItem[], dryRun: boolean) => {
+    if (!session?.access_token || orders.length === 0) return;
+    const byChannel: Record<string, CptOrderItem[]> = {};
+    for (const o of orders) {
+      (byChannel[o.channel] ||= []).push(o);
+    }
+    setBusy(dryRun ? 'dry' : 'proc');
     setToast(null);
+    const msgs: string[] = [];
+    let hadErr = false;
     try {
-      const resp = await fetch('/api/order-actions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify({
-          action: apiCh === 'flex' ? 'flex_chain' : 'oms_process',
-          channel: apiCh,
-          dates: { today: true, tomorrow: true, future: false },
-          batch_name: picklistIds[0] || undefined,
-          order_ids: orderIds.length > 0 ? orderIds : undefined,
-          dry_run: false,
-        }),
+      for (const [ch, chOrders] of Object.entries(byChannel)) {
+        const apiCh = ch === 'FK' ? 'flipkart' : ch.toLowerCase();
+        const picklistIds = Array.from(new Set(chOrders.map((o) => o.picklist_id).filter(Boolean)));
+        const orderIds = Array.from(new Set(chOrders.map((o) => o.order_id).filter(Boolean)));
+        const resp = await fetch('/api/order-actions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+          body: JSON.stringify({
+            action: apiCh === 'flex' ? 'flex_chain' : 'oms_process',
+            channel: apiCh,
+            dates: { today: true, tomorrow: true, future: false },
+            batch_name: picklistIds[0] || undefined,
+            order_ids: orderIds,
+            dry_run: dryRun,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok) {
+          msgs.push(`${ch} (${orderIds.length} ord)${dryRun ? ' [DRY]' : ''}`);
+        } else {
+          hadErr = true;
+          msgs.push(`${ch}: ${data?.error || 'failed'}`);
+        }
+      }
+      setToast({
+        kind: hadErr ? 'err' : 'ok',
+        text: hadErr ? `Some queues failed — ${msgs.join(' · ')}` : `Queued ${dryRun ? 'dry-run' : 'processing'}: ${msgs.join(' · ')}`,
       });
-      const data = await resp.json().catch(() => ({}));
-      setToast(
-        resp.ok
-          ? data?.message ||
-              `Queued ${ch} processing${orderIds.length ? ` (${orderIds.length} selected order(s))` : ''}.`
-          : data?.error || 'Failed to queue.'
-      );
     } finally {
       setBusy(null);
     }
@@ -159,6 +490,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
     setToast(null);
     try {
       const ch = orders[0].channel.toLowerCase();
+      const orderIds = Array.from(new Set(orders.map((o) => o.order_id).filter(Boolean)));
       const resp = await fetch('/api/order-actions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
@@ -166,20 +498,264 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           action: 'platform_fallback',
           channel: ch,
           batch_name: orders[0].picklist_id || '',
-          order_ids: orders.map((o) => o.order_id),
+          order_ids: orderIds,
           error_reason: 'manual_urgent_fallback',
         }),
       });
       const data = await resp.json().catch(() => ({}));
-      setToast(resp.ok ? data?.message || 'Fallback queued.' : data?.error || 'Fallback failed.');
+      setToast({
+        kind: resp.ok ? 'ok' : 'err',
+        text: resp.ok ? data?.message || `Fallback queued for ${orders[0].channel}.` : data?.error || 'Fallback failed.',
+      });
     } finally {
       setBusy(null);
     }
   };
 
-  const selectedOrders = useMemo(
-    () => (feed?.orders || []).filter((o) => selected.includes(getRowKey(o))),
-    [feed?.orders, selected]
+  const renderSortIcon = (col: SortCol) => {
+    if (sortCol !== col) return <ArrowUpDown className="w-3 h-3 opacity-40 inline ml-0.5" />;
+    return sortDir === 'asc'
+      ? <ArrowUp className="w-3 h-3 inline ml-0.5 text-amber-600" />
+      : <ArrowDown className="w-3 h-3 inline ml-0.5 text-amber-600" />;
+  };
+
+  const renderOrderRow = (o: CptOrderItem) => {
+    const checked = selected.includes(o.order_id);
+    const badge = CH_BADGE[o.channel] || CH_BADGE.OTHER;
+    const showMins = o.mins_left !== null && o.mins_left < 60;
+    const multiCount = o.line_count || (o.lines?.length ?? 1);
+    return (
+      <tr
+        key={o.order_id}
+        className={
+          o.urgent
+            ? 'bg-rose-50/70'
+            : o.warning
+            ? 'bg-amber-50/60'
+            : checked
+            ? 'bg-amber-50/40'
+            : 'hover:bg-slate-50'
+        }
+      >
+        <td className="px-2.5 py-2">
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={() =>
+              setSelected((prev) =>
+                checked ? prev.filter((x) => x !== o.order_id) : [...prev, o.order_id]
+              )
+            }
+          />
+        </td>
+        <td className="px-2.5 py-2 whitespace-nowrap">
+          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${badge}`}>
+            {o.channel}
+          </span>
+        </td>
+        <td className="px-2.5 py-2 whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => setModalOrder(o)}
+            className="font-mono font-semibold text-indigo-700 hover:underline cursor-pointer"
+          >
+            {o.order_id}
+          </button>
+          {o.invoice_number && (
+            <span className="ml-1.5 text-[10px] text-slate-400 font-mono">{o.invoice_number}</span>
+          )}
+        </td>
+        <td className="px-2.5 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+          {o.picklist_id || '—'}
+        </td>
+        <td className="px-2.5 py-2 text-slate-700 font-mono-num whitespace-nowrap">
+          <span>{o.sku}</span>
+          <span className="ml-1 text-slate-500">×{o.qty}</span>
+          {multiCount > 1 && (
+            <span className="ml-1.5 px-1 py-0.2 rounded bg-purple-100 text-purple-700 border border-purple-200 text-[10px] font-bold">
+              {multiCount} SKUs
+            </span>
+          )}
+        </td>
+        <td className="px-2.5 py-2 font-mono-num whitespace-nowrap text-right text-slate-700">
+          {o.order_total ? formatInr(o.order_total) : '—'}
+        </td>
+        <td className="px-2.5 py-2 font-mono-num whitespace-nowrap">
+          {o.cpt_at ? (
+            <div className="inline-flex items-center gap-1.5">
+              <Clock
+                className={`w-3 h-3 shrink-0 ${
+                  o.urgent ? 'text-rose-600' : o.warning ? 'text-amber-600' : 'text-slate-400'
+                }`}
+              />
+              <span
+                className={
+                  o.urgent
+                    ? 'font-semibold text-rose-700'
+                    : o.warning
+                    ? 'font-semibold text-amber-700'
+                    : 'text-slate-800'
+                }
+              >
+                {formatCptDateTime(o.cpt_at)}
+              </span>
+              {showMins && (
+                <span
+                  className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                    o.urgent
+                      ? 'bg-rose-100 text-rose-700'
+                      : o.warning
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {o.mins_left! <= 0 ? 'DUE' : `${o.mins_left}m left`}
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-medium">
+              Pending
+            </span>
+          )}
+        </td>
+        <td className="px-2.5 py-2 text-slate-600 whitespace-nowrap">{o.platform_status}</td>
+        <td className="px-2.5 py-2 font-medium text-slate-900 whitespace-nowrap">{o.oms_status}</td>
+      </tr>
+    );
+  };
+
+  const renderTableHeaderWithFilters = (showMasterCheckbox: boolean) => (
+    <thead className="bg-slate-50 text-[11px] text-slate-600 border-b border-slate-200">
+      <tr>
+        <th className="px-2.5 py-2 w-8">
+          {showMasterCheckbox && (
+            <input
+              type="checkbox"
+              checked={allFilteredSelected}
+              onChange={toggleSelectAllFiltered}
+              title="Select all visible orders"
+            />
+          )}
+        </th>
+        <th className="px-2.5 py-2 cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('channel')}>
+          Channel {renderSortIcon('channel')}
+        </th>
+        <th className="px-2.5 py-2 cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('order_id')}>
+          Order ID {renderSortIcon('order_id')}
+        </th>
+        <th className="px-2.5 py-2 cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('picklist_id')}>
+          Picklist {renderSortIcon('picklist_id')}
+        </th>
+        <th className="px-2.5 py-2 cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('sku')}>
+          SKU · Qty {renderSortIcon('sku')}
+        </th>
+        <th className="px-2.5 py-2 text-right cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('order_total')}>
+          Value {renderSortIcon('order_total')}
+        </th>
+        <th className="px-2.5 py-2 cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('cpt_at')}>
+          CPT / SLA {renderSortIcon('cpt_at')}
+        </th>
+        <th className="px-2.5 py-2 cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('platform_status')}>
+          Platform {renderSortIcon('platform_status')}
+        </th>
+        <th className="px-2.5 py-2 cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('oms_status')}>
+          OMS Status {renderSortIcon('oms_status')}
+        </th>
+      </tr>
+      <tr className="border-t border-slate-200 bg-white/80 text-[10px]">
+        <th className="px-2 py-1"></th>
+        <th className="px-1.5 py-1">
+          <select
+            value={chFilter}
+            onChange={(e) => setChFilter(e.target.value)}
+            className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+          >
+            <option value="ALL">All</option>
+            <option value="FLEX">FLEX</option>
+            <option value="DF">DF</option>
+            <option value="FC">FC</option>
+            <option value="FK">FK</option>
+          </select>
+        </th>
+        <th className="px-1.5 py-1">
+          <input
+            type="text"
+            value={orderIdQuery}
+            onChange={(e) => setOrderIdQuery(e.target.value)}
+            placeholder="Order / Inv…"
+            className="w-28 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-800"
+          />
+        </th>
+        <th className="px-1.5 py-1">
+          <select
+            value={picklistFilter}
+            onChange={(e) => setPicklistFilter(e.target.value)}
+            className="w-24 rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+          >
+            <option value="ALL">Any</option>
+            <option value="NONE">None (—)</option>
+            {facetOptions.picklists.map((p) => (
+              <option key={p} value={p}>{p}</option>
+            ))}
+          </select>
+        </th>
+        <th className="px-1.5 py-1">
+          <input
+            type="text"
+            value={skuQuery}
+            onChange={(e) => setSkuQuery(e.target.value)}
+            placeholder="Filter SKU…"
+            className="w-24 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-800"
+          />
+        </th>
+        <th className="px-1.5 py-1"></th>
+        <th className="px-1.5 py-1">
+          <select
+            value={slotFilter}
+            onChange={(e) => setSlotFilter(e.target.value)}
+            className="w-36 rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+          >
+            <option value="ALL">All CPTs</option>
+            <option value="URGENT">≤10m Urgent</option>
+            <option value="SOON15">≤15m Warn</option>
+            <option value="SOON60">≤60m Soon</option>
+            {facetOptions.slots.map((s) => (
+              <option key={s.key} value={s.key}>{s.label} ({s.count})</option>
+            ))}
+          </select>
+        </th>
+        <th className="px-1.5 py-1">
+          <select
+            value={platformFilter}
+            onChange={(e) => setPlatformFilter(e.target.value)}
+            className="w-24 rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+          >
+            <option value="ALL">All</option>
+            {facetOptions.platforms.map((p) => (
+              <option key={p} value={p}>{p}</option>
+            ))}
+          </select>
+        </th>
+        <th className="px-1.5 py-1">
+          <select
+            value={omsFilter}
+            onChange={(e) => setOmsFilter(e.target.value)}
+            className="w-24 rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+          >
+            <option value="ALL">All</option>
+            {facetOptions.omsStatuses.map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </select>
+        </th>
+      </tr>
+    </thead>
+  );
+
+  const filteredValue = useMemo(
+    () => filtered.reduce((s, o) => s + (o.order_total || 0), 0),
+    [filtered]
   );
 
   return (
@@ -196,10 +772,10 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               <button
                 type="button"
                 disabled={busy !== null}
-                onClick={() => triggerChannelProcess(urgentOrders[0].channel, urgentOrders.filter((o) => o.channel === urgentOrders[0].channel))}
+                onClick={() => triggerProcessOrders(urgentOrders, false)}
                 className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 cursor-pointer"
               >
-                Process {urgentOrders[0].channel} Now
+                Process Urgent Now
               </button>
               <button
                 type="button"
@@ -213,43 +789,142 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           </div>
           <div className="text-xs text-rose-800 flex flex-wrap gap-2">
             {urgentOrders.slice(0, 6).map((o) => (
-              <span key={o.order_id} className="font-mono px-2 py-0.5 rounded bg-white border border-rose-200">
-                {o.channel} · {o.order_id} · {o.mins_left}m
-              </span>
+              <button
+                key={o.order_id}
+                type="button"
+                onClick={() => setModalOrder(o)}
+                className="font-mono px-2 py-0.5 rounded bg-white border border-rose-200 hover:underline cursor-pointer"
+              >
+                {o.channel} · {o.order_id} · {o.mins_left! <= 0 ? 'DUE' : `${o.mins_left}m`}
+              </button>
             ))}
           </div>
         </section>
       )}
 
-      {/* Main CPT Table */}
+      {/* Command Desk + CPT Waves Container */}
       <section className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-3 shadow-2xs">
+        {/* Header Row */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              All Orders · CPT &amp; SLA Queue ({filtered.length})
+              All Orders · CPT &amp; SLA Queue{' '}
+              <span className="font-mono-num text-slate-500">
+                ({filtered.length} order{filtered.length === 1 ? '' : 's'}
+                {filteredValue > 0 ? ` · ${formatInr(filteredValue)}` : ''})
+              </span>
             </h2>
             <p className="text-[11px] text-slate-500">
-              Sorted by soonest CPT · {feed?.updated_at ? `Updated ${formatIstTime(feed.updated_at)} IST` : 'Waiting for first sync…'}
+              Click any Order ID for full details ·{' '}
+              {feed?.updated_at ? `Updated ${formatIstTime(feed.updated_at)} IST` : 'Waiting for sync…'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={load}
-            disabled={loading}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setViewMode('waves')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer ${
+                  viewMode === 'waves' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                <Layers className="w-3 h-3" /> Waves
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer ${
+                  viewMode === 'table' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                <List className="w-3 h-3" /> Table
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => exportCsv(filtered)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+              title="Export visible orders to CSV"
+            >
+              <Download className="w-3.5 h-3.5" /> CSV
+            </button>
+            <button
+              type="button"
+              onClick={load}
+              disabled={loading}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              Refresh
+            </button>
+          </div>
         </div>
 
         {toast && (
-          <div className="text-xs px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">
-            {toast}
+          <div
+            className={`text-xs px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 ${
+              toast.kind === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            <span>{toast.text}</span>
+            <button type="button" onClick={() => setToast(null)} className="cursor-pointer opacity-70 hover:opacity-100">
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
-        {/* Filters */}
+        {/* Option A/B Shared CPT Slot Chips (1-click filter & select exact deadline) */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="font-semibold text-slate-500 mr-0.5">CPT Slots:</span>
+          <button
+            type="button"
+            onClick={() => setSlotFilter('ALL')}
+            className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
+              slotFilter === 'ALL'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            All ({allOrders.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSlotFilter(slotFilter === 'SOON60' ? 'ALL' : 'SOON60')}
+            className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
+              slotFilter === 'SOON60'
+                ? 'bg-rose-600 text-white border-rose-600'
+                : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+            }`}
+          >
+            ≤60m ({soon60Count})
+          </button>
+          {facetOptions.slots.map((s) => {
+            const active = slotFilter === s.key;
+            return (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => selectSlot(s.key)}
+                title="Click to filter & select all orders in this CPT slot"
+                className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
+                  active
+                    ? 'bg-amber-600 text-white border-amber-600'
+                    : s.urgent
+                    ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                    : s.key === 'pending'
+                    ? 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                }`}
+              >
+                {s.label} ({s.count})
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Global Search + Quick Channel Filter + Clear */}
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
             {['ALL', 'FLEX', 'DF', 'FC', 'FK'].map((c) => (
@@ -265,168 +940,378 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               </button>
             ))}
           </div>
-
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
-            {(
-              [
-                ['ALL', 'All SLA'],
-                ['URGENT', '≤10m Urgent'],
-                ['SOON', '≤15m Warn'],
-              ] as const
-            ).map(([k, lbl]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setSlaFilter(k)}
-                className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
-                  slaFilter === k ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
-
-          <div className="relative flex-1 min-w-[180px]">
+          <div className="relative flex-1 min-w-[200px]">
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
             <input
               type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter Order ID, SKU, or Picklist…"
+              value={globalQuery}
+              onChange={(e) => setGlobalQuery(e.target.value)}
+              placeholder="Search Order ID, SKU, Product, Invoice, Picklist, City…"
               className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs"
             />
           </div>
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+            >
+              <X className="w-3 h-3" /> Clear Filters
+            </button>
+          )}
         </div>
 
-        {/* Bulk Bar */}
+        {/* Sticky Bulk Action Bar */}
         {selectedOrders.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs">
-            <span className="font-medium text-slate-700">{selectedOrders.length} order(s) selected</span>
-            <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-amber-900">
+                {selectedOrders.length} selected · {selectedTotalQty} units
+                {selectedTotalValue > 0 ? ` · ${formatInr(selectedTotalValue)}` : ''}
+              </span>
+              {Object.entries(selectedChBreakdown).map(([ch, cnt]) => (
+                <span key={ch} className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${CH_BADGE[ch] || CH_BADGE.OTHER}`}>
+                  {ch} {cnt}
+                </span>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 disabled={busy !== null}
-                onClick={() => triggerChannelProcess(selectedOrders[0].channel, selectedOrders.filter((o) => o.channel === selectedOrders[0].channel))}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-medium cursor-pointer"
+                onClick={() => triggerProcessOrders(selectedOrders, false)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-semibold cursor-pointer disabled:opacity-50"
               >
-                <Play className="w-3 h-3" /> Process Selected ({selectedOrders[0].channel})
+                <Play className="w-3 h-3" /> Process Selected
+              </button>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => triggerProcessOrders(selectedOrders, true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium cursor-pointer disabled:opacity-50"
+              >
+                Dry Run
               </button>
               <button
                 type="button"
                 disabled={busy !== null}
                 onClick={() => triggerFallback(selectedOrders)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 font-medium cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-amber-800 font-medium cursor-pointer disabled:opacity-50"
               >
-                <AlertTriangle className="w-3 h-3" /> Fallback Direct
+                <AlertTriangle className="w-3 h-3" /> Fallback
+              </button>
+              <button
+                type="button"
+                onClick={() => copyText(selectedOrders.map((o) => o.order_id).join('\n'), 'bulk')}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium cursor-pointer"
+              >
+                {copiedKey === 'bulk' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                Copy IDs
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelected([])}
+                className="px-2 py-1 text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                Clear
               </button>
             </div>
           </div>
         )}
 
-        {/* Table */}
-        <div className="border border-slate-200 rounded-lg overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-[11px] text-slate-600">
-              <tr>
-                <th className="px-2.5 py-2 w-8"></th>
-                <th className="px-2.5 py-2">Channel</th>
-                <th className="px-2.5 py-2">Order ID</th>
-                <th className="px-2.5 py-2">Picklist / Batch</th>
-                <th className="px-2.5 py-2">SKU · Qty</th>
-                <th className="px-2.5 py-2">CPT / SLA</th>
-                <th className="px-2.5 py-2">Platform</th>
-                <th className="px-2.5 py-2">OMS Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="px-3 py-6 text-center text-slate-500">
-                    No active orders match these filters.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((o) => {
-                  const rowKey = getRowKey(o);
-                  const checked = selected.includes(rowKey);
-                  const badge = CH_BADGE[o.channel] || CH_BADGE.OTHER;
-                  const showMins = o.mins_left !== null && o.mins_left < 60;
-                  return (
-                    <tr
-                      key={rowKey}
-                      className={o.urgent ? 'bg-rose-50/70' : o.warning ? 'bg-amber-50/60' : 'hover:bg-slate-50'}
+        {/* Option B: Collapsible CPT Waves OR Option A: Single Flat Excel-Style Table */}
+        {viewMode === 'waves' ? (
+          <div className="space-y-2">
+            {/* Global column-filter strip above waves */}
+            <div className="border border-slate-200 rounded-lg overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                {renderTableHeaderWithFilters(true)}
+              </table>
+            </div>
+
+            {waves.length === 0 ? (
+              <div className="text-center text-xs text-slate-500 py-8 border border-dashed border-slate-200 rounded-lg">
+                No active orders match these filters.
+              </div>
+            ) : (
+              waves.map((w) => {
+                const isOpen = expandedWaves[w.key] !== undefined ? expandedWaves[w.key] : w.key !== 'pending';
+                const waveIds = w.orders.map((o) => o.order_id);
+                const allWaveChecked = waveIds.length > 0 && waveIds.every((id) => selected.includes(id));
+                const showWaveMins = w.minMins !== null && w.minMins < 60;
+                return (
+                  <div
+                    key={w.key}
+                    className={`border rounded-xl overflow-hidden ${
+                      w.urgent ? 'border-rose-300' : 'border-slate-200'
+                    }`}
+                  >
+                    <div
+                      className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs cursor-pointer ${
+                        w.urgent ? 'bg-rose-50' : w.key === 'pending' ? 'bg-slate-50' : 'bg-slate-50/80'
+                      }`}
+                      onClick={() => setExpandedWaves((prev) => ({ ...prev, [w.key]: !isOpen }))}
                     >
-                      <td className="px-2.5 py-2">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setSelected((prev) =>
-                              checked ? prev.filter((x) => x !== rowKey) : [...prev, rowKey]
-                            )
-                          }
-                        />
-                      </td>
-                      <td className="px-2.5 py-2">
-                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${badge}`}>
-                          {o.channel}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isOpen ? <ChevronDown className="w-4 h-4 text-slate-500" /> : <ChevronRight className="w-4 h-4 text-slate-500" />}
+                        <span className={`font-bold ${w.urgent ? 'text-rose-800' : 'text-slate-900'}`}>
+                          {w.label}
                         </span>
-                      </td>
-                      <td className="px-2.5 py-2 font-mono text-slate-900 font-medium">{o.order_id}</td>
-                      <td className="px-2.5 py-2 font-mono text-[11px] text-slate-600">{o.picklist_id || '—'}</td>
-                      <td className="px-2.5 py-2 text-slate-700 font-mono-num">
-                        {o.sku} ×{o.qty}
-                      </td>
-                      <td className="px-2.5 py-2 font-mono-num whitespace-nowrap">
-                        {o.cpt_at ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <Clock
-                              className={`w-3 h-3 shrink-0 ${
-                                o.urgent ? 'text-rose-600' : o.warning ? 'text-amber-600' : 'text-slate-400'
-                              }`}
-                            />
-                            <span
-                              className={
-                                o.urgent
-                                  ? 'font-semibold text-rose-700'
-                                  : o.warning
-                                  ? 'font-semibold text-amber-700'
-                                  : 'text-slate-800'
-                              }
-                            >
-                              {formatCptDateTime(o.cpt_at)}
-                            </span>
-                            {showMins && (
-                              <span
-                                className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                                  o.urgent
-                                    ? 'bg-rose-100 text-rose-700'
-                                    : o.warning
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-slate-100 text-slate-700'
-                                }`}
-                              >
-                                {o.mins_left! <= 0 ? 'DUE' : `${o.mins_left}m left`}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-medium">
-                            Pending
+                        {showWaveMins && (
+                          <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${w.urgent ? 'bg-rose-600 text-white' : 'bg-amber-100 text-amber-800'}`}>
+                            {w.minMins! <= 0 ? 'DUE' : `${w.minMins}m left`}
                           </span>
                         )}
-                      </td>
-                      <td className="px-2.5 py-2 text-slate-600">{o.platform_status}</td>
-                      <td className="px-2.5 py-2 font-medium text-slate-900">{o.oms_status}</td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                        <span className="text-slate-500 font-mono-num">
+                          {w.orders.length} order{w.orders.length === 1 ? '' : 's'}
+                          {w.totalValue > 0 ? ` · ${formatInr(w.totalValue)}` : ''}
+                        </span>
+                        {Object.entries(w.chCounts).map(([ch, cnt]) => (
+                          <span key={ch} className={`px-1.5 py-0.2 rounded border text-[10px] font-bold ${CH_BADGE[ch] || CH_BADGE.OTHER}`}>
+                            {ch} {cnt}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (allWaveChecked) {
+                              setSelected((prev) => prev.filter((id) => !waveIds.includes(id)));
+                            } else {
+                              setSelected((prev) => Array.from(new Set([...prev, ...waveIds])));
+                            }
+                          }}
+                          className="px-2 py-0.5 rounded border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          {allWaveChecked ? 'Deselect Wave' : 'Select Wave'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => triggerProcessOrders(w.orders, true)}
+                          className="px-2 py-0.5 rounded border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Dry Run
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => triggerProcessOrders(w.orders, false)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold text-white cursor-pointer ${
+                            w.urgent ? 'bg-rose-600 hover:bg-rose-700' : 'bg-slate-900 hover:bg-slate-800'
+                          }`}
+                        >
+                          <Play className="w-3 h-3" /> Process Wave
+                        </button>
+                      </div>
+                    </div>
+
+                    {isOpen && (
+                      <div className="overflow-x-auto border-t border-slate-200">
+                        <table className="w-full text-left text-xs">
+                          <tbody className="divide-y divide-slate-100">
+                            {w.orders.map(renderOrderRow)}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : (
+          <div className="border border-slate-200 rounded-lg overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              {renderTableHeaderWithFilters(true)}
+              <tbody className="divide-y divide-slate-100">
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="px-3 py-6 text-center text-slate-500">
+                      No active orders match these filters.
+                    </td>
+                  </tr>
+                ) : (
+                  filtered.map(renderOrderRow)
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
+
+      {/* Rich Order Detail Modal */}
+      {modalOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          onClick={() => setModalOrder(null)}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 max-w-2xl w-full max-h-[85vh] overflow-y-auto p-4 space-y-3 shadow-xl text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${CH_BADGE[modalOrder.channel] || CH_BADGE.OTHER}`}>
+                    {modalOrder.channel}
+                  </span>
+                  <h4 className="text-sm font-bold font-mono text-slate-900">{modalOrder.order_id}</h4>
+                  <button
+                    type="button"
+                    onClick={() => copyText(modalOrder.order_id, 'modal_oid')}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200 text-[10px] text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  >
+                    {copiedKey === 'modal_oid' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copiedKey === 'modal_oid' ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {modalOrder.channel_name}
+                  {modalOrder.order_date ? ` · Placed ${formatCptDateTime(modalOrder.order_date)}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalOrder(null)}
+                className="p-1 rounded hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4 text-slate-500" />
+              </button>
+            </div>
+
+            {/* 4 Key Tiles */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div className="text-[10px] text-slate-500">CPT / SLA</div>
+                <div className={`font-semibold mt-0.5 ${modalOrder.urgent ? 'text-rose-700' : 'text-slate-900'}`}>
+                  {modalOrder.cpt_at ? formatCptDateTime(modalOrder.cpt_at) : 'Pending SLA'}
+                </div>
+                {modalOrder.mins_left !== null && modalOrder.mins_left < 60 && (
+                  <div className="text-[10px] font-bold text-rose-600">
+                    {modalOrder.mins_left <= 0 ? 'DUE' : `${modalOrder.mins_left}m left`}
+                  </div>
+                )}
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div className="text-[10px] text-slate-500">OMS / Platform</div>
+                <div className="font-semibold text-slate-900 mt-0.5">{modalOrder.oms_status}</div>
+                <div className="text-[10px] text-slate-500">{modalOrder.platform_status}</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div className="text-[10px] text-slate-500">Order Value</div>
+                <div className="font-semibold font-mono-num text-slate-900 mt-0.5">
+                  {modalOrder.order_total ? formatInr(modalOrder.order_total) : '—'}
+                </div>
+                <div className="text-[10px] text-slate-500">{modalOrder.order_type || '—'}</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div className="text-[10px] text-slate-500">Buyer Location</div>
+                <div className="font-semibold text-slate-900 mt-0.5">
+                  {[modalOrder.buyer_city, modalOrder.buyer_state].filter(Boolean).join(', ') || '—'}
+                </div>
+                <div className="text-[10px] font-mono text-slate-500 truncate">
+                  {modalOrder.invoice_number ? `Inv: ${modalOrder.invoice_number}` : ''}
+                </div>
+              </div>
+            </div>
+
+            {/* Picklist & Tracker */}
+            {(modalOrder.picklist_id || modalOrder.shipment_tracker) && (
+              <div className="flex flex-wrap gap-3 text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200">
+                {modalOrder.picklist_id && (
+                  <span>
+                    <span className="text-slate-500">Picklist / Batch:</span>{' '}
+                    <strong className="font-mono text-slate-900">{modalOrder.picklist_id}</strong>
+                  </span>
+                )}
+                {modalOrder.shipment_tracker && (
+                  <span>
+                    <span className="text-slate-500">Tracker / AWB:</span>{' '}
+                    <strong className="font-mono text-slate-900">{modalOrder.shipment_tracker}</strong>
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Grouped Line Items Table */}
+            <div>
+              <div className="font-semibold text-slate-700 mb-1">
+                Line Items ({modalOrder.lines?.length || 1} · Total Qty {modalOrder.qty})
+              </div>
+              <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-2.5 py-1.5">SKU</th>
+                      <th className="px-2.5 py-1.5">Product</th>
+                      <th className="px-2.5 py-1.5 text-right">Qty</th>
+                      <th className="px-2.5 py-1.5 text-right">Total</th>
+                      <th className="px-2.5 py-1.5">Sub-Order ID</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(modalOrder.lines || []).map((ln) => (
+                      <tr key={ln.sub_order_id}>
+                        <td className="px-2.5 py-1.5 font-mono font-semibold text-slate-900 whitespace-nowrap">{ln.sku}</td>
+                        <td className="px-2.5 py-1.5 text-slate-600 max-w-[200px] truncate" title={ln.product_name || ''}>
+                          {ln.product_name || '—'}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-mono-num">{ln.qty}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono-num">
+                          {ln.total ? formatInr(ln.total) : '—'}
+                        </td>
+                        <td className="px-2.5 py-1.5 font-mono text-[10px] text-slate-500">{ln.sub_order_id}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Modal Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => triggerProcessOrders([modalOrder], false)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                >
+                  <Play className="w-3 h-3" /> Process Order
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => triggerProcessOrders([modalOrder], true)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium hover:bg-slate-50 cursor-pointer"
+                >
+                  Dry Run
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => triggerFallback([modalOrder])}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 font-medium cursor-pointer"
+                >
+                  <AlertTriangle className="w-3 h-3" /> Platform Fallback
+                </button>
+              </div>
+              {(modalOrder.portal_url || PORTAL_URLS[modalOrder.channel]) && (
+                <a
+                  href={modalOrder.portal_url || PORTAL_URLS[modalOrder.channel]}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-indigo-700 font-medium hover:bg-slate-50"
+                >
+                  Open Portal <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
