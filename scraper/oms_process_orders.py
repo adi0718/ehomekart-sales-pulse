@@ -504,7 +504,7 @@ def _audit_and_recover_docs(
             f"new_sids={sorted(new_sids)}, missing_lbl={sorted(missing_lbl_sids)}, missing_inv={sorted(missing_inv_sids)}, "
             f"labels={lbl_pg}, invoices={inv_pg}. Fetching missing docs from Seller Flex..."
         )
-        sf_res = fetch_missing_sellerflex_docs(
+        sf_kwargs = dict(
             picklist_name=batch_name,
             oms_shipment_ids=oms_shipment_ids,
             oms_label_pages=lbl_pg,
@@ -516,6 +516,27 @@ def _audit_and_recover_docs(
             missing_label_sids=missing_lbl_sids if (lbl_text_ok or inv_text_ok or not oms_shipment_ids) else None,
             missing_invoice_sids=missing_inv_sids if (lbl_text_ok or inv_text_ok or not oms_shipment_ids) else None,
         )
+        sf_res: dict[str, Any] = {}
+        try:
+            import asyncio
+            import concurrent.futures
+
+            in_running_loop = False
+            try:
+                asyncio.get_running_loop()
+                in_running_loop = True
+            except RuntimeError:
+                in_running_loop = False
+
+            if in_running_loop:
+                # Avoid "Playwright Sync API inside the asyncio loop" when OMSGuru shared_ctx is still open
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as _ex:
+                    sf_res = _ex.submit(fetch_missing_sellerflex_docs, **sf_kwargs).result()
+            else:
+                sf_res = fetch_missing_sellerflex_docs(**sf_kwargs)
+        except Exception as sf_exc:
+            print(f"[WARN] Seller Flex fallback failed on {batch_name} ({sf_exc}); continuing with OMSGuru docs.")
+            sf_res = {"errors": [str(sf_exc)]}
         if sf_res.get("sf_total", 0) > 0:
             final_expected = max(final_expected, int(sf_res["sf_total"]))
         if sf_res.get("saved_paths"):

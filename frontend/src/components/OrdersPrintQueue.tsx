@@ -301,7 +301,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
       }));
     };
 
-    const papers = kind === 'label' ? ['4x6', '4x4', 'A4', 'Auto'] : ['A4', 'Letter', 'Auto'];
+    const papers = kind === 'label' ? ['4x6', '4x4', 'A5', 'A4', 'Auto'] : ['A4', 'A5', 'Letter', 'Auto'];
 
     return (
       <div className="mt-2 pt-2 border-t border-slate-200/80 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
