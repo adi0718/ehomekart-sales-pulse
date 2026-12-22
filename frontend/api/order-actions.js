@@ -544,6 +544,22 @@ export default async function handler(req, res) {
 
   if (req.method === 'GET') {
     const reqUrl = String(req.url || '');
+    const wantPrintQueue = req.query?.print_queue === '1' || reqUrl.includes('print_queue=1');
+    if (wantPrintQueue) {
+      const dateRaw = String(req.query?.date || '').trim();
+      const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '';
+      const objName = dateStr ? `print_queue_${dateStr}.json` : 'print_queue_latest.json';
+      let manifest = await readBucketJson(supabaseUrl, serviceKey, objName);
+      if (!manifest && dateStr) {
+        manifest = await readBucketJson(supabaseUrl, serviceKey, 'print_queue_latest.json');
+      }
+      return res.status(200).json({
+        ok: true,
+        isOwner: auth.isOwner,
+        manifest: manifest || null,
+        serverTime: new Date().toISOString(),
+      });
+    }
     const wantLiveRuns = req.query?.live_runs === '1' || reqUrl.includes('live_runs=1');
     const runsOnly = req.query?.runs_only === '1' || reqUrl.includes('runs_only=1');
     if (wantLiveRuns) {
@@ -579,6 +595,46 @@ export default async function handler(req, res) {
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
   const action = String(body.action || '').trim();
+
+  if (action === 'print_queue') {
+    const allowedPrintActions = ['scan', 'merge', 'mark_printed', 'delete', 'print'];
+    const printAction = String(body.print_action || 'scan').trim().toLowerCase();
+    if (!allowedPrintActions.includes(printAction)) {
+      return res.status(400).json({ error: `Invalid print_action: ${printAction}` });
+    }
+    const dateRaw = String(body.date || '').trim();
+    const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '';
+    const safePdfRe = /^[A-Za-z0-9._-]+\.pdf$/i;
+    const rawFiles = Array.isArray(body.files) ? body.files : [];
+    const files = rawFiles
+      .map((f) => String(f || '').trim())
+      .filter((f) => f && safePdfRe.test(f));
+    if (printAction !== 'scan' && files.length === 0) {
+      return res.status(400).json({ error: 'Select at least one valid PDF file.' });
+    }
+    const printer = String(body.printer || '').trim().slice(0, 120);
+    const job = await enqueueOpsJob(supabaseUrl, serviceKey, {
+      type: 'scan',
+      channel: 'print_queue',
+      params: {
+        print_action: printAction,
+        date: dateStr,
+        files,
+        printer,
+      },
+      priority: 95,
+      requested_by: auth.email || '',
+    });
+    return res.status(200).json({
+      ok: true,
+      mode: 'queue',
+      job,
+      message:
+        printAction === 'scan'
+          ? 'Folder scan queued on office-pc.'
+          : `Print queue '${printAction}' (${files.length} file${files.length === 1 ? '' : 's'}) queued on office-pc.`,
+    });
+  }
 
   if (action === 'save_config' || action === 'set_auto_config') {
     const merged = await loadSplitConfig(supabaseUrl, serviceKey);

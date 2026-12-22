@@ -437,6 +437,64 @@ def _run_subprocess_monitored(
 
 def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
     job_id = int(job["id"])
+    jtype_fast = str(job.get("type") or "").strip().lower()
+    jch_fast = str(job.get("channel") or "").strip().lower()
+    params_fast = job.get("params") if isinstance(job.get("params"), dict) else {}
+
+    # Fast-path for local Print Queue filesystem actions (zero Chrome launch)
+    if jtype_fast == "scan" and jch_fast == "print_queue":
+        _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+        run_id = _create_run_row(client, job, host)
+        final_st = "error"
+        err_msg = ""
+        pq_res: dict[str, Any] = {}
+        try:
+            from print_queue import execute_print_queue_action
+            pq_res = execute_print_queue_action(params_fast)
+            final_st = "ok"
+            with _LOG_LOCK:
+                print(f"[ops_worker:{host}] print_queue #{job_id} OK: {pq_res}", flush=True)
+        except Exception as exc:
+            err_msg = str(exc)[:400]
+            with _LOG_LOCK:
+                print(f"[ops_worker:{host}] print_queue #{job_id} ERROR: {err_msg}", flush=True)
+        now_done = _now_iso()
+        if run_id is not None:
+            _update_run_row(
+                client,
+                run_id,
+                {
+                    "status": final_st,
+                    "current_step": f"print_queue {params_fast.get('print_action') or 'scan'}",
+                    "error_summary": err_msg,
+                    "progress_json": pq_res,
+                    "finished_at": now_done,
+                    "heartbeat_at": now_done,
+                },
+            )
+        try:
+            client.table("ops_jobs").update({"status": final_st, "finished_at": now_done}).eq("id", job_id).execute()
+        except Exception:
+            pass
+        return
+
+    # If this is a chained process/flex right after a direct push, wait briefly for OMSGuru ingestion
+    if jtype_fast == "process" and str(job.get("slot_key") or "").startswith("chain|"):
+        delay_sec = min(60, max(0, int(params_fast.get("chain_delay_sec") or 0)))
+        if delay_sec > 0:
+            try:
+                c_iso = str(job.get("created_at") or "")
+                c_ep = datetime.fromisoformat(c_iso.replace("Z", "+00:00")).timestamp() if c_iso else time.time()
+                rem = max(0.0, (c_ep + delay_sec) - time.time())
+                if rem > 0:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] Waiting {rem:.0f}s for OMSGuru direct-push ingest before #{job_id}...", flush=True)
+                    deadline = time.time() + rem
+                    while not _STOP_REQUESTED and time.time() < deadline:
+                        time.sleep(min(2.0, max(0.2, deadline - time.time())))
+            except Exception:
+                pass
+
     _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
     run_id = _create_run_row(client, job, host)
     final_job_status = "error"
@@ -664,35 +722,40 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             try:
                 rr_chain = _read_run_row(client, run_id) or {}
                 act = int(((rr_chain.get("progress_json") or {}).get("activated_picklists")) or 0)
-                chain_slot_key = f"chain|{job_id}"
-                inserted_chain = _try_insert_slot_job(
-                    client,
-                    {
-                        "type": "process",
-                        "channel": "flex",
-                        "params": {
-                            "dates": str(params.get("dates") or "today"),
-                            "future_date": str(params.get("future_date") or ""),
-                            "wait_seconds": 120 if act > 0 else 0,
-                            "refresh_sf": act > 0,
-                            "expect_batches": act > 0,
-                            "parent_job_id": job_id,
-                            "target_date": _resolve_target_date_ist(str(params.get("target_date") or "")),
-                        },
-                        "source": str(job.get("source") or "manual"),
-                        "priority": 100,
-                        "status": "queued",
-                        "slot_key": chain_slot_key,
-                        "requested_by": str(job.get("requested_by") or f"chain:{host}"),
-                    },
-                )
-                if inserted_chain:
-                    print(f"[ops_worker:{host}] Enqueued chained process/flex ({chain_slot_key}, act={act})", flush=True)
+                if act <= 0 and str(job.get("source") or "") == "schedule":
+                    print(f"[ops_worker:{host}] Scheduled pick #{job_id} activated 0 picklists; skipping process/flex.", flush=True)
                 else:
-                    existing_slot = (
-                        client.table("ops_jobs")
-                        .select("id")
-                        .eq("slot_key", chain_slot_key)
+                    chain_slot_key = f"chain|{job_id}"
+                    chain_delay = int(params.get("chain_delay_sec") or (45 if act > 0 else 0))
+                    inserted_chain = _try_insert_slot_job(
+                        client,
+                        {
+                            "type": "process",
+                            "channel": "flex",
+                            "params": {
+                                "dates": str(params.get("dates") or "today"),
+                                "future_date": str(params.get("future_date") or ""),
+                                "wait_seconds": 120 if act > 0 else 0,
+                                "refresh_sf": False,
+                                "expect_batches": act > 0,
+                                "parent_job_id": job_id,
+                                "chain_delay_sec": chain_delay,
+                                "target_date": _resolve_target_date_ist(str(params.get("target_date") or "")),
+                            },
+                            "source": str(job.get("source") or "manual"),
+                            "priority": 100,
+                            "status": "queued",
+                            "slot_key": chain_slot_key,
+                            "requested_by": str(job.get("requested_by") or f"chain:{host}"),
+                        },
+                    )
+                    if inserted_chain:
+                        print(f"[ops_worker:{host}] Enqueued chained process/flex ({chain_slot_key}, act={act}, delay={chain_delay}s)", flush=True)
+                    else:
+                        existing_slot = (
+                            client.table("ops_jobs")
+                            .select("id")
+                            .eq("slot_key", chain_slot_key)
                         .limit(1)
                         .execute()
                         .data
@@ -774,68 +837,42 @@ def _planner_tick(client: Any, host: str) -> None:
             diff_min = (now_ist_dt - slot_dt).total_seconds() / 60.0
             slot_key = f"{today_str}|{ch_key}|{slot_norm}"
 
-            # 1) Amazon Flex T-10m pre-pick window (-15m .. -1m before slot)
-            if ch_key == "flex" and -15.0 <= diff_min <= -1.0:
-                prepick_key = f"{today_str}|flex_prepick|{slot_norm}"
-                try:
-                    inserted = _try_insert_slot_job(
-                        client,
-                        {
-                            "type": "pick",
-                            "channel": "sellerflex",
-                            "params": {"dates": dates_arg, "future_date": future_date},
-                            "source": "schedule",
-                            "priority": 85,
-                            "status": "queued",
-                            "slot_key": prepick_key,
-                            "requested_by": f"planner:{host}",
-                        },
-                    )
-                    if inserted:
-                        print(f"[planner:{host}] Enqueued T-10m Flex pre-pick {prepick_key}", flush=True)
-                except Exception as exc:
-                    print(f"[planner:{host}] pre-pick enqueue note ({prepick_key}): {exc}", flush=True)
-
-            # 2) Due window: 0 .. 45 minutes late
+            # Scheduled Flex: NO 15-min pre-pick lag. At the exact scheduled time, activate ->
+            # direct savePicklist push (~2s) -> chain process/flex (~45s later) ONLY if activated > 0.
             if 0.0 <= diff_min <= 45.0:
+                if ch_key == "flex":
+                    pick_slot_key = f"{today_str}|flex_pick|{slot_norm}"
+                    try:
+                        inserted = _try_insert_slot_job(
+                            client,
+                            {
+                                "type": "pick",
+                                "channel": "sellerflex",
+                                "params": {
+                                    "dates": dates_arg,
+                                    "future_date": future_date,
+                                    "target_date": _resolve_target_date_ist(now_ist_dt=now_ist_dt),
+                                    "chain_process": True,
+                                    "chain_delay_sec": 45,
+                                },
+                                "source": "schedule",
+                                "priority": 85,
+                                "status": "queued",
+                                "slot_key": pick_slot_key,
+                                "requested_by": f"planner:{host}",
+                            },
+                        )
+                        if inserted:
+                            print(f"[planner:{host}] Enqueued scheduled Flex pick+chain slot {pick_slot_key} (offset={diff_min:.1f}m)", flush=True)
+                    except Exception as exc:
+                        print(f"[planner:{host}] flex pick slot enqueue note ({pick_slot_key}): {exc}", flush=True)
+                    continue
+
                 params: dict[str, Any] = {
                     "dates": dates_arg,
                     "future_date": future_date,
                     "target_date": _resolve_target_date_ist(now_ist_dt=now_ist_dt),
                 }
-                if ch_key == "flex":
-                    flex_params = {"wait_seconds": 0, "refresh_sf": False, "expect_batches": False}
-                    try:
-                        pre_job_res = (
-                            client.table("ops_jobs")
-                            .select("id,status")
-                            .eq("slot_key", f"{today_str}|flex_prepick|{slot_norm}")
-                            .limit(1)
-                            .execute()
-                        )
-                        pre_job = (pre_job_res.data or [None])[0]
-                        if pre_job and pre_job.get("status") in ("ok", "partial"):
-                            pre_run_res = (
-                                client.table("ops_runs")
-                                .select("status,progress_json")
-                                .eq("job_id", pre_job["id"])
-                                .order("id", desc=True)
-                                .limit(1)
-                                .execute()
-                            )
-                            pre_run = (pre_run_res.data or [None])[0]
-                            if pre_run and pre_run.get("status") in ("ok", "partial"):
-                                pj = pre_run.get("progress_json") or {}
-                                act = int(pj.get("activated_picklists") or 0)
-                                if act > 0:
-                                    flex_params = {
-                                        "wait_seconds": 420,
-                                        "refresh_sf": True,
-                                        "expect_batches": True,
-                                    }
-                    except Exception as exc:
-                        print(f"[planner:{host}] prepick lookup note ({slot_key}): {exc}", flush=True)
-                    params.update(flex_params)
                 try:
                     inserted = _try_insert_slot_job(
                         client,
@@ -860,6 +897,19 @@ def _planner_tick(client: Any, host: str) -> None:
                 # Guard against firing missed alerts for morning slots when enabling a channel mid-day
                 if upd_ist is not None and (slot_dt + timedelta(minutes=45)) < upd_ist:
                     continue
+                if ch_key == "flex":
+                    try:
+                        ex = (
+                            client.table("ops_jobs")
+                            .select("id")
+                            .in_("slot_key", [f"{today_str}|flex_pick|{slot_norm}", slot_key])
+                            .limit(1)
+                            .execute()
+                        )
+                        if ex.data:
+                            continue
+                    except Exception:
+                        pass
                 try:
                     inserted_missed = _try_insert_slot_job(
                         client,
@@ -1193,15 +1243,24 @@ def _planner_tick(client: Any, host: str) -> None:
 
 
 def _planner_loop(host: str) -> None:
-    """Dedicated daemon thread running _planner_tick() independently of active worker jobs."""
+    """Dedicated daemon thread running _planner_tick() + Print Queue folder sync independently of Chrome."""
     planner_client = _get_client()
     if planner_client is None:
         return
+    last_pq_sync = 0.0
     while not _STOP_REQUESTED:
         try:
             _planner_tick(planner_client, host)
         except Exception as exc:
             print(f"[planner:{host}] tick error ({exc})", flush=True)
+        now_ep = time.time()
+        if now_ep - last_pq_sync >= 30.0:
+            last_pq_sync = now_ep
+            try:
+                from print_queue import sync_print_queue_manifest
+                sync_print_queue_manifest(force=False)
+            except Exception as pq_exc:
+                print(f"[planner:{host}] print_queue sync skipped ({pq_exc})", flush=True)
         for _ in range(int(PLANNER_INTERVAL_SEC)):
             if _STOP_REQUESTED:
                 break

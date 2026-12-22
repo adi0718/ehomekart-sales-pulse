@@ -520,7 +520,21 @@ def rebuild_master_print_pdfs(to_print_dir: str | Path, date_str: str) -> dict[s
     except Exception:
         return res
 
-    pdfs = sorted(by_ch.glob("*.pdf"), key=lambda p: _channel_rank(p.name))
+    def _is_master_or_merged(name: str) -> bool:
+        up = name.upper()
+        return (
+            up.startswith("ALL_SHIPPING_LABELS_")
+            or up.startswith("ALL_INVOICES_")
+            or up.startswith("MERGED_")
+            or bool(re.match(r"^\d{4}-\d{2}-\d{2}_", name))
+            or "_LABELS_" in up
+            or "_INVOICES_" in up
+        )
+
+    pdfs = sorted(
+        (p for p in by_ch.glob("*.pdf") if not _is_master_or_merged(p.name)),
+        key=lambda p: _channel_rank(p.name),
+    )
     lbl_all = [p for p in pdfs if "label" in p.name.lower() and "invoice" not in p.name.lower()]
     inv_all = [p for p in pdfs if "invoice" in p.name.lower() and "label" not in p.name.lower()]
 

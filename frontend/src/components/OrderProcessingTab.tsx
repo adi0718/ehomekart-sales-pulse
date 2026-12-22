@@ -38,6 +38,7 @@ import { LiveRunPanel } from './LiveRunPanel';
 import type { PortalReloginTarget } from './AmazonSessionModal';
 import { OrdersNeedsAttention } from './OrdersNeedsAttention';
 import { OrdersScheduleEditor } from './OrdersScheduleEditor';
+import { OrdersPrintQueue } from './OrdersPrintQueue';
 import { OrdersJobHistory } from './OrdersJobHistory';
 import { formatIstTime, getIstDateStr, getIstHourMinute } from '../lib/logFilters';
 
@@ -1612,6 +1613,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           </div>
         );
       })()}
+
+      {/* 4B. OPTION D — PRINT QUEUE (FOLDER-SYNCED PER-PICKLIST MANAGER) */}
+      <OrdersPrintQueue session={session} />
 
       {/* 5. COLLAPSED-BY-DEFAULT SCHEDULE EDITOR */}
       <OrdersScheduleEditor

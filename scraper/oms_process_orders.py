@@ -51,7 +51,8 @@ from drive_docs import (
     save_channel_doc,
 )
 from ops_journal import OpsRunJournal, finish_run, heartbeat, record_attention, resolve_attention, start_run, step
-from pdf_utils import compact_orphan_invoice_pages, filter_firstcry_invoices, rebuild_master_print_pdfs
+from pdf_utils import compact_orphan_invoice_pages, filter_firstcry_invoices
+from print_queue import format_clean_packet_name, sync_print_queue_manifest
 from profile_lock import ProfileLock
 from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
@@ -556,10 +557,12 @@ def _audit_and_recover_docs(
             )
             print(f"[TIMING] emit_delta_print_packet({batch_name}) took {time.time() - _t_emit:.1f}s")
             em_paths = list(delta_info.get("emitted_files") or [])
-            by_ch_dir = Path(delta_info.get("to_print_dir") or (target_drive_dir.parent.parent / "TO_PRINT")) / "BY_CHANNEL"
+            to_print_dir = Path(delta_info.get("to_print_dir") or (target_drive_dir.parent.parent / "TO_PRINT"))
             if em_paths:
                 _t_m = time.time()
-                by_ch_dir.mkdir(parents=True, exist_ok=True)
+                to_print_dir.mkdir(parents=True, exist_ok=True)
+                # Option D: save immutable per-picklist/batch PDFs directly into TO_PRINT/ (zero auto re-merge)
+                hhmm_now = datetime.now(IST).strftime("%H%M")
                 moved_paths: list[Path] = []
                 for em_p in em_paths:
                     em_low = em_p.name.lower()
@@ -567,19 +570,32 @@ def _audit_and_recover_docs(
                         filter_firstcry_invoices(em_p)
                     if ("invoice" in em_low or "packing_slip" in em_low) and "label" not in em_low:
                         compact_orphan_invoice_pages(em_p)
-                    safe_batch = re.sub(r"[^A-Za-z0-9_-]+", "_", (batch_name or "").strip()).strip("_")
-                    base_stem = f"{em_p.stem}_{safe_batch}" if (safe_batch and safe_batch not in em_p.stem) else em_p.stem
-                    dest_p = by_ch_dir / f"{base_stem}{em_p.suffix}"
-                    if dest_p.exists():
-                        suffix_idx = 2
-                        while (by_ch_dir / f"{base_stem}_{suffix_idx}{em_p.suffix}").exists():
-                            suffix_idx += 1
-                        dest_p = by_ch_dir / f"{base_stem}_{suffix_idx}{em_p.suffix}"
+                    pg_cnt = 0
+                    try:
+                        import pymupdf as _fitz  # type: ignore
+                        _d = _fitz.open(str(em_p))
+                        pg_cnt = len(_d)
+                        _d.close()
+                    except Exception:
+                        pg_cnt = int(delta_info.get("label_pages" if "label" in em_low else "invoice_pages") or 0)
+                    kind_tok = "Labels" if "label" in em_low else "Invoices"
+                    clean_name = format_clean_packet_name(
+                        channel_name=channel_label,
+                        kind=kind_tok,
+                        pages=pg_cnt,
+                        batch_name=batch_name or "",
+                        hhmm=hhmm_now,
+                        dest_dir=to_print_dir,
+                    )
+                    dest_p = to_print_dir / clean_name
                     os.replace(str(em_p), str(dest_p))
                     moved_paths.append(dest_p)
                 delta_info["emitted_files"] = moved_paths
-                rebuild_master_print_pdfs(by_ch_dir.parent, date_ist)
-                print(f"[TIMING] post_emit_compact_and_rebuild_master({batch_name}) took {time.time() - _t_m:.1f}s")
+                try:
+                    sync_print_queue_manifest(date_ist, force=True)
+                except Exception as pq_exc:
+                    print(f"[WARN] print_queue manifest sync skipped ({pq_exc})")
+                print(f"[TIMING] post_emit_compact_and_save_picklist({batch_name}) took {time.time() - _t_m:.1f}s")
             em_names = [p.name for p in (delta_info.get("emitted_files") or [])]
             skip_n = int(delta_info.get("skipped_duplicate_pages") or 0)
             if em_names:

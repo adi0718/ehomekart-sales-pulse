@@ -1,0 +1,582 @@
+"""
+print_queue.py - Local TO_PRINT folder scanner, merger, printer, and Supabase manifest sync.
+
+Provides Option D workflow for eHomeKart Sales Pulse:
+  - Every picklist / batch saves as immutable, readable PDFs directly in `TO_PRINT/`:
+        FLEX_1435_Labels3_P8596.pdf / FLEX_1435_Invoices3_P8596.pdf
+        DF_1320_Labels4_B12.pdf     / DF_1320_Invoices4_B12.pdf
+  - Periodically scans `TO_PRINT/` and `PRINTED/` (pure local filesystem, zero Chrome)
+    and uploads a lightweight manifest JSON to Supabase Storage (`bot-sessions/print_queue_<date>.json`
+    + `print_queue_latest.json`) so the portal detects manual deletes/moves within ~30s.
+  - Supports actions: `scan`, `merge`, `mark_printed`, `delete`, `print`.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from typing import Any
+
+SCRAPER_DIR = Path(__file__).resolve().parent
+if str(SCRAPER_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRAPER_DIR))
+
+from amazon_session_store import BUCKET_NAME, _get_supabase_client
+
+IST = timezone(timedelta(hours=5, minutes=30))
+DAILY_SLIPS_ROOT = Path(
+    os.getenv("DAILY_PACKING_SLIPS_ROOT", r"G:\My Drive\ORDERS\DAILY_PACKING_SLIPS")
+)
+SAFE_PDF_RE = re.compile(r"^[A-Za-z0-9._-]+\.pdf$", re.I)
+
+_CHANNEL_PREFIX = {
+    "flex": "FLEX",
+    "amazon flex": "FLEX",
+    "df": "DF",
+    "amazon df": "DF",
+    "direct fulfillment": "DF",
+    "fc": "FC",
+    "firstcry": "FC",
+    "fk": "FK",
+    "flipkart": "FK",
+}
+
+_LAST_MANIFEST_HASH: dict[str, str] = {}
+_LAST_MANIFEST_UPLOAD_TS: dict[str, float] = {}
+
+
+def _now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def today_ist_str() -> str:
+    return _now_ist().strftime("%Y-%m-%d")
+
+
+def _fitz_mod():
+    try:
+        import pymupdf as fitz  # type: ignore
+        return fitz
+    except Exception:
+        import fitz  # type: ignore
+        return fitz
+
+
+def channel_code_from_text(text: str) -> str:
+    low = (text or "").lower()
+    if "flex" in low:
+        return "FLEX"
+    if "firstcry" in low or re.search(r"(^|[_\-\s])fc([_\-\s\d]|$)", low):
+        return "FC"
+    if "flipkart" in low or re.search(r"(^|[_\-\s])fk([_\-\s\d]|$)", low):
+        return "FK"
+    if "direct" in low or re.search(r"(^|[_\-\s])df([_\-\s\d]|$)", low):
+        return "DF"
+    if "merged" in low:
+        return "MERGED"
+    if "other" in low:
+        return "OTHER"
+    return "OTHER"
+
+
+def short_batch_code(batch_name: str, channel_code: str) -> str:
+    """Shorten `P1797929256698345` -> `P8345`, `2026-12-22-12` -> `B12`."""
+    raw = (batch_name or "").strip()
+    if not raw:
+        return ""
+    m_pl = re.fullmatch(r"P(\d{6,})", raw, re.I)
+    if m_pl:
+        return f"P{m_pl.group(1)[-4:]}"
+    m_dt = re.search(r"\d{4}-\d{2}-\d{2}-(\d+)$", raw)
+    if m_dt:
+        return f"B{m_dt.group(1)}"
+    clean = re.sub(r"[^A-Za-z0-9]+", "", raw)
+    return clean[-8:] if len(clean) > 8 else clean
+
+
+def format_clean_packet_name(
+    channel_name: str,
+    kind: str,
+    pages: int,
+    batch_name: str,
+    hhmm: str | None = None,
+    dest_dir: Path | None = None,
+) -> str:
+    """
+    Build immutable readable filename, e.g.:
+      FLEX_1435_Labels3_P8596.pdf
+      FLEX_1435_Invoices3_P8596.pdf
+      DF_1320_Labels4_B12.pdf
+    """
+    ch = _CHANNEL_PREFIX.get((channel_name or "").strip().lower(), channel_code_from_text(channel_name))
+    ts = re.sub(r"[^0-9]", "", hhmm or "")[:4] or _now_ist().strftime("%H%M")
+    kind_tok = "Labels" if "label" in (kind or "").lower() else "Invoices"
+    code = short_batch_code(batch_name, ch)
+    pg = max(0, int(pages or 0))
+    parts = [ch, ts, f"{kind_tok}{pg}"]
+    if code:
+        parts.append(code)
+    stem = "_".join(parts)
+    candidate = f"{stem}.pdf"
+    if dest_dir is not None and (dest_dir / candidate).exists():
+        # Fallback to last 6 digits for picklists before numeric suffix
+        m_pl = re.fullmatch(r"P(\d{6,})", (batch_name or "").strip(), re.I)
+        if m_pl:
+            stem6 = "_".join([ch, ts, f"{kind_tok}{pg}", f"P{m_pl.group(1)[-6:]}"])
+            if not (dest_dir / f"{stem6}.pdf").exists():
+                return f"{stem6}.pdf"
+        idx = 2
+        while (dest_dir / f"{stem}_{idx}.pdf").exists():
+            idx += 1
+        return f"{stem}_{idx}.pdf"
+    return candidate
+
+
+def _get_day_dirs(date_str: str) -> tuple[Path, Path, Path]:
+    day_root = DAILY_SLIPS_ROOT / date_str
+    return (
+        day_root / "TO_PRINT",
+        day_root / "PRINTED",
+        day_root / "_archive" / "deleted_from_portal",
+    )
+
+
+def _pdf_page_count(path: Path) -> int:
+    try:
+        fitz = _fitz_mod()
+        doc = fitz.open(str(path))
+        n = len(doc)
+        doc.close()
+        return n
+    except Exception:
+        return 0
+
+
+def _list_windows_printers() -> list[dict[str, Any]]:
+    if os.name != "nt":
+        return []
+    try:
+        proc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-Printer | Select-Object Name,Default,PrinterStatus | ConvertTo-Json -Compress",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return []
+        data = json.loads(proc.stdout.strip())
+        if isinstance(data, dict):
+            data = [data]
+        out: list[dict[str, Any]] = []
+        for p in data:
+            name = str(p.get("Name") or "").strip()
+            if not name or name.lower() in ("microsoft print to pdf", "microsoft xps document writer", "fax", "onenote (desktop)"):
+                continue
+            status = str(p.get("PrinterStatus") or "Normal")
+            is_label = bool(re.search(r"tsc|zebra|thermal|label|argox|godex|dyno|dymo", name, re.I))
+            out.append({
+                "name": name,
+                "default": bool(p.get("Default")),
+                "status": status,
+                "is_label_printer": is_label,
+            })
+        out.sort(key=lambda x: (not x["is_label_printer"], x["name"].lower()))
+        return out
+    except Exception:
+        return []
+
+
+def _parse_pdf_filename(name: str) -> dict[str, Any]:
+    """Parse both new (`FLEX_1435_Labels3_P8596.pdf`) and legacy (`14-18_Amazon_Flex_1lbl_Labels_P179...pdf`) names."""
+    stem = Path(name).stem
+    low = stem.lower()
+    is_merged = stem.upper().startswith("MERGED_") or ("-" in stem and bool(re.search(r"P\d{4}-P\d{4}|DF\d+|FK\d+|FC\d+", stem)))
+    ch = channel_code_from_text(stem)
+    if stem.upper().startswith("MERGED_"):
+        rest = stem[7:]
+        ch = channel_code_from_text(rest) or "MERGED"
+
+    kind = "labels" if ("label" in low or "lbl" in low) else ("invoices" if ("invoice" in low or "inv" in low) else "other")
+
+    time_str = ""
+    m_new = re.match(r"^(?:MERGED_)?(FLEX|DF|FC|FK|OTHER|MERGED)_(\d{4})_(Labels|Invoices)(\d+)(?:_(.+))?$", stem, re.I)
+    if m_new:
+        ch = m_new.group(1).upper()
+        hhmm = m_new.group(2)
+        time_str = f"{hhmm[:2]}:{hhmm[2:]}"
+        kind = m_new.group(3).lower()
+        code = m_new.group(5) or ""
+        return {
+            "channel": ch,
+            "time": time_str,
+            "kind": kind,
+            "declared_pages": int(m_new.group(4)),
+            "code": code,
+            "group_key": f"{ch}_{hhmm}_{code}" if code else f"{ch}_{hhmm}",
+            "is_merged": is_merged or "-" in code,
+        }
+
+    # Legacy `14-18_Amazon_Flex_8lbl_Labels_P1797925545629602.pdf`
+    m_t = re.match(r"^(\d{2})-(\d{2})_", stem)
+    if m_t:
+        time_str = f"{m_t.group(1)}:{m_t.group(2)}"
+    m_p = re.search(r"(P\d{6,}|\d{4}-\d{2}-\d{2}-\d+)", stem)
+    code = short_batch_code(m_p.group(1), ch) if m_p else ""
+    hhmm_key = time_str.replace(":", "")
+    return {
+        "channel": ch,
+        "time": time_str,
+        "kind": kind,
+        "declared_pages": 0,
+        "code": code,
+        "group_key": f"{ch}_{hhmm_key}_{code}" if code else stem,
+        "is_merged": is_merged,
+    }
+
+
+def _safe_resolve_pdf(base_dir: Path, filename: str) -> Path | None:
+    fn = str(filename or "").strip()
+    if not fn or not SAFE_PDF_RE.fullmatch(fn):
+        return None
+    cand = (base_dir / fn).resolve()
+    try:
+        cand.relative_to(base_dir.resolve())
+    except ValueError:
+        return None
+    return cand if cand.is_file() else None
+
+
+def scan_print_queue(date_str: str | None = None, *, include_printers: bool = True) -> dict[str, Any]:
+    """Scan `TO_PRINT/` and `PRINTED/` for `date_str` and return a grouped UI manifest."""
+    d = (date_str or today_ist_str()).strip()
+    tp_dir, pr_dir, del_dir = _get_day_dirs(d)
+
+    groups: dict[str, dict[str, Any]] = {}
+    if tp_dir.exists():
+        for p in sorted(tp_dir.glob("*.pdf"), key=lambda x: x.stat().st_mtime, reverse=True):
+            if p.name.startswith("."):
+                continue
+            meta = _parse_pdf_filename(p.name)
+            pg = _pdf_page_count(p) or meta["declared_pages"]
+            stat = p.stat()
+            mtime_ist = datetime.fromtimestamp(stat.st_mtime, tz=IST)
+            gkey = meta["group_key"]
+            if gkey not in groups:
+                groups[gkey] = {
+                    "id": gkey,
+                    "channel": meta["channel"],
+                    "time": meta["time"] or mtime_ist.strftime("%H:%M"),
+                    "code": meta["code"],
+                    "is_merged": meta["is_merged"],
+                    "label_file": "",
+                    "label_pages": 0,
+                    "invoice_file": "",
+                    "invoice_pages": 0,
+                    "extra_files": [],
+                    "size_bytes": 0,
+                    "modified_at": mtime_ist.isoformat(),
+                }
+            g = groups[gkey]
+            g["size_bytes"] += stat.st_size
+            if mtime_ist.isoformat() > g["modified_at"]:
+                g["modified_at"] = mtime_ist.isoformat()
+            if meta["kind"] == "labels" and not g["label_file"]:
+                g["label_file"] = p.name
+                g["label_pages"] = pg
+            elif meta["kind"] == "invoices" and not g["invoice_file"]:
+                g["invoice_file"] = p.name
+                g["invoice_pages"] = pg
+            else:
+                g["extra_files"].append(p.name)
+
+    items = sorted(groups.values(), key=lambda x: (x["modified_at"], x["id"]), reverse=True)
+    printed_count = sum(1 for _ in pr_dir.rglob("*.pdf")) if pr_dir.exists() else 0
+    deleted_count = sum(1 for _ in del_dir.glob("*.pdf")) if del_dir.exists() else 0
+
+    total_labels = sum(int(i["label_pages"] or 0) for i in items)
+    total_invoices = sum(int(i["invoice_pages"] or 0) for i in items)
+
+    payload: dict[str, Any] = {
+        "date": d,
+        "folder": str(tp_dir),
+        "scanned_at": _now_ist().isoformat(),
+        "items": items,
+        "summary": {
+            "item_count": len(items),
+            "label_pages": total_labels,
+            "invoice_pages": total_invoices,
+            "printed_files": printed_count,
+            "deleted_files": deleted_count,
+        },
+    }
+    if include_printers:
+        payload["printers"] = _list_windows_printers()
+    return payload
+
+
+def sync_print_queue_manifest(date_str: str | None = None, *, force: bool = False) -> dict[str, Any]:
+    """Scan `TO_PRINT/` and upload manifest JSON to Supabase Storage if changed or stale."""
+    import time
+
+    d = (date_str or today_ist_str()).strip()
+    manifest = scan_print_queue(d, include_printers=force or (d not in _LAST_MANIFEST_UPLOAD_TS))
+    if "printers" not in manifest:
+        manifest["printers"] = _list_windows_printers() if force else []
+    hash_basis = json.dumps(
+        {"items": manifest["items"], "summary": manifest["summary"]},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    h = hashlib.sha1(hash_basis.encode("utf-8")).hexdigest()
+    now_ts = time.time()
+    prev_h = _LAST_MANIFEST_HASH.get(d, "")
+    prev_ts = _LAST_MANIFEST_UPLOAD_TS.get(d, 0.0)
+    if not force and h == prev_h and (now_ts - prev_ts) < 120.0:
+        return {"uploaded": False, "reason": "unchanged", "manifest": manifest}
+
+    # Preserve cached printer list on periodic lightweight scans
+    if not manifest.get("printers") and not force:
+        manifest["printers"] = _list_windows_printers()
+
+    client = _get_supabase_client()
+    if client is None:
+        return {"uploaded": False, "reason": "no_supabase_client", "manifest": manifest}
+
+    raw_bytes = json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    obj_name = f"print_queue_{d}.json"
+    for name in (obj_name, "print_queue_latest.json"):
+        last_exc: Exception | None = None
+        for attempt in range(1, 4):
+            try:
+                client.storage.from_(BUCKET_NAME).upload(
+                    name,
+                    raw_bytes,
+                    {"content-type": "application/json", "upsert": "true"},
+                )
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep(1.5)
+        if last_exc is not None:
+            raise last_exc
+    _LAST_MANIFEST_HASH[d] = h
+    _LAST_MANIFEST_UPLOAD_TS[d] = now_ts
+    return {"uploaded": True, "object": obj_name, "manifest": manifest}
+
+
+def merge_print_items(date_str: str, files: list[str]) -> dict[str, Any]:
+    """Merge selected PDFs in `TO_PRINT/` into one Labels PDF and one Invoices PDF."""
+    d = (date_str or today_ist_str()).strip()
+    tp_dir, pr_dir, _ = _get_day_dirs(d)
+    merged_src_dir = pr_dir / "MERGED_SOURCES"
+    fitz = _fitz_mod()
+
+    valid: list[Path] = []
+    seen: set[str] = set()
+    for fn in files:
+        p = _safe_resolve_pdf(tp_dir, fn)
+        if p is not None and p.name not in seen:
+            seen.add(p.name)
+            valid.append(p)
+    if not valid:
+        raise ValueError("No valid PDF files found in TO_PRINT for merge.")
+
+    lbl_files = [p for p in valid if _parse_pdf_filename(p.name)["kind"] == "labels"]
+    inv_files = [p for p in valid if _parse_pdf_filename(p.name)["kind"] == "invoices"]
+    if not lbl_files and not inv_files:
+        raise ValueError("Selected files contain neither Labels nor Invoices PDFs.")
+
+    channels = sorted({_parse_pdf_filename(p.name)["channel"] for p in valid})
+    codes: list[str] = []
+    seen_codes: set[str] = set()
+    for p in lbl_files or inv_files:
+        c = _parse_pdf_filename(p.name)["code"]
+        if c and c not in seen_codes:
+            seen_codes.add(c)
+            codes.append(c)
+
+    if len(channels) == 1:
+        ch_tag = channels[0]
+    elif set(channels) <= {"DF", "FC", "FK"}:
+        ch_tag = "OTHER"
+    else:
+        ch_tag = "MERGED"
+    hhmm = _now_ist().strftime("%H%M")
+    # Keep filename compact (max 4 short codes, then "+N")
+    code_tag = "-".join(codes[:4]) + (f"+{len(codes)-4}" if len(codes) > 4 else "")
+
+    def _merge_list(srcs: list[Path], kind_tok: str, page_override: int | None = None) -> tuple[str | None, int]:
+        if not srcs:
+            return None, 0
+        out_doc = fitz.open()
+        try:
+            for sp in srcs:
+                sub = fitz.open(str(sp))
+                out_doc.insert_pdf(sub)
+                sub.close()
+            pg = len(out_doc)
+            if pg <= 0:
+                return None, 0
+            name_n = page_override if (page_override and page_override > 0) else pg
+            parts = ["MERGED", ch_tag, hhmm, f"{kind_tok}{name_n}"]
+            if code_tag:
+                parts.append(code_tag)
+            out_name = "_".join(parts) + ".pdf"
+            out_path = tp_dir / out_name
+            idx = 2
+            while out_path.exists():
+                out_name = "_".join(parts) + f"_{idx}.pdf"
+                out_path = tp_dir / out_name
+                idx += 1
+            tmp_p = tp_dir / f".{out_name}.tmp.pdf"
+            out_doc.save(str(tmp_p), garbage=3, deflate=True)
+            out_doc.close()
+            os.replace(str(tmp_p), str(out_path))
+            return out_name, pg
+        finally:
+            try:
+                out_doc.close()
+            except Exception:
+                pass
+
+    lbl_out, lbl_pg = _merge_list(lbl_files, "Labels")
+    inv_out, inv_pg = _merge_list(inv_files, "Invoices", page_override=lbl_pg or None)
+
+    merged_src_dir.mkdir(parents=True, exist_ok=True)
+    moved: list[str] = []
+    for sp in lbl_files + inv_files:
+        dest = merged_src_dir / sp.name
+        if dest.exists():
+            dest = merged_src_dir / f"{sp.stem}_{hhmm}{sp.suffix}"
+        shutil.move(str(sp), str(dest))
+        moved.append(sp.name)
+
+    sync_print_queue_manifest(d, force=True)
+    return {
+        "action": "merge",
+        "date": d,
+        "labels_file": lbl_out,
+        "labels_pages": lbl_pg,
+        "invoices_file": inv_out,
+        "invoices_pages": inv_pg,
+        "moved_sources": moved,
+    }
+
+
+def mark_printed_items(date_str: str, files: list[str]) -> dict[str, Any]:
+    """Move selected PDFs from `TO_PRINT/` -> `PRINTED/`."""
+    d = (date_str or today_ist_str()).strip()
+    tp_dir, pr_dir, _ = _get_day_dirs(d)
+    pr_dir.mkdir(parents=True, exist_ok=True)
+    moved: list[str] = []
+    hhmm = _now_ist().strftime("%H%M")
+    for fn in files:
+        sp = _safe_resolve_pdf(tp_dir, fn)
+        if sp is None:
+            continue
+        dest = pr_dir / sp.name
+        if dest.exists():
+            dest = pr_dir / f"{sp.stem}_{hhmm}{sp.suffix}"
+        shutil.move(str(sp), str(dest))
+        moved.append(sp.name)
+    sync_print_queue_manifest(d, force=True)
+    return {"action": "mark_printed", "date": d, "moved": moved}
+
+
+def delete_print_items(date_str: str, files: list[str]) -> dict[str, Any]:
+    """Soft-delete selected PDFs from `TO_PRINT/` -> `_archive/deleted_from_portal/`."""
+    d = (date_str or today_ist_str()).strip()
+    tp_dir, _, del_dir = _get_day_dirs(d)
+    del_dir.mkdir(parents=True, exist_ok=True)
+    deleted: list[str] = []
+    hhmm = _now_ist().strftime("%H%M")
+    for fn in files:
+        sp = _safe_resolve_pdf(tp_dir, fn)
+        if sp is None:
+            continue
+        dest = del_dir / sp.name
+        if dest.exists():
+            dest = del_dir / f"{sp.stem}_{hhmm}{sp.suffix}"
+        shutil.move(str(sp), str(dest))
+        deleted.append(sp.name)
+    sync_print_queue_manifest(d, force=True)
+    return {"action": "delete", "date": d, "deleted": deleted}
+
+
+def print_items_on_pc(date_str: str, files: list[str], printer_name: str = "") -> dict[str, Any]:
+    """Send selected PDFs to a Windows printer (Adobe Acrobat `/t`) and keep manifest synced."""
+    if os.name != "nt":
+        raise RuntimeError("Direct printing is only supported on Windows office-pc.")
+    d = (date_str or today_ist_str()).strip()
+    tp_dir, _, _ = _get_day_dirs(d)
+    printers = _list_windows_printers()
+    valid_names = {p["name"] for p in printers}
+    chosen = (printer_name or "").strip()
+    if chosen and chosen not in valid_names:
+        raise ValueError(f"Unknown printer: {chosen!r}")
+    if not chosen:
+        chosen = next((p["name"] for p in printers if p.get("default")), "")
+    if not chosen:
+        raise RuntimeError("No printer selected and no default printer available.")
+
+    acrobat = Path(r"C:\Program Files\Adobe\Acrobat DC\Acrobat\Acrobat.exe")
+    printed: list[str] = []
+    for fn in files:
+        sp = _safe_resolve_pdf(tp_dir, fn)
+        if sp is None:
+            continue
+        if acrobat.exists():
+            subprocess.Popen(
+                [str(acrobat), "/N", "/T", str(sp), chosen],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            printed.append(sp.name)
+        else:
+            os.startfile(str(sp), "print")  # type: ignore[attr-defined]
+            printed.append(sp.name)
+
+    sync_print_queue_manifest(d, force=True)
+    return {"action": "print", "date": d, "printer": chosen, "printed": printed}
+
+
+def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
+    action = str(params.get("print_action") or "scan").strip().lower()
+    date_str = str(params.get("date") or today_ist_str()).strip()
+    files = [str(x) for x in (params.get("files") or []) if x]
+    printer = str(params.get("printer") or "").strip()
+
+    if action == "scan":
+        res = sync_print_queue_manifest(date_str, force=True)
+        return {"action": "scan", "date": date_str, "items": len((res.get("manifest") or {}).get("items") or [])}
+    if action == "merge":
+        return merge_print_items(date_str, files)
+    if action == "mark_printed":
+        return mark_printed_items(date_str, files)
+    if action == "delete":
+        return delete_print_items(date_str, files)
+    if action == "print":
+        return print_items_on_pc(date_str, files, printer_name=printer)
+    raise ValueError(f"Unsupported print_action: {action!r}")
+
+
+if __name__ == "__main__":
+    from amazon_session_store import load_office_env
+
+    load_office_env(SCRAPER_DIR.parent / ".env")
+    res = sync_print_queue_manifest(force=True)
+    print(json.dumps(res.get("manifest"), indent=2, ensure_ascii=False))
