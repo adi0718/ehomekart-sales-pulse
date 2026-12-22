@@ -49,6 +49,19 @@ function formatIstTime(isoStr: string): string {
   });
 }
 
+function hmToMin(hhmm: string): number {
+  const [h, m] = String(hhmm || '0:0').split(':').map((x) => Number(x) || 0);
+  return h * 60 + m;
+}
+
+function formatHm12(hhmm: string): string {
+  const [hRaw, mRaw] = String(hhmm || '0:0').split(':').map((x) => Number(x) || 0);
+  const h = ((hRaw % 24) + 24) % 24;
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(mRaw).padStart(2, '0')} ${suffix}`;
+}
+
 function formatIstDateShort(dateStr: string): string {
   if (!dateStr) return '';
   const parts = dateStr.split('-');
@@ -195,10 +208,6 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const { hour: istHour, minute: istMinute } = getIstHourMinute(now);
 
   const curIstMin = istHour * 60 + istMinute;
-  const hmToMin = (hhmm: string) => {
-    const [h, m] = String(hhmm || '0:0').split(':').map((x) => Number(x) || 0);
-    return h * 60 + m;
-  };
   const enabledRules = adsCfg.boost_rules.filter((r) => r.enabled !== false);
   const activeRule =
     enabledRules.find((r) => curIstMin >= hmToMin(r.from) && curIstMin <= hmToMin(r.to)) ||
@@ -356,7 +365,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span className="flex items-center gap-1.5">
               <Moon className="w-3.5 h-3.5 text-indigo-500" />
-              {adsCfg.reset_window_start} Reset (₹{adsCfg.reset_budget})
+              {formatHm12(adsCfg.reset_window_start)} Reset (₹{adsCfg.reset_budget})
             </span>
             {todayResetLog ? (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
@@ -368,7 +377,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               </span>
             ) : (
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700">
-                Scheduled {adsCfg.reset_window_start}
+                Scheduled {formatHm12(adsCfg.reset_window_start)}
               </span>
             )}
           </div>
@@ -381,7 +390,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               ? `${formatIstTime(todayResetLog.run_at)} · ₹${adsCfg.reset_budget}`
               : missedResetToday
               ? 'Not Run Yet'
-              : `Waiting ${adsCfg.reset_window_start}`}
+              : `Waiting ${formatHm12(adsCfg.reset_window_start)}`}
           </div>
           <p className="mt-1 text-[11px] text-slate-500 truncate">
             {todayResetLog
@@ -469,15 +478,15 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             }`}
           >
             <div>
-              <div className="font-bold">Daily Reset ({adsCfg.reset_window_start}–{adsCfg.reset_window_end})</div>
+              <div className="font-bold">Daily Reset ({formatHm12(adsCfg.reset_window_start)}–{formatHm12(adsCfg.reset_window_end)})</div>
               <div className="text-[11px] opacity-80">All Enabled → Set budget to ₹{adsCfg.reset_budget}</div>
             </div>
             <span className="font-mono-num text-[11px] font-bold">
-              {todayResetLog ? '✓ Done' : missedResetToday ? 'Missed' : `${adsCfg.reset_window_start} IST`}
+              {todayResetLog ? '✓ Done' : missedResetToday ? 'Missed' : `${formatHm12(adsCfg.reset_window_start)}`}
             </span>
           </div>
 
-          {enabledRules.slice(0, 2).map((rule, rIdx) => {
+          {enabledRules.map((rule, rIdx) => {
             const isAct = curIstMin >= hmToMin(rule.from) && curIstMin <= hmToMin(rule.to);
             return (
               <div
@@ -489,7 +498,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                 }`}
               >
                 <div>
-                  <div className="font-bold">{rule.from}–{rule.to} ({rule.label})</div>
+                  <div className="font-bold">{formatHm12(rule.from)}–{formatHm12(rule.to)} ({rule.label})</div>
                   <div className="text-[11px] opacity-80">Out of budget → +{rule.pct}% every 30 min</div>
                 </div>
                 <span className="font-mono-num text-[11px] font-bold">
