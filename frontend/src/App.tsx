@@ -65,7 +65,7 @@ export function App() {
   const [statusMode, setStatusMode] = useState<StatusFilterMode>('active');
   const [theme, setTheme] = useState<DashboardTheme>(() => {
     const saved = localStorage.getItem('ehomekart_theme');
-    if (saved === 'ivory' || saved === 'linen' || saved === 'sage' || saved === 'espresso') {
+    if (saved === 'ivory' || saved === 'clay' || saved === 'olive' || saved === 'espresso') {
       return saved;
     }
     if (saved === 'midnight') return 'espresso';

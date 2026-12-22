@@ -15,7 +15,7 @@ import {
 import type { DashboardTab, DateRangePreset, StatusFilterMode } from '../types';
 import { formatRelativeTime, getNextSyncLabel, shortChannelLabel } from '../lib/formatters';
 
-export type DashboardTheme = 'ivory' | 'linen' | 'sage' | 'espresso';
+export type DashboardTheme = 'ivory' | 'clay' | 'olive' | 'espresso';
 
 interface ChannelOption {
   name: string;
@@ -267,8 +267,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   className="bg-transparent text-[11px] font-medium text-slate-700 focus:outline-none cursor-pointer"
                 >
                   <option value="ivory">Warm Ivory</option>
-                  <option value="linen">Sandstone Linen</option>
-                  <option value="sage">Warm Sage</option>
+                  <option value="clay">Terracotta Clay</option>
+                  <option value="olive">Forest Olive</option>
                   <option value="espresso">Dark Espresso</option>
                 </select>
               </div>
@@ -349,8 +349,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-800"
                     >
                       <option value="ivory">Warm Ivory</option>
-                      <option value="linen">Sandstone Linen</option>
-                      <option value="sage">Warm Sage</option>
+                      <option value="clay">Terracotta Clay</option>
+                      <option value="olive">Forest Olive</option>
                       <option value="espresso">Dark Espresso</option>
                     </select>
                   </div>
