@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from typing import Any
 
 import requests
@@ -33,7 +34,10 @@ if str(SCRAPER_DIR) not in sys.path:
     sys.path.insert(0, str(SCRAPER_DIR))
 
 from amazon_session_store import (
+    BUCKET_NAME,
+    OMS_OBJECT_NAME,
     SELLERFLEX_OBJECT_NAME,
+    _get_supabase_client,
     close_portal_context,
     load_office_env,
     open_portal_context,
@@ -207,6 +211,45 @@ def _fetch_picklist_payload(context: BrowserContext, picklist_id: str) -> dict[s
     }
 
 
+def _load_omsguru_cookies() -> dict[str, str]:
+    """
+    Load OMSGuru session cookies (e.g. `om_client`) from Supabase cloud session
+    or local fallback so `channel_api/savePicklist` authenticates without opening
+    a second Chrome browser.
+    """
+    sources: list[dict[str, Any]] = []
+    try:
+        client = _get_supabase_client()
+        if client is not None:
+            raw = client.storage.from_(BUCKET_NAME).download(OMS_OBJECT_NAME)
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                sources.append(parsed)
+    except Exception as exc:
+        print(f"[oms_picklist_push] Note: cloud OMSGuru cookie load skipped ({exc})")
+
+    for cand in (SCRAPER_DIR / "oms_session_slim.json", SCRAPER_DIR / "oms_session.json"):
+        if cand.exists():
+            try:
+                parsed = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    sources.append(parsed)
+            except Exception:
+                continue
+
+    cookies: dict[str, str] = {}
+    for state in sources:
+        for c in state.get("cookies") or []:
+            if not isinstance(c, dict):
+                continue
+            dom = str(c.get("domain") or "").lower()
+            name = str(c.get("name") or "").strip()
+            val = str(c.get("value") or "")
+            if name and "omsguru" in dom and name not in cookies:
+                cookies[name] = val
+    return cookies
+
+
 def push_active_picklists_to_oms(
     context: BrowserContext,
     picklist_ids: list[str] | None = None,
@@ -253,6 +296,9 @@ def push_active_picklists_to_oms(
     pushed = 0
     responses: list[dict[str, Any]] = []
     stopped_reason = ""
+    oms_cookies = _load_omsguru_cookies()
+    if "om_client" not in oms_cookies:
+        print("[oms_picklist_push] Warning: OMSGuru 'om_client' cookie not found; savePicklist may return Invalid Client 0.")
 
     for item in parsed_items:
         picklist_json = json.dumps(
@@ -269,15 +315,29 @@ def push_active_picklists_to_oms(
             "channel_company_id": cfg["channel_company_id"],
         }
 
-        try:
-            res = requests.post(
-                OMSGURU_SAVE_PICKLIST_URL,
-                headers={"Content-type": "application/json;charset=UTF-8"},
-                json=post_body,
-                timeout=25,
-            )
-        except Exception as exc:
-            stopped_reason = f"HTTP request error: {exc}"
+        res = None
+        last_exc: Exception | None = None
+        for attempt in range(1, 4):
+            try:
+                res = requests.post(
+                    OMSGURU_SAVE_PICKLIST_URL,
+                    headers={"Content-type": "application/json;charset=UTF-8"},
+                    cookies=oms_cookies,
+                    json=post_body,
+                    timeout=15,
+                )
+                last_exc = None
+                break
+            except requests.RequestException as exc:
+                last_exc = exc
+                if attempt < 3:
+                    print(
+                        f"[oms_picklist_push] Transient HTTP error on attempt {attempt}/3 "
+                        f"({type(exc).__name__}); retrying in 2s..."
+                    )
+                    time.sleep(2)
+        if res is None or last_exc is not None:
+            stopped_reason = f"HTTP request error after 3 attempts: {last_exc}"
             print(f"[oms_picklist_push] Warning: {stopped_reason}; stopping immediately.")
             break
 

@@ -406,6 +406,51 @@ def _get_cloud_object_updated_ts(client: Any, object_name: str) -> float:
     return 0.0
 
 
+_GLOBAL_BROWSER_LOCK: ProfileLock | None = None
+_GLOBAL_BROWSER_DEPTH = 0
+
+
+def _acquire_global_browser_lock(timeout_sec: float = 360.0) -> bool:
+    """Serialize Chromium launches across all local bot processes when SINGLE_BROWSER_MODE=1."""
+    global _GLOBAL_BROWSER_LOCK, _GLOBAL_BROWSER_DEPTH
+    if os.name != "nt":
+        return False
+    if os.getenv("SINGLE_BROWSER_MODE", "").strip().lower() not in ("1", "true", "yes"):
+        return False
+    if _GLOBAL_BROWSER_DEPTH > 0:
+        _GLOBAL_BROWSER_DEPTH += 1
+        return True
+    lock = ProfileLock("global_browser", timeout_sec=timeout_sec)
+    try:
+        # Fast non-blocking check first just to log cleanly when waiting
+        fast = ProfileLock("global_browser", timeout_sec=0.0)
+        try:
+            fast.acquire()
+            _GLOBAL_BROWSER_LOCK = fast
+            _GLOBAL_BROWSER_DEPTH = 1
+            return True
+        except TimeoutError:
+            print(f"[SINGLE_BROWSER_MODE] Waiting up to {timeout_sec:.0f}s for active browser job to finish...", flush=True)
+        lock.acquire()
+        _GLOBAL_BROWSER_LOCK = lock
+        _GLOBAL_BROWSER_DEPTH = 1
+        return True
+    except Exception as exc:
+        print(f"[SINGLE_BROWSER_MODE] global_browser lock error ({exc}); proceeding without global lock.", flush=True)
+        return False
+
+
+def _release_global_browser_lock() -> None:
+    global _GLOBAL_BROWSER_LOCK, _GLOBAL_BROWSER_DEPTH
+    if _GLOBAL_BROWSER_DEPTH <= 0:
+        return
+    _GLOBAL_BROWSER_DEPTH -= 1
+    if _GLOBAL_BROWSER_DEPTH == 0 and _GLOBAL_BROWSER_LOCK is not None:
+        lk = _GLOBAL_BROWSER_LOCK
+        _GLOBAL_BROWSER_LOCK = None
+        lk.release()
+
+
 def open_portal_context(
     playwright: Any,
     *,
@@ -434,6 +479,7 @@ def open_portal_context(
     if os.name != "nt" and "--no-sandbox" not in launch_args:
         launch_args.append("--no-sandbox")
 
+    global_lock_held = _acquire_global_browser_lock(timeout_sec=max(float(lock_timeout_sec), 360.0))
     profile_dir = OFFICE_PROFILES_ROOT / profile_name
     if not ephemeral and os.name == "nt" and profile_dir.exists():
         chrome_exe = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
@@ -454,6 +500,8 @@ def open_portal_context(
             lock.acquire()
             context = playwright.chromium.launch_persistent_context(str(profile_dir), **launch_opts)
             setattr(context, "_ehk_profile_lock", lock)
+            if global_lock_held:
+                setattr(context, "_ehk_global_browser_lock_held", True)
             marker = profile_dir / ".last_cloud_sync_ts"
             local_ts = float(marker.read_text(encoding="utf-8").strip()) if marker.exists() else 0.0
             client = _get_supabase_client()
@@ -493,17 +541,24 @@ def open_portal_context(
         tmp_out,
         domain_filter=domain_filter,
     )
-    browser = launch_chromium(playwright, headless=headless, args=launch_args)
-    ctx_opts: dict[str, Any] = {
-        "storage_state": resolved_session,
-        "viewport": vp,
-        "locale": "en-IN",
-        "timezone_id": "Asia/Kolkata",
-        "accept_downloads": accept_downloads,
-    }
-    if user_agent:
-        ctx_opts["user_agent"] = user_agent
-    context = browser.new_context(**ctx_opts)
+    try:
+        browser = launch_chromium(playwright, headless=headless, args=launch_args)
+        ctx_opts: dict[str, Any] = {
+            "storage_state": resolved_session,
+            "viewport": vp,
+            "locale": "en-IN",
+            "timezone_id": "Asia/Kolkata",
+            "accept_downloads": accept_downloads,
+        }
+        if user_agent:
+            ctx_opts["user_agent"] = user_agent
+        context = browser.new_context(**ctx_opts)
+    except Exception:
+        if global_lock_held:
+            _release_global_browser_lock()
+        raise
+    if global_lock_held:
+        setattr(context, "_ehk_global_browser_lock_held", True)
     try:
         client = _get_supabase_client()
         loaded_ts = _get_cloud_object_updated_ts(client, cloud_object_name) if (client is not None and cloud_object_name) else 0.0
@@ -549,6 +604,7 @@ def close_portal_context(
         except Exception as exc:
             print(f"Note: could not sync {cloud_object_name} to Supabase: {exc}")
     lock = getattr(context, "_ehk_profile_lock", None)
+    global_lock_held = bool(getattr(context, "_ehk_global_browser_lock_held", False))
     try:
         try:
             context.close()
@@ -558,3 +614,5 @@ def close_portal_context(
     finally:
         if lock is not None:
             lock.release()
+        if global_lock_held:
+            _release_global_browser_lock()

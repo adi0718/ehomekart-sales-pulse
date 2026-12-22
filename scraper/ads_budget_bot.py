@@ -425,7 +425,7 @@ def _get_active_filter_chip_labels(page: Page) -> list[str]:
             """() => {
               const out = [];
               const seen = new Set();
-              const candidates = document.querySelectorAll('[data-testid*="chip" i], [data-e2e-id*="chip" i], [class*="FilterChip" i], [class*="filter-chip" i], [role="listitem"]');
+              const candidates = document.querySelectorAll('button[aria-pressed="true"], [data-testid*="chip" i], [data-e2e-id*="chip" i], [class*="FilterChip" i], [class*="filter-chip" i], [role="listitem"]');
               for (const el of candidates) {
                 const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
                 if (!t || t.length > 80) continue;
@@ -482,7 +482,16 @@ def select_all_and_open_budget_panel(page: Page) -> int:
     page.wait_for_timeout(800)
 
     bulk_btn = page.get_by_role("button", name=re.compile(r"Bulk actions\s*\(\d+\s*selected\)", re.I)).first
-    bulk_btn.wait_for(state="visible", timeout=10000)
+    try:
+        bulk_btn.wait_for(state="visible", timeout=12000)
+    except Exception:
+        # Retry select-all once if Amazon Ads Storm UI ignored the first click
+        try:
+            select_all.click(force=True)
+            page.wait_for_timeout(1200)
+        except Exception:
+            pass
+        bulk_btn.wait_for(state="visible", timeout=15000)
     m = re.search(r"\((\d+)\s*selected\)", bulk_btn.inner_text(), re.I)
     selected_count = int(m.group(1)) if m else 0
     if selected_count == 0:
@@ -962,7 +971,7 @@ def _recent_boost_cooldown_minutes(cooldown_min: int = 25) -> int | None:
 
 
 def _last_reset_campaign_count() -> int | None:
-    """Return the max successful non-dry-run reset campaigns_count from the last 7 days."""
+    """Return the median successful non-dry-run reset campaigns_count from the last 3 runs (7d)."""
     url = os.getenv("SUPABASE_URL", "").strip()
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
@@ -979,12 +988,17 @@ def _last_reset_campaign_count() -> int | None:
             .eq("status", "success")
             .eq("dry_run", False)
             .gte("run_date_ist", cutoff)
-            .order("campaigns_count", desc=True)
-            .limit(1)
+            .order("run_at", desc=True)
+            .limit(3)
             .execute()
         )
-        if res.data and res.data[0].get("campaigns_count"):
-            return int(res.data[0]["campaigns_count"])
+        counts = sorted(
+            int(r["campaigns_count"])
+            for r in (res.data or [])
+            if r.get("campaigns_count")
+        )
+        if counts:
+            return counts[len(counts) // 2]
         return None
     except Exception:
         return None

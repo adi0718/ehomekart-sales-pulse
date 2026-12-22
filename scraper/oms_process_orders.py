@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import os
@@ -272,7 +273,7 @@ def _sync_selected_orders_and_recheck(
             page.wait_for_timeout(800)
             sync_cnt = _select_rows_and_bulk_action(page, "Sync Selected Orders")
             if sync_cnt > 0:
-                wait_ms = (6 + attempt * 2) * 1000
+                wait_ms = (10 + attempt * 5) * 1000
                 print(
                     f"[SYNC_RECOVERY] Attempt {attempt}/{max_attempts}: "
                     f"Submitted 'Sync Selected Orders' for {sync_cnt} order(s) in {batch_name}; polling {wait_ms // 1000}s..."
@@ -305,7 +306,7 @@ def _bulk_submit_until_settled(
     skipped_out: list[str] | None = None,
 ) -> tuple[int, str]:
     """Run bulk action across pages, isolating bad orders if a whole picklist stalls."""
-    total_submitted = 0
+    submitted_ids: set[str] = set()
     latest_status = ""
     prev_ids: set[str] | None = None
     skipped_bad: list[str] = skipped_out if skipped_out is not None else []
@@ -330,7 +331,7 @@ def _bulk_submit_until_settled(
         cnt = _select_rows_and_bulk_action(page, action_value, skipped_out=skipped_bad)
         if cnt == 0:
             break
-        total_submitted += cnt
+        submitted_ids.update(cur_ids)
         print(f"Submitted '{action_value}' for {cnt} order(s) in batch {batch_name} (pass {_pass + 1}); polling...")
 
         deadline = time.time() + max_wait_sec
@@ -377,7 +378,7 @@ def _bulk_submit_until_settled(
 
     if not latest_status:
         latest_status = _read_batch_status(page, batch_id)
-    return total_submitted, latest_status
+    return len(submitted_ids), latest_status
 
 
 def _extract_ids_in_pdf(
@@ -1717,6 +1718,9 @@ def _process_channel_orders_impl(
         docs_saved_ok = bool(audit["ok"])
         ok_flag = docs_saved_ok and ch_ready_ok
         emitted_names = [p.name for p in (audit.get("delta", {}).get("emitted_files") or [])]
+        ch_failed_cnt = _status_failed_count(post_status)
+        has_ch_partial = bool(skipped_ch_orders) or ch_failed_cnt > 0
+        ch_status = ("partial" if has_ch_partial else "ok") if ok_flag else "error"
         step(
             jr,
             "audited",
@@ -1724,6 +1728,8 @@ def _process_channel_orders_impl(
                 "expected": audit["expected"],
                 "label_pages": audit["label_pages"],
                 "invoice_pages": audit["invoice_pages"],
+                "new": len(skipped_ch_orders) if has_ch_partial else 0,
+                "skipped": len(skipped_ch_orders),
             },
         )
         step(
@@ -1749,9 +1755,6 @@ def _process_channel_orders_impl(
             for r in matched_rows
             if str(r.get("orderCell") or "").strip()
         ][:50]
-        ch_failed_cnt = _status_failed_count(post_status)
-        has_ch_partial = bool(skipped_ch_orders) or ch_failed_cnt > 0
-        ch_status = ("partial" if has_ch_partial else "ok") if ok_flag else "error"
         if ch_failed_cnt > 0:
             record_attention(
                 "pack_failed",
@@ -1922,6 +1925,10 @@ def process_batch_id(
     dry_run: bool = False,
     run_tag: str | None = None,
     target_date: str = "",
+    shared_ctx: Any | None = None,
+    shared_page: Any | None = None,
+    skip_final_scan: bool = False,
+    warehouse_verified: bool = False,
 ) -> int:
     with start_run(
         "scan" if dry_run else "process",
@@ -1936,6 +1943,10 @@ def process_batch_id(
             run_tag=run_tag,
             target_date=target_date,
             jr=jr,
+            shared_ctx=shared_ctx,
+            shared_page=shared_page,
+            skip_final_scan=skip_final_scan,
+            warehouse_verified=warehouse_verified,
         )
 
 
@@ -1947,6 +1958,10 @@ def _process_batch_id_impl(
     run_tag: str | None = None,
     target_date: str = "",
     jr: OpsRunJournal | None = None,
+    shared_ctx: Any | None = None,
+    shared_page: Any | None = None,
+    skip_final_scan: bool = False,
+    warehouse_verified: bool = False,
 ) -> int:
     run_dt = now_ist()
     day_str = resolve_target_date_ist(target_date, run_dt)
@@ -1965,23 +1980,31 @@ def _process_batch_id_impl(
     oms_shipment_ids: set[str] = set()
     audit_result: dict[str, Any] = {"ok": False, "expected": 0, "label_pages": 0, "invoice_pages": 0, "summary": ""}
 
-    with sync_playwright() as p:
-        browser, ctx, source, profile_dir = open_portal_context(
-            p,
-            profile_name="omsguru",
-            cloud_object_name=OMS_OBJECT_NAME,
-            env_keys=("OMS_SESSION_JSON",),
-            local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
-            tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
-            domain_filter="omsguru",
-            headless=True,
-            viewport={"width": 1440, "height": 900},
-            accept_downloads=True,
-            ephemeral=(dry_run and os.name != "nt"),
-        )
-        print(f"Loaded OMSGuru session from {source}")
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.on("dialog", lambda d: d.accept())
+    owns_browser = shared_ctx is None
+    with (sync_playwright() if owns_browser else contextlib.nullcontext()) as p:
+        if owns_browser:
+            browser, ctx, source, profile_dir = open_portal_context(
+                p,
+                profile_name="omsguru",
+                cloud_object_name=OMS_OBJECT_NAME,
+                env_keys=("OMS_SESSION_JSON",),
+                local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
+                tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+                domain_filter="omsguru",
+                headless=True,
+                viewport={"width": 1440, "height": 900},
+                accept_downloads=True,
+                ephemeral=(dry_run and os.name != "nt"),
+            )
+            print(f"Loaded OMSGuru session from {source}")
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.on("dialog", lambda d: d.accept())
+        else:
+            browser = None
+            ctx = shared_ctx
+            profile_dir = None
+            page = shared_page if shared_page is not None else (ctx.pages[0] if ctx.pages else ctx.new_page())
+            print(f"Reusing open OMSGuru session for batch {batch_id}")
         logged_in_ok = True
 
         try:
@@ -2015,7 +2038,8 @@ def _process_batch_id_impl(
                 finish_run(jr, status="error", current_step="session expired", error_summary="OMSGuru session expired before packing.")
                 return 2
 
-            _ensure_warehouse_and_reload(page)
+            if not warehouse_verified:
+                _ensure_warehouse_and_reload(page)
             batch_meta = _read_batch_details(page, batch_id)
             if batch_meta.get("batchName"):
                 batch_name = batch_meta["batchName"]
@@ -2152,10 +2176,11 @@ def _process_batch_id_impl(
                                 post_status = refreshed_b
                     finally:
                         doc_lock.release()
-                    try:
-                        scan_all_channel_counts(page)
-                    except Exception:
-                        pass
+                    if not skip_final_scan:
+                        try:
+                            scan_all_channel_counts(page)
+                        except Exception:
+                            pass
                     is_dispatch_only = True
                     should_audit_batch = True
                     batch_ready_ok = bool(re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I))
@@ -2186,7 +2211,7 @@ def _process_batch_id_impl(
                         batch_id,
                         batch_name,
                         r"\b(?:New|Processing|In Progress)\s*:\s*[1-9]",
-                        max_wait_sec=22,
+                        max_wait_sec=45,
                         skipped_out=skipped_batch_orders,
                     )
                     print("POST_PACK_STATUS:", post_status or "(checking notifications)")
@@ -2283,21 +2308,23 @@ def _process_batch_id_impl(
                         },
                         run_id=jr.run_id if jr else None,
                     )
-                try:
-                    scan_all_channel_counts(page)
-                except Exception:
-                    pass
+                if not skip_final_scan:
+                    try:
+                        scan_all_channel_counts(page)
+                    except Exception:
+                        pass
                 should_audit_batch = True
                 batch_ready_ok = bool(re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I))
         finally:
-            close_portal_context(
-                browser,
-                ctx,
-                cloud_object_name=OMS_OBJECT_NAME,
-                domain_filter="omsguru",
-                profile_dir=profile_dir,
-                persist_cloud=(logged_in_ok and not dry_run),
-            )
+            if owns_browser:
+                close_portal_context(
+                    browser,
+                    ctx,
+                    cloud_object_name=OMS_OBJECT_NAME,
+                    domain_filter="omsguru",
+                    profile_dir=profile_dir,
+                    persist_cloud=(logged_in_ok and not dry_run),
+                )
 
     if not should_audit_batch:
         finish_run(jr, status="ok", current_step="finished")
@@ -2322,15 +2349,40 @@ def _process_batch_id_impl(
     print(f"Saved {len(saved_files)} document(s) to Drive:", [str(p) for p in saved_files])
 
     emitted_names = [p.name for p in (audit_result.get("delta", {}).get("emitted_files") or [])]
+    docs_batch_ok = bool(audit_result["ok"])
+    ok_batch = docs_batch_ok and batch_ready_ok
+    batch_failed_cnt = _status_failed_count(locals().get("post_status") or "")
+    raw_skipped_batch = list(locals().get("skipped_batch_orders") or [])
+    final_lbl_pages = int(audit_result.get("label_pages", 0) or 0)
+    # If every order in the batch caught up to Ready/Packed & was emitted with 0 remaining New/Failed,
+    # earlier binary-split errors were transient OMSGuru sync lag rather than genuinely skipped orders.
+    if (
+        raw_skipped_batch
+        and ok_batch
+        and not oms_new_shipment_ids
+        and batch_failed_cnt == 0
+        and final_lbl_pages >= processed_orders
+        and len(oms_shipment_ids) <= final_lbl_pages
+    ):
+        print(
+            f"[RECONCILED_SKIPPED] {batch_name}: {len(raw_skipped_batch)} isolated order(s) "
+            f"caught up and emitted ({final_lbl_pages}/{processed_orders} labels); clearing false partial."
+        )
+        raw_skipped_batch = []
+        if "post_status" in locals() and isinstance(post_status, str):
+            post_status = re.sub(r"\s*\|\s*Skipped\s+\d+\s+bad:[^|]*", "", post_status).strip()
+    has_partial = bool(oms_new_shipment_ids) or bool(raw_skipped_batch) or batch_failed_cnt > 0
+    batch_run_status = ("partial" if has_partial else "ok") if ok_batch else "error"
     step(
         jr,
         "audited",
         {
             "expected": processed_orders,
-            "label_pages": audit_result.get("label_pages", 0),
+            "label_pages": final_lbl_pages,
             "invoice_pages": audit_result.get("invoice_pages", 0),
             "short": oms_short,
             "new": len(oms_new_shipment_ids),
+            "skipped": len(raw_skipped_batch),
         },
     )
     step(
@@ -2343,11 +2395,6 @@ def _process_batch_id_impl(
         },
     )
 
-    docs_batch_ok = bool(audit_result["ok"])
-    ok_batch = docs_batch_ok and batch_ready_ok
-    batch_failed_cnt = _status_failed_count(locals().get("post_status") or "")
-    has_partial = bool(oms_new_shipment_ids) or bool(locals().get("skipped_batch_orders")) or batch_failed_cnt > 0
-    batch_run_status = ("partial" if has_partial else "ok") if ok_batch else "error"
     att_ch = "flex" if "flex" in channel_label.lower() else channel_label
     if batch_failed_cnt > 0:
         record_attention(
@@ -2534,10 +2581,13 @@ def main() -> None:
                         tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
                         domain_filter="omsguru",
                         headless=True,
+                        viewport={"width": 1440, "height": 900},
+                        accept_downloads=True,
                         ephemeral=(os.name != "nt"),
                     )
                     try:
                         pg = ctx.pages[0] if ctx.pages else ctx.new_page()
+                        pg.on("dialog", lambda d: d.accept())
                         step(jr_wait, "waiting for Flex batch in OMSGuru")
                         while True:
                             attempt += 1
@@ -2609,10 +2659,42 @@ def main() -> None:
                                 break
                             print(f"[Wait loop attempt {attempt}] Flex picklist not yet on OMSGuru — polling again in 20s...")
                             pg.wait_for_timeout(20000)
+                        if batches:
+                            print(f"Found {len(batches)} pending Amazon Flex batch(es):", batches)
+                            step(jr_wait, f"found {len(batches)} Flex batch(es)", {"batches": len(batches)})
+                            worst_rc = 0
+                            for idx, b in enumerate(batches):
+                                rc = process_batch_id(
+                                    b["batch_id"],
+                                    channel_label="Amazon Flex",
+                                    dry_run=args.dry_run,
+                                    run_tag=batch_run_tag,
+                                    target_date=effective_target_date,
+                                    shared_ctx=ctx,
+                                    shared_page=pg,
+                                    skip_final_scan=(idx < len(batches) - 1),
+                                    warehouse_verified=(idx > 0),
+                                )
+                                if rc != 0:
+                                    worst_rc = max(worst_rc, rc)
+                                    overall_rc = max(overall_rc, rc)
+                            finish_run(
+                                jr_wait,
+                                status="ok" if worst_rc == 0 else "error",
+                                current_step="completed Flex batches" if worst_rc == 0 else "Flex batch error",
+                                progress={"batches": len(batches), "worst_rc": worst_rc},
+                            )
                     finally:
-                        close_portal_context(browser, ctx, profile_dir=profile_dir, persist_cloud=False)
+                        close_portal_context(
+                            browser,
+                            ctx,
+                            cloud_object_name=OMS_OBJECT_NAME,
+                            domain_filter="omsguru",
+                            profile_dir=profile_dir,
+                            persist_cloud=(bool(batches) and not auth_failed and not args.dry_run),
+                        )
 
-                if auth_failed:
+                if auth_failed or batches:
                     continue
 
                 print(f"Found {len(batches)} pending Amazon Flex batch(es):", batches)
@@ -2644,26 +2726,6 @@ def main() -> None:
                             dry_run=args.dry_run,
                         )
                         finish_run(jr_wait, status="ok", current_step="0 pending batches")
-                else:
-                    step(jr_wait, f"found {len(batches)} Flex batch(es)", {"batches": len(batches)})
-                    worst_rc = 0
-                    for b in batches:
-                        rc = process_batch_id(
-                            b["batch_id"],
-                            channel_label="Amazon Flex",
-                            dry_run=args.dry_run,
-                            run_tag=batch_run_tag,
-                            target_date=effective_target_date,
-                        )
-                        if rc != 0:
-                            worst_rc = max(worst_rc, rc)
-                            overall_rc = max(overall_rc, rc)
-                    finish_run(
-                        jr_wait,
-                        status="ok" if worst_rc == 0 else "error",
-                        current_step="completed Flex batches" if worst_rc == 0 else "Flex batch error",
-                        progress={"batches": len(batches), "worst_rc": worst_rc},
-                    )
             else:
                 rc = process_channel_orders(
                     ch_key,

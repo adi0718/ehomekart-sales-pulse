@@ -346,6 +346,7 @@ def _run_subprocess_monitored(
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
     env["RUNNER_NAME"] = host
     env["EHK_OPS_JOB_ID"] = str(job_id)
     if disable_child_journal:
@@ -615,7 +616,9 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 updated_params["auto_retry_pending"] = True
                 updated_params["auto_retry_count"] = prev_auto + 1
                 updated_params["base_slot"] = base_slot
-                if pj.get("batch_id") and not updated_params.get("batch_id"):
+                # Only pin batch_id when the original job targeted a single batch;
+                # multi-batch Flex waves must re-scan --channel flex so an earlier failing batch isn't skipped.
+                if pj.get("batch_id") and not updated_params.get("batch_id") and jch != "flex":
                     updated_params["batch_id"] = str(pj["batch_id"])
                 job_update["params"] = updated_params
                 print(
@@ -1342,15 +1345,21 @@ def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, ena
     except Exception as exc:
         print(f"[ops_worker:{host}] startup ops_runs cleanup skipped ({exc})", flush=True)
 
+    try:
+        max_lanes = max(1, min(2, int(os.getenv("OPS_WORKER_LANES", "2") or "2")))
+    except Exception:
+        max_lanes = 2
+    use_two_lanes = (not once) and (max_lanes >= 2)
+
     print(
-        f"[ops_worker:{host}] Started 2-lane worker (poll={poll_sec:.1f}s, locks={LOCKS_DIR}, planner={enable_planner})",
+        f"[ops_worker:{host}] Started {2 if use_two_lanes else 1}-lane worker (poll={poll_sec:.1f}s, locks={LOCKS_DIR}, planner={enable_planner})",
         flush=True,
     )
     if enable_planner and not once:
         threading.Thread(target=_planner_loop, args=(host,), daemon=True, name=f"planner-{host}").start()
 
     lane_b_thread: threading.Thread | None = None
-    if not once:
+    if use_two_lanes:
         lane_b_thread = threading.Thread(
             target=_lane_worker_loop,
             kwargs={
@@ -1371,7 +1380,7 @@ def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, ena
         _lane_worker_loop(
             host=host,
             lane_name="lane-a",
-            exclude_profiles=() if once else LANE_B_PROFILES,
+            exclude_profiles=LANE_B_PROFILES if use_two_lanes else (),
             poll_sec=poll_sec,
             once=once,
             enable_planner=enable_planner,

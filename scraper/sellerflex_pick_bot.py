@@ -297,6 +297,15 @@ def _activate_visible_table(page: Page) -> tuple[int, int, list[str], str]:
             post_state = parse_pick_page_state(page)
             post_ready = [r for r in post_state.get("rows", []) if r.get("canActivate")]
             post_sig = (len(post_ready), tuple(post_ready[0].get("cells") or [])) if post_ready else None
+            # On high-latency connections the DOM table can take >4s to update after Activate succeeds.
+            if post_sig == prev_sig:
+                for _poll in range(5):
+                    page.wait_for_timeout(2000)
+                    post_state = parse_pick_page_state(page)
+                    post_ready = [r for r in post_state.get("rows", []) if r.get("canActivate")]
+                    post_sig = (len(post_ready), tuple(post_ready[0].get("cells") or [])) if post_ready else None
+                    if post_sig != prev_sig:
+                        break
             if post_sig == prev_sig:
                 activated -= 1
                 activated_orders -= ord_num
@@ -517,6 +526,24 @@ def run_pick_bot(
             else:
                 activated_count = 0
                 activated_labels: list[str] = []
+                pre_active_ids: set[str] = set()
+                new_active_ids: list[str] = []
+                try:
+                    pre_resp = ctx.request.get(
+                        "https://sellerflex.amazon.in/api/pick/lists/active",
+                        headers={"Accept": "application/json"},
+                        timeout=20000,
+                    )
+                    if pre_resp.ok:
+                        pre_data = pre_resp.json()
+                        if isinstance(pre_data, list):
+                            pre_active_ids = {
+                                str(it.get("id") or "").strip()
+                                for it in pre_data
+                                if isinstance(it, dict) and it.get("id")
+                            }
+                except Exception as pre_exc:
+                    print(f"Note: pre-activation active-picklist snapshot skipped ({pre_exc})")
 
                 targets_to_click: list[tuple[str, str]] = []
                 if "today" in selected_dates and today_cards:
@@ -596,6 +623,36 @@ def run_pick_bot(
                             page.wait_for_timeout(1500)
                     except Exception as exc:
                         print(f"Warning activating {label}: {exc}")
+
+                # Ground-truth check via Seller Flex API so slow DOM refreshes never cause false no-ops.
+                if targets_to_click:
+                    try:
+                        post_resp = ctx.request.get(
+                            "https://sellerflex.amazon.in/api/pick/lists/active",
+                            headers={"Accept": "application/json"},
+                            timeout=20000,
+                        )
+                        if post_resp.ok:
+                            post_data = post_resp.json()
+                            if isinstance(post_data, list):
+                                new_items = [
+                                    it for it in post_data
+                                    if isinstance(it, dict)
+                                    and str(it.get("id") or "").strip()
+                                    and str(it.get("id") or "").strip() not in pre_active_ids
+                                ]
+                                new_active_ids = [str(it["id"]).strip() for it in new_items]
+                                if new_active_ids and activated_count == 0:
+                                    api_orders = sum(int(it.get("numberOfOrders") or 0) for it in new_items)
+                                    activated_count = len(new_active_ids)
+                                    ready_orders = max(ready_orders, api_orders)
+                                    activated_labels.append(f"API confirmed: {api_orders} ord ({len(new_active_ids)} picklist)")
+                                    print(
+                                        f"[SellerFlex] Confirmed {len(new_active_ids)} newly active picklist(s) via API "
+                                        f"despite slow DOM refresh: {new_active_ids} ({api_orders} ord)"
+                                    )
+                    except Exception as post_api_exc:
+                        print(f"Note: post-activation active-picklist API check skipped ({post_api_exc})")
 
                 # Always persist last_activated_count immediately so run_ci_job waits for OMSGuru sync even if reload fails
                 if activated_count > 0:
@@ -681,7 +738,10 @@ def run_pick_bot(
 
                 if activated_count > 0 and os.getenv("OMSGURU_DIRECT_PUSH_ENABLED", "false").lower() == "true":
                     try:
-                        push_res = push_active_picklists_to_oms(ctx)
+                        push_res = push_active_picklists_to_oms(
+                            ctx,
+                            picklist_ids=new_active_ids or None,
+                        )
                         oms_picklists_pushed = int(push_res.get("pushed") or 0)
                     except Exception as push_exc:
                         print(f"Warning: OMSGuru picklist push failed (non-blocking): {push_exc}")

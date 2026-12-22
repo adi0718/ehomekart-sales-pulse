@@ -385,6 +385,9 @@ def filter_firstcry_invoices(pdf_path: str | Path) -> dict[str, Any]:
                 pass
 
 
+from datetime import datetime, timedelta, timezone
+
+_IST = timezone(timedelta(hours=5, minutes=30))
 _CHANNEL_SORT_ORDER = ("amazon_flex", "flex", "amazon_df", "df", "firstcry", "fc", "flipkart", "fk")
 
 
@@ -396,12 +399,103 @@ def _channel_rank(filename: str) -> tuple[int, str]:
     return len(_CHANNEL_SORT_ORDER), low
 
 
+def _channel_code(filename: str) -> str:
+    low = filename.lower()
+    if "amazon_flex" in low or "_flex_" in low or low.startswith("flex_"):
+        return "FLEX"
+    if "amazon_df" in low or "_df_" in low or low.startswith("df_"):
+        return "DF"
+    if "flipkart" in low or "_fk_" in low or low.startswith("fk_"):
+        return "FK"
+    if "firstcry" in low or "_fc_" in low or low.startswith("fc_"):
+        return "FC"
+    return "OTHER"
+
+
+def _merge_bucket_to_pdf(
+    fitz_mod: Any,
+    tp_dir: Path,
+    files: list[Path],
+    *,
+    ts_prefix: str,
+    kind_label: str,
+    is_flex: bool,
+    cleanup_patterns: tuple[str, ...],
+    name_counts: dict[str, int] | None = None,
+) -> tuple[str | None, int, dict[str, int]]:
+    if not files:
+        return None, 0, {}
+    counts: dict[str, int] = {}
+    merged = fitz_mod.open()
+    tmp_path: Path | None = None
+    try:
+        for f in files:
+            ch = _channel_code(f.name)
+            try:
+                sub = fitz_mod.open(str(f))
+                pg = len(sub)
+                merged.insert_pdf(sub)
+                sub.close()
+                if pg > 0:
+                    counts[ch] = counts.get(ch, 0) + pg
+            except Exception as exc:
+                print(f"[WARN] Skipping unreadable PDF {f.name} in master merge: {exc}")
+        pg_cnt = len(merged)
+        if pg_cnt <= 0:
+            return None, 0, counts
+
+        label_counts = name_counts if name_counts else counts
+        if is_flex:
+            flex_n = label_counts.get("FLEX", pg_cnt)
+            out_name = f"{ts_prefix}_FLEX_{kind_label}_{flex_n}.pdf"
+        else:
+            order = ("DF", "FK", "FC", "OTHER")
+            parts = [f"{code}{label_counts[code]}" for code in order if label_counts.get(code, 0) > 0]
+            tag = "_".join(parts) if parts else str(pg_cnt)
+            out_name = f"{ts_prefix}_{kind_label}_{tag}.pdf"
+
+        out_path = tp_dir / out_name
+        tmp_path = tp_dir / f".{out_name}.tmp.pdf"
+        merged.save(str(tmp_path), garbage=3, deflate=True)
+        merged.close()
+        os.replace(str(tmp_path), str(out_path))
+
+        # Remove older generated master PDFs in TO_PRINT/ root so staff never print stale copies
+        for pat in cleanup_patterns:
+            for old in tp_dir.glob(pat):
+                if old.resolve() != out_path.resolve() and not old.name.startswith("."):
+                    if not is_flex and "_FLEX_" in old.name.upper():
+                        continue
+                    try:
+                        old.unlink()
+                    except Exception:
+                        pass
+
+        print(f"[PDF] Master {out_name}: {pg_cnt} page(s) from {len(files)} file(s) {label_counts}")
+        return str(out_path), pg_cnt, counts
+    finally:
+        try:
+            merged.close()
+        except Exception:
+            pass
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except Exception:
+                pass
+
+
 def rebuild_master_print_pdfs(to_print_dir: str | Path, date_str: str) -> dict[str, Any]:
     """
-    Merge all channel PDFs in `<to_print_dir>/BY_CHANNEL/` into two master print-ready files:
-      - `ALL_SHIPPING_LABELS_<date_str>.pdf`
-      - `ALL_INVOICES_<date_str>.pdf`
-    Written atomically via `.tmp.pdf` -> `os.replace`.
+    Merge channel PDFs in `<to_print_dir>/BY_CHANNEL/` into separate print-ready master files,
+    using unique label counts per channel (labels are 1-per-order) for naming:
+      - Non-Flex channels clubbed (DF, FK, FC):
+          `<date>_<HH-MM>_LABELS_DF<n>_FK<n>_FC<n>.pdf`
+          `<date>_<HH-MM>_INVOICES_DF<n>_FK<n>_FC<n>.pdf`
+      - Seller Flex separate:
+          `<date>_<HH-MM>_FLEX_LABELS_<n>.pdf`
+          `<date>_<HH-MM>_FLEX_INVOICES_<n>.pdf`
+    Written atomically via `.tmp.pdf` -> `os.replace`. Removes older master PDFs for the same date.
     """
     tp_dir = Path(to_print_dir)
     by_ch = tp_dir / "BY_CHANNEL"
@@ -410,6 +504,10 @@ def rebuild_master_print_pdfs(to_print_dir: str | Path, date_str: str) -> dict[s
         "labels_pages": 0,
         "invoices_path": None,
         "invoices_pages": 0,
+        "flex_labels_path": None,
+        "flex_labels_pages": 0,
+        "flex_invoices_path": None,
+        "flex_invoices_pages": 0,
     }
     if not by_ch.exists():
         return res
@@ -423,42 +521,64 @@ def rebuild_master_print_pdfs(to_print_dir: str | Path, date_str: str) -> dict[s
         return res
 
     pdfs = sorted(by_ch.glob("*.pdf"), key=lambda p: _channel_rank(p.name))
-    lbl_files = [p for p in pdfs if "label" in p.name.lower() and "invoice" not in p.name.lower()]
-    inv_files = [p for p in pdfs if "invoice" in p.name.lower() and "label" not in p.name.lower()]
+    lbl_all = [p for p in pdfs if "label" in p.name.lower() and "invoice" not in p.name.lower()]
+    inv_all = [p for p in pdfs if "invoice" in p.name.lower() and "label" not in p.name.lower()]
 
-    for kind_key, files, out_name in (
-        ("labels", lbl_files, f"ALL_SHIPPING_LABELS_{date_str}.pdf"),
-        ("invoices", inv_files, f"ALL_INVOICES_{date_str}.pdf"),
-    ):
-        if not files:
-            continue
-        out_path = tp_dir / out_name
-        tmp_path = tp_dir / f".{out_name}.tmp.pdf"
-        merged = fitz.open()
-        try:
-            for f in files:
-                try:
-                    sub = fitz.open(str(f))
-                    merged.insert_pdf(sub)
-                    sub.close()
-                except Exception as exc:
-                    print(f"[WARN] Skipping unreadable PDF {f.name} in master merge: {exc}")
-            if len(merged) > 0:
-                merged.save(str(tmp_path), garbage=3, deflate=True)
-                pg_cnt = len(merged)
-                merged.close()
-                os.replace(str(tmp_path), str(out_path))
-                res[f"{kind_key}_path"] = str(out_path)
-                res[f"{kind_key}_pages"] = pg_cnt
-                print(f"[PDF] Master {out_name}: {pg_cnt} page(s) from {len(files)} file(s)")
-        finally:
-            try:
-                merged.close()
-            except Exception:
-                pass
-            if tmp_path.exists():
-                try:
-                    tmp_path.unlink()
-                except Exception:
-                    pass
+    flex_lbl = [p for p in lbl_all if _channel_code(p.name) == "FLEX"]
+    other_lbl = [p for p in lbl_all if _channel_code(p.name) != "FLEX"]
+    flex_inv = [p for p in inv_all if _channel_code(p.name) == "FLEX"]
+    other_inv = [p for p in inv_all if _channel_code(p.name) != "FLEX"]
+
+    ts_prefix = f"{date_str}_{datetime.now(_IST).strftime('%H-%M')}"
+
+    # Build Labels first so Invoices reuse exact per-channel label counts (1 label = 1 order)
+    other_lbl_path, other_lbl_pg, other_lbl_counts = _merge_bucket_to_pdf(
+        fitz,
+        tp_dir,
+        other_lbl,
+        ts_prefix=ts_prefix,
+        kind_label="LABELS",
+        is_flex=False,
+        cleanup_patterns=(f"ALL_SHIPPING_LABELS_{date_str}.pdf", f"{date_str}_*_LABELS_*.pdf"),
+    )
+    res["labels_path"] = other_lbl_path
+    res["labels_pages"] = other_lbl_pg
+
+    other_inv_path, other_inv_pg, _ = _merge_bucket_to_pdf(
+        fitz,
+        tp_dir,
+        other_inv,
+        ts_prefix=ts_prefix,
+        kind_label="INVOICES",
+        is_flex=False,
+        cleanup_patterns=(f"ALL_INVOICES_{date_str}.pdf", f"{date_str}_*_INVOICES_*.pdf"),
+        name_counts=other_lbl_counts or None,
+    )
+    res["invoices_path"] = other_inv_path
+    res["invoices_pages"] = other_inv_pg
+
+    flex_lbl_path, flex_lbl_pg, flex_lbl_counts = _merge_bucket_to_pdf(
+        fitz,
+        tp_dir,
+        flex_lbl,
+        ts_prefix=ts_prefix,
+        kind_label="LABELS",
+        is_flex=True,
+        cleanup_patterns=(f"{date_str}_*_FLEX_LABELS_*.pdf",),
+    )
+    res["flex_labels_path"] = flex_lbl_path
+    res["flex_labels_pages"] = flex_lbl_pg
+
+    flex_inv_path, flex_inv_pg, _ = _merge_bucket_to_pdf(
+        fitz,
+        tp_dir,
+        flex_inv,
+        ts_prefix=ts_prefix,
+        kind_label="INVOICES",
+        is_flex=True,
+        cleanup_patterns=(f"{date_str}_*_FLEX_INVOICES_*.pdf",),
+        name_counts=flex_lbl_counts or None,
+    )
+    res["flex_invoices_path"] = flex_inv_path
+    res["flex_invoices_pages"] = flex_inv_pg
     return res
