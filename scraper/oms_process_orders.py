@@ -707,11 +707,50 @@ def _download_packing_docs(
     if target_href.startswith("/"):
         target_href = OMS_BASE + target_href
 
-    resp = ctx.request.get(target_href, timeout=45000)
-    if not resp.ok:
-        raise RuntimeError(f"Download failed HTTP {resp.status} for {target_href}")
-
-    body = resp.body()
+    resp = None
+    body = b""
+    last_dl_exc: Exception | None = None
+    for dl_attempt in range(1, 4):
+        try:
+            resp = ctx.request.get(target_href, timeout=45000)
+            if resp.status in (502, 503, 504) and dl_attempt < 3:
+                print(
+                    f"[WARN] Download HTTP {resp.status} for {target_href} "
+                    f"(attempt {dl_attempt}/3); retrying in {2 * dl_attempt}s..."
+                )
+                time.sleep(2 * dl_attempt)
+                continue
+            if not resp.ok:
+                raise RuntimeError(f"Download failed HTTP {resp.status} for {target_href}")
+            body = resp.body()
+            last_dl_exc = None
+            break
+        except Exception as exc:
+            msg = str(exc).lower()
+            transient = any(
+                tok in msg
+                for tok in (
+                    "econnreset",
+                    "econnaborted",
+                    "etimedout",
+                    "timeout",
+                    "network_changed",
+                    "connection reset",
+                    "server disconnected",
+                    "eof",
+                )
+            )
+            if not transient or dl_attempt >= 3:
+                raise
+            last_dl_exc = exc
+            wait_s = 2 * dl_attempt
+            print(
+                f"[WARN] Transient download error on attempt {dl_attempt}/3 "
+                f"({str(exc)[:140]}); retrying in {wait_s}s..."
+            )
+            time.sleep(wait_s)
+    if resp is None or last_dl_exc is not None:
+        raise RuntimeError(f"Download failed after 3 attempts for {target_href}: {last_dl_exc}")
     cd = resp.headers.get("content-disposition", "") or ""
     m = re.search(r'filename="?([^";]+)"?', cd, re.I)
     raw_name = m.group(1).strip() if m else f"{batch_name}_packing_docs.pdf"
