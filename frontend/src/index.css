@@ -248,6 +248,11 @@ html[data-theme="espresso"] textarea {
 html[data-theme="espresso"] input[type="date"] {
   color-scheme: dark;
 }
+html[data-theme="espresso"] .brand-logo-wrap img {
+  background-color: #F5EDE2;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
 
 html[data-theme="ivory"] .bg-blue-600 {
   background-color: #D97706 !important;

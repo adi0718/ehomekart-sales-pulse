@@ -134,7 +134,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             <button
               type="button"
               onClick={handleBrandTap}
-              className="inline-flex items-center gap-2 bg-transparent border-0 p-0 cursor-pointer select-none touch-manipulation"
+              className="brand-logo-wrap inline-flex items-center gap-2 bg-transparent border-0 px-1 py-0.5 rounded-lg cursor-pointer select-none touch-manipulation"
             >
               <img
                 src="/ehomekart-logo.png"
@@ -255,52 +255,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 </div>
               );
             })()}
-
-            {activeTab === 'sales' && (
-              <>
-                <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 min-h-[34px]">
-                  <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                  <select
-                    value={datePreset}
-                    onChange={(e) => onDatePresetChange(e.target.value as DateRangePreset)}
-                    aria-label="Date Range"
-                    className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"
-                  >
-                    <option value="today">Today</option>
-                    <option value="yesterday">Yesterday</option>
-                    <option value="7d">7 Days</option>
-                    <option value="30d">30 Days</option>
-                    <option value="all">All Dates</option>
-                    <option value="custom">Custom</option>
-                  </select>
-                </div>
-
-                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => onStatusModeChange('active')}
-                    className={`min-h-[28px] px-2 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
-                      statusMode === 'active'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Active
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onStatusModeChange('all')}
-                    className={`min-h-[28px] px-2 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
-                      statusMode === 'all'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    All
-                  </button>
-                </div>
-              </>
-            )}
 
             {/* Desktop Secondary Controls (md+) */}
             <div className="hidden md:flex items-center gap-1.5">
@@ -494,10 +448,51 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </div>
         )}
 
-        {/* Row 2: Channels & Brands — Two clean horizontal swipe scrollers on mobile, merged bar on desktop */}
+        {/* Row 2: Sales Date/Status + Channels & Brands — keeps Row 1 identical across all tabs */}
         {activeTab === 'sales' && (
           <div className="py-1.5 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x -mx-3 px-3 sm:mx-0 sm:px-0">
+              <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 min-h-[32px] shrink-0">
+                <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <select
+                  value={datePreset}
+                  onChange={(e) => onDatePresetChange(e.target.value as DateRangePreset)}
+                  aria-label="Date Range"
+                  className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"
+                >
+                  <option value="today">Today</option>
+                  <option value="yesterday">Yesterday</option>
+                  <option value="7d">7 Days</option>
+                  <option value="30d">30 Days</option>
+                  <option value="all">All Dates</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onStatusModeChange('active')}
+                  className={`min-h-[26px] px-2 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                    statusMode === 'active'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Active
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onStatusModeChange('all')}
+                  className={`min-h-[26px] px-2 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                    statusMode === 'all'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All
+                </button>
+              </div>
+              <span className="h-4 w-px bg-slate-200 shrink-0 mx-0.5" />
               <span className="text-[11px] font-medium text-slate-400 shrink-0">Channels:</span>
               <button
                 type="button"
