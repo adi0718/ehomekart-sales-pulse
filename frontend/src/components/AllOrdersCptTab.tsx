@@ -50,6 +50,24 @@ const CH_BADGE: Record<string, string> = {
   OTHER: 'bg-slate-100 text-slate-700 border-slate-200',
 };
 
+function formatCptDateTime(isoStr: string): string {
+  if (!isoStr) return '';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return isoStr;
+  return d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function getRowKey(o: CptOrderItem): string {
+  return o.sub_order_id || `${o.channel}-${o.order_id}-${o.sku}`;
+}
+
 export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => {
   const [feed, setFeed] = useState<CptFeed | null>(null);
   const [loading, setLoading] = useState(false);
@@ -87,11 +105,11 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (feed?.orders || []).filter((o) => {
-      if (chFilter !== 'ALL' && o.channel !== chFilter) return false;
+      if (chFilter !== 'ALL' && String(o.channel || '').toUpperCase() !== chFilter) return false;
       if (slaFilter === 'URGENT' && !o.urgent) return false;
       if (slaFilter === 'SOON' && !(o.urgent || o.warning)) return false;
       if (q) {
-        const hay = `${o.order_id} ${o.sku} ${o.picklist_id} ${o.channel_name}`.toLowerCase();
+        const hay = `${o.order_id} ${o.sub_order_id} ${o.sku} ${o.picklist_id} ${o.channel_name}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -107,7 +125,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
     if (!session?.access_token) return;
     const apiCh = ch === 'FK' ? 'flipkart' : ch.toLowerCase();
     const picklistIds = Array.from(new Set((subset || []).map((o) => o.picklist_id).filter(Boolean)));
-    const orderIds = (subset || []).map((o) => o.order_id).filter(Boolean);
+    const orderIds = Array.from(new Set((subset || []).map((o) => o.order_id).filter(Boolean)));
     setBusy(`proc_${ch}`);
     setToast(null);
     try {
@@ -160,7 +178,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   };
 
   const selectedOrders = useMemo(
-    () => (feed?.orders || []).filter((o) => selected.includes(o.order_id)),
+    () => (feed?.orders || []).filter((o) => selected.includes(getRowKey(o))),
     [feed?.orders, selected]
   );
 
@@ -330,11 +348,13 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 </tr>
               ) : (
                 filtered.map((o) => {
-                  const checked = selected.includes(o.order_id);
+                  const rowKey = getRowKey(o);
+                  const checked = selected.includes(rowKey);
                   const badge = CH_BADGE[o.channel] || CH_BADGE.OTHER;
+                  const showMins = o.mins_left !== null && o.mins_left < 60;
                   return (
                     <tr
-                      key={o.order_id}
+                      key={rowKey}
                       className={o.urgent ? 'bg-rose-50/70' : o.warning ? 'bg-amber-50/60' : 'hover:bg-slate-50'}
                     >
                       <td className="px-2.5 py-2">
@@ -343,7 +363,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                           checked={checked}
                           onChange={() =>
                             setSelected((prev) =>
-                              checked ? prev.filter((x) => x !== o.order_id) : [...prev, o.order_id]
+                              checked ? prev.filter((x) => x !== rowKey) : [...prev, rowKey]
                             )
                           }
                         />
@@ -359,19 +379,38 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                         {o.sku} ×{o.qty}
                       </td>
                       <td className="px-2.5 py-2 font-mono-num whitespace-nowrap">
-                        {o.mins_left !== null ? (
-                          <span
-                            className={`inline-flex items-center gap-1 font-semibold ${
-                              o.urgent
-                                ? 'text-rose-700'
-                                : o.warning
-                                ? 'text-amber-700'
-                                : 'text-slate-700'
-                            }`}
-                          >
-                            <Clock className="w-3 h-3" />
-                            {o.mins_left <= 0 ? 'DUE' : `${o.mins_left}m left`}
-                          </span>
+                        {o.cpt_at ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <Clock
+                              className={`w-3 h-3 shrink-0 ${
+                                o.urgent ? 'text-rose-600' : o.warning ? 'text-amber-600' : 'text-slate-400'
+                              }`}
+                            />
+                            <span
+                              className={
+                                o.urgent
+                                  ? 'font-semibold text-rose-700'
+                                  : o.warning
+                                  ? 'font-semibold text-amber-700'
+                                  : 'text-slate-800'
+                              }
+                            >
+                              {formatCptDateTime(o.cpt_at)}
+                            </span>
+                            {showMins && (
+                              <span
+                                className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                                  o.urgent
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : o.warning
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {o.mins_left! <= 0 ? 'DUE' : `${o.mins_left}m left`}
+                              </span>
+                            )}
+                          </div>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-medium">
                             Pending
