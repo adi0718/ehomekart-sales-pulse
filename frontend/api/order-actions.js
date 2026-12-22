@@ -581,9 +581,6 @@ export default async function handler(req, res) {
   const action = String(body.action || '').trim();
 
   if (action === 'save_config' || action === 'set_auto_config') {
-    if (!auth.isOwner) {
-      return res.status(403).json({ error: 'Only the account owner can modify automation schedules & date filters.' });
-    }
     const merged = await loadSplitConfig(supabaseUrl, serviceKey);
     if (body.sellerflex_dates && typeof body.sellerflex_dates === 'object') {
       const sfFd = validateFutureDate(body.sellerflex_dates.future_date ?? merged.sellerflex_dates.future_date);

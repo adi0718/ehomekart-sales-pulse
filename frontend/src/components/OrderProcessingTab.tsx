@@ -1622,27 +1622,25 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       })()}
 
       {/* 5. COLLAPSED-BY-DEFAULT SCHEDULE EDITOR */}
-      {isOwner && (
-        <OrdersScheduleEditor
-          channels={config.channels}
-          channelMeta={CHANNEL_META}
-          nowHm={nowHm}
-          hasActiveJob={activeJobs.length > 0}
-          busy={busyAction !== null}
-          dirty={dirtySchedule}
-          updatedAt={scheduleMeta.updatedAt}
-          updatedBy={scheduleMeta.updatedBy}
-          onUpdateChannels={(nextChannels, toast) => {
-            const changed = (['flex', 'df', 'fc', 'flipkart'] as ChannelKey[]).find(
-              (k) => JSON.stringify(nextChannels[k]) !== JSON.stringify(config.channels[k])
-            );
-            persistConfig({ ...config, channels: nextChannels }, toast, changed ? { changedChannel: changed } : undefined);
-          }}
-          onSaveClick={() =>
-            persistConfig(config, 'Saved channel schedules & date filters to Supabase.')
-          }
-        />
-      )}
+      <OrdersScheduleEditor
+        channels={config.channels}
+        channelMeta={CHANNEL_META}
+        nowHm={nowHm}
+        hasActiveJob={activeJobs.length > 0}
+        busy={busyAction !== null}
+        dirty={dirtySchedule}
+        updatedAt={scheduleMeta.updatedAt}
+        updatedBy={scheduleMeta.updatedBy}
+        onUpdateChannels={(nextChannels, toast) => {
+          const changed = (['flex', 'df', 'fc', 'flipkart'] as ChannelKey[]).find(
+            (k) => JSON.stringify(nextChannels[k]) !== JSON.stringify(config.channels[k])
+          );
+          persistConfig({ ...config, channels: nextChannels }, toast, changed ? { changedChannel: changed } : undefined);
+        }}
+        onSaveClick={() =>
+          persistConfig(config, 'Saved channel schedules & date filters to Supabase.')
+        }
+      />
 
       {/* 6. JOB HISTORY TABLE (REPLACES OLD RAW LOG TABLE) */}
       <OrdersJobHistory
