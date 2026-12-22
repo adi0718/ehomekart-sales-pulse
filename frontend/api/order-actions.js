@@ -549,14 +549,25 @@ export default async function handler(req, res) {
       const dateRaw = String(req.query?.date || '').trim();
       const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '';
       const objName = dateStr ? `print_queue_${dateStr}.json` : 'print_queue_latest.json';
-      let manifest = await readBucketJson(supabaseUrl, serviceKey, objName);
+      const nowIstMs = Date.now() + 5.5 * 3600 * 1000;
+      const tmrIstStr = new Date(nowIstMs + 86400000).toISOString().slice(0, 10);
+      const [primaryManifest, printConfig, tmrManifest] = await Promise.all([
+        readBucketJson(supabaseUrl, serviceKey, objName),
+        readBucketJson(supabaseUrl, serviceKey, 'print_queue_config.json'),
+        readBucketJson(supabaseUrl, serviceKey, `print_queue_${tmrIstStr}.json`),
+      ]);
+      let manifest = primaryManifest;
       if (!manifest && dateStr) {
-        manifest = await readBucketJson(supabaseUrl, serviceKey, 'print_queue_latest.json');
+        const latest = await readBucketJson(supabaseUrl, serviceKey, 'print_queue_latest.json');
+        if (latest && latest.date === dateStr) manifest = latest;
       }
       return res.status(200).json({
         ok: true,
         isOwner: auth.isOwner,
         manifest: manifest || null,
+        printConfig: printConfig || null,
+        tomorrowDate: tmrIstStr,
+        tomorrowItemCount: Number(tmrManifest?.summary?.item_count ?? 0),
         serverTime: new Date().toISOString(),
       });
     }
@@ -597,21 +608,10 @@ export default async function handler(req, res) {
   const action = String(body.action || '').trim();
 
   if (action === 'print_queue') {
-    const allowedPrintActions = ['scan', 'merge', 'mark_printed', 'delete', 'print', 'printer_prefs'];
+    const allowedPrintActions = ['scan', 'merge', 'mark_printed', 'delete', 'print', 'printer_prefs', 'save_config'];
     const printAction = String(body.print_action || 'scan').trim().toLowerCase();
     if (!allowedPrintActions.includes(printAction)) {
       return res.status(400).json({ error: `Invalid print_action: ${printAction}` });
-    }
-    const dateRaw = String(body.date || '').trim();
-    const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '';
-    const safePdfRe = /^[A-Za-z0-9._-]+\.pdf$/i;
-    const rawFiles = Array.isArray(body.files) ? body.files : [];
-    const files = rawFiles
-      .map((f) => String(f || '').trim())
-      .filter((f) => f && safePdfRe.test(f));
-    const needsFiles = printAction !== 'scan' && printAction !== 'printer_prefs';
-    if (needsFiles && files.length === 0) {
-      return res.status(400).json({ error: 'Select at least one valid PDF file.' });
     }
     const cleanPrinter = (v) => String(v || '').trim().slice(0, 120);
     const cleanSettings = (raw) => {
@@ -631,6 +631,53 @@ export default async function handler(req, res) {
         : 'auto';
       return { copies, scaling, orientation, duplex, paper };
     };
+    if (printAction === 'save_config') {
+      const inc = body.config && typeof body.config === 'object' ? body.config : body;
+      const nextCfg = {
+        auto_print_enabled: Boolean(inc.auto_print_enabled),
+        daytime_only: inc.daytime_only !== false,
+        quiet_start_hour: Math.max(0, Math.min(23, Number(inc.quiet_start_hour ?? 9))),
+        quiet_end_hour: Math.max(1, Math.min(24, Number(inc.quiet_end_hour ?? 19))),
+        auto_move_printed: inc.auto_move_printed !== false,
+        label_printer: cleanPrinter(inc.label_printer) || 'TSC DA310',
+        invoice_printer: cleanPrinter(inc.invoice_printer) || 'HP LaserJet Pro MFP M126 plus series',
+        label_settings: cleanSettings(inc.label_settings) || {
+          paper: '4x6',
+          scaling: 'fit',
+          orientation: 'auto',
+          duplex: 'simplex',
+          copies: 1,
+        },
+        invoice_settings: cleanSettings(inc.invoice_settings) || {
+          paper: 'A5',
+          scaling: 'fit',
+          orientation: 'portrait',
+          duplex: 'simplex',
+          copies: 1,
+        },
+        updated_by: auth.email || '',
+        updated_at: new Date().toISOString(),
+      };
+      await writeBucketJson(supabaseUrl, serviceKey, 'print_queue_config.json', nextCfg);
+      return res.status(200).json({
+        ok: true,
+        printConfig: nextCfg,
+        message: nextCfg.auto_print_enabled
+          ? `Auto-Print ON${nextCfg.daytime_only ? ` (${nextCfg.quiet_start_hour}:00–${nextCfg.quiet_end_hour}:00 IST)` : ' (24/7)'} — saves directly to PRINTED\\.`
+          : 'Auto-Print OFF — PDFs will wait in TO_PRINT\\ for manual 1-click printing.',
+      });
+    }
+    const dateRaw = String(body.date || '').trim();
+    const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '';
+    const safePdfRe = /^[A-Za-z0-9._-]+\.pdf$/i;
+    const rawFiles = Array.isArray(body.files) ? body.files : [];
+    const files = rawFiles
+      .map((f) => String(f || '').trim())
+      .filter((f) => f && safePdfRe.test(f));
+    const needsFiles = printAction !== 'scan' && printAction !== 'printer_prefs';
+    if (needsFiles && files.length === 0) {
+      return res.status(400).json({ error: 'Select at least one valid PDF file.' });
+    }
     const printer = cleanPrinter(body.printer);
     const labelPrinter = cleanPrinter(body.label_printer);
     const invoicePrinter = cleanPrinter(body.invoice_printer);

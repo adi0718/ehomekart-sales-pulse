@@ -597,6 +597,87 @@ DEFAULT_INVOICE_SETTINGS: dict[str, Any] = {
     "duplex": "simplex",
     "copies": 1,
 }
+PRINT_CONFIG_OBJECT = "print_queue_config.json"
+
+
+def load_print_config() -> dict[str, Any]:
+    """Load shared Auto-Print config from Supabase Storage (fails closed to auto_print_enabled=False)."""
+    cfg: dict[str, Any] = {
+        "auto_print_enabled": False,
+        "daytime_only": True,
+        "quiet_start_hour": 9,
+        "quiet_end_hour": 19,
+        "auto_move_printed": True,
+        "label_printer": DEFAULT_LABEL_PRINTER,
+        "invoice_printer": DEFAULT_INVOICE_PRINTER,
+        "label_settings": dict(DEFAULT_LABEL_SETTINGS),
+        "invoice_settings": dict(DEFAULT_INVOICE_SETTINGS),
+    }
+    try:
+        client = _get_supabase_client()
+        if client is None:
+            return cfg
+        raw = client.storage.from_(BUCKET_NAME).download(PRINT_CONFIG_OBJECT)
+        if not raw:
+            return cfg
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            return cfg
+        cfg["auto_print_enabled"] = bool(parsed.get("auto_print_enabled", False))
+        cfg["daytime_only"] = parsed.get("daytime_only", True) is not False
+        cfg["quiet_start_hour"] = max(0, min(23, int(parsed.get("quiet_start_hour", 9))))
+        cfg["quiet_end_hour"] = max(1, min(24, int(parsed.get("quiet_end_hour", 19))))
+        cfg["auto_move_printed"] = parsed.get("auto_move_printed", True) is not False
+        if isinstance(parsed.get("label_printer"), str) and parsed["label_printer"].strip():
+            cfg["label_printer"] = parsed["label_printer"].strip()[:120]
+        if isinstance(parsed.get("invoice_printer"), str) and parsed["invoice_printer"].strip():
+            cfg["invoice_printer"] = parsed["invoice_printer"].strip()[:120]
+        if isinstance(parsed.get("label_settings"), dict):
+            cfg["label_settings"] = {**DEFAULT_LABEL_SETTINGS, **parsed["label_settings"]}
+        if isinstance(parsed.get("invoice_settings"), dict):
+            cfg["invoice_settings"] = {**DEFAULT_INVOICE_SETTINGS, **parsed["invoice_settings"]}
+    except Exception:
+        # Fail closed (keep auto_print_enabled=False on missing/unreachable config)
+        cfg["auto_print_enabled"] = False
+    return cfg
+
+
+def maybe_auto_print_after_process(
+    date_str: str,
+    emitted_files: list[str] | None = None,
+) -> dict[str, Any]:
+    """
+    Auto-print newly emitted PDFs when `auto_print_enabled` is True in `print_queue_config.json`.
+    Respects `daytime_only` (default 09:00-19:00 IST) and only touches explicit `emitted_files`
+    present in `<date_str>/TO_PRINT/`.
+    """
+    d = (date_str or today_ist_str()).strip()
+    names = [str(x).strip() for x in (emitted_files or []) if str(x).strip()]
+    if not names:
+        return {"auto_printed": False, "reason": "no_emitted_files", "date": d}
+    cfg = load_print_config()
+    if not cfg.get("auto_print_enabled"):
+        return {"auto_printed": False, "reason": "disabled", "date": d}
+    if cfg.get("daytime_only"):
+        hr = _now_ist().hour
+        st_hr = int(cfg.get("quiet_start_hour", 9))
+        en_hr = int(cfg.get("quiet_end_hour", 19))
+        if not (st_hr <= hr < en_hr):
+            return {"auto_printed": False, "reason": f"outside_window_{st_hr}_{en_hr}", "date": d}
+    tp_dir, _, _ = _get_day_dirs(d)
+    existing = [fn for fn in names if _safe_resolve_pdf(tp_dir, fn) is not None]
+    if not existing:
+        return {"auto_printed": False, "reason": "files_not_in_to_print", "date": d}
+    res = print_items_on_pc(
+        d,
+        existing,
+        label_printer=str(cfg.get("label_printer") or DEFAULT_LABEL_PRINTER),
+        invoice_printer=str(cfg.get("invoice_printer") or DEFAULT_INVOICE_PRINTER),
+        label_settings=cfg.get("label_settings") if isinstance(cfg.get("label_settings"), dict) else None,
+        invoice_settings=cfg.get("invoice_settings") if isinstance(cfg.get("invoice_settings"), dict) else None,
+        auto_move_printed=cfg.get("auto_move_printed", True) is not False,
+    )
+    return {"auto_printed": True, **res}
 
 
 def print_items_on_pc(

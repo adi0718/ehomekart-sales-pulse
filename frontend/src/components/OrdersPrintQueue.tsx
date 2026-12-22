@@ -144,7 +144,19 @@ function filesForItem(item: PrintQueueItem): string[] {
 
 export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onCountChange }) => {
   const todayIst = useMemo(() => getIstDateStr(new Date()), []);
+  const tomorrowIst = useMemo(() => {
+    const ms = Date.now() + 5.5 * 3600 * 1000 + 86400000;
+    return new Date(ms).toISOString().slice(0, 10);
+  }, []);
+  const isPost4PmIst = useMemo(() => {
+    const hr = new Date(Date.now() + 5.5 * 3600 * 1000).getUTCHours();
+    return hr >= 16;
+  }, []);
   const [dateStr, setDateStr] = useState<string>(todayIst);
+  const [tomorrowCount, setTomorrowCount] = useState<number>(0);
+  const [autoPrintEnabled, setAutoPrintEnabled] = useState<boolean>(false);
+  const [daytimeOnly, setDaytimeOnly] = useState<boolean>(true);
+  const [savingAutoCfg, setSavingAutoCfg] = useState<boolean>(false);
   const [manifest, setManifest] = useState<PrintQueueManifest | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -177,7 +189,16 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
       const data = await resp.json();
       const m = (data?.manifest || null) as PrintQueueManifest | null;
       setManifest(m);
-      onCountChange?.(m?.summary?.item_count ?? 0);
+      if (typeof data?.tomorrowItemCount === 'number') {
+        setTomorrowCount(data.tomorrowItemCount);
+      }
+      if (data?.printConfig && typeof data.printConfig === 'object') {
+        setAutoPrintEnabled(Boolean(data.printConfig.auto_print_enabled));
+        setDaytimeOnly(data.printConfig.daytime_only !== false);
+      }
+      if (dateStr === todayIst) {
+        onCountChange?.(m?.summary?.item_count ?? 0);
+      }
       if (m?.items) {
         const validSet = new Set(m.items.map((it) => it.id));
         setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
@@ -205,7 +226,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
     } finally {
       setLoading(false);
     }
-  }, [dateStr, onCountChange, session?.access_token]);
+  }, [dateStr, onCountChange, session?.access_token, todayIst]);
 
   useEffect(() => {
     loadManifest();
@@ -270,6 +291,51 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
       }
     },
     [dateStr, loadManifest, prefs, session?.access_token]
+  );
+
+  const saveAutoPrintConfig = useCallback(
+    async (nextAuto: boolean, nextDaytime: boolean) => {
+      if (!session?.access_token) return;
+      setSavingAutoCfg(true);
+      setToast(null);
+      try {
+        const resp = await fetch('/api/order-actions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            action: 'print_queue',
+            print_action: 'save_config',
+            config: {
+              auto_print_enabled: nextAuto,
+              daytime_only: nextDaytime,
+              quiet_start_hour: 9,
+              quiet_end_hour: 19,
+              auto_move_printed: prefs.autoMovePrinted,
+              label_printer: prefs.labelPrinter,
+              invoice_printer: prefs.invoicePrinter,
+              label_settings: prefs.labelSettings,
+              invoice_settings: prefs.invoiceSettings,
+            },
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data?.ok) {
+          setToast({ kind: 'err', text: data?.error || 'Could not save Auto-Print settings.' });
+          return;
+        }
+        setAutoPrintEnabled(Boolean(data?.printConfig?.auto_print_enabled));
+        setDaytimeOnly(data?.printConfig?.daytime_only !== false);
+        setToast({ kind: 'ok', text: data?.message || 'Auto-Print settings saved.' });
+      } catch (err) {
+        setToast({ kind: 'err', text: err instanceof Error ? err.message : 'Save failed' });
+      } finally {
+        setSavingAutoCfg(false);
+      }
+    },
+    [prefs, session?.access_token]
   );
 
   const items = manifest?.items || [];
@@ -420,6 +486,32 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={savingAutoCfg}
+            onClick={() => saveAutoPrintConfig(!autoPrintEnabled, daytimeOnly)}
+            className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg border cursor-pointer transition-colors disabled:opacity-50 ${
+              autoPrintEnabled
+                ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+            title="When ON, newly processed OK batches print automatically and move to PRINTED\"
+          >
+            <Printer className="w-3 h-3" />
+            Auto-Print: {autoPrintEnabled ? 'ON' : 'OFF'}
+          </button>
+          {autoPrintEnabled && (
+            <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={daytimeOnly}
+                disabled={savingAutoCfg}
+                onChange={(e) => saveAutoPrintConfig(autoPrintEnabled, e.target.checked)}
+                className="rounded border-slate-300 text-emerald-600"
+              />
+              9 AM–7 PM only
+            </label>
+          )}
           <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -429,6 +521,30 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             />
             Auto-move to PRINTED\
           </label>
+          <div className="inline-flex rounded-lg border border-slate-200 bg-white overflow-hidden text-[11px]">
+            <button
+              type="button"
+              onClick={() => setDateStr(todayIst)}
+              className={`px-2 py-1 font-semibold cursor-pointer ${
+                dateStr === todayIst ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => setDateStr(tomorrowIst)}
+              className={`px-2 py-1 font-semibold cursor-pointer ${
+                dateStr === tomorrowIst
+                  ? 'bg-indigo-600 text-white'
+                  : isPost4PmIst || tomorrowCount > 0
+                  ? 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              Tmr{tomorrowCount > 0 ? ` (${tomorrowCount})` : ''}
+            </button>
+          </div>
           <input
             type="date"
             value={dateStr}

@@ -718,6 +718,28 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         except Exception as exc:
             print(f"[ops_worker:{host}] failed updating ops_jobs #{job_id}: {exc}", flush=True)
 
+        if jtype == "process" and not params.get("dry_run") and final_job_status == "ok":
+            try:
+                rr_ap = _read_run_row(client, run_id) or {}
+                pj_ap = rr_ap.get("progress_json") if isinstance(rr_ap.get("progress_json"), dict) else {}
+                emitted_ap = pj_ap.get("emitted_files") or []
+                if emitted_ap:
+                    target_d_ap = _resolve_target_date_ist(
+                        str(pj_ap.get("target_date") or params.get("target_date") or "")
+                    )
+                    from print_queue import maybe_auto_print_after_process
+                    ap_res = maybe_auto_print_after_process(target_d_ap, emitted_ap)
+                    if ap_res.get("auto_printed"):
+                        with _LOG_LOCK:
+                            print(
+                                f"[ops_worker:{host}] Auto-printed {len(ap_res.get('printed') or [])} PDF(s) "
+                                f"for job #{job_id} ({target_d_ap}) -> moved={len(ap_res.get('auto_moved') or [])}",
+                                flush=True,
+                            )
+            except Exception as ap_exc:
+                with _LOG_LOCK:
+                    print(f"[ops_worker:{host}] Auto-print skipped for job #{job_id}: {ap_exc}", flush=True)
+
         if jtype == "pick" and params.get("chain_process") and not params.get("dry_run") and final_job_status in ("ok", "partial", "error"):
             try:
                 rr_chain = _read_run_row(client, run_id) or {}
@@ -1259,6 +1281,10 @@ def _planner_loop(host: str) -> None:
             try:
                 from print_queue import sync_print_queue_manifest
                 sync_print_queue_manifest(force=False)
+                now_ist_pq = datetime.now(IST)
+                if now_ist_pq.hour >= 16:
+                    tmr_str_pq = (now_ist_pq + timedelta(days=1)).strftime("%Y-%m-%d")
+                    sync_print_queue_manifest(tmr_str_pq, force=False)
             except Exception as pq_exc:
                 print(f"[planner:{host}] print_queue sync skipped ({pq_exc})", flush=True)
         for _ in range(int(PLANNER_INTERVAL_SEC)):
