@@ -52,7 +52,7 @@ from drive_docs import (
 )
 from ops_journal import OpsRunJournal, finish_run, heartbeat, record_attention, resolve_attention, start_run, step
 from pdf_utils import compact_orphan_invoice_pages, filter_firstcry_invoices
-from print_queue import format_clean_packet_name, sync_print_queue_manifest
+from print_queue import format_clean_packet_name, has_already_dispatched_artifact, sync_print_queue_manifest
 from profile_lock import ProfileLock
 from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
@@ -2113,6 +2113,16 @@ def _process_batch_id_impl(
     processed_orders = 0
     saved_files: list[Path] = []
     batch_name = batch_id
+    try:
+        existing_artifacts = has_already_dispatched_artifact(day_str, channel_label, batch_id)
+        if existing_artifacts:
+            print(
+                f"[IDEMPOTENT_GUARD] {channel_label} batch {batch_id} already has non-empty artifact(s): "
+                f"{', '.join(existing_artifacts[:5])} (continuing for partial/retry safety).",
+                flush=True,
+            )
+    except Exception as ig_exc:
+        print(f"[IDEMPOTENT_GUARD] check skipped for {batch_id} ({ig_exc})", flush=True)
     post_status = ""
     should_audit_batch = False
     is_dispatch_only = False

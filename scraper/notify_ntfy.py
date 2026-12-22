@@ -429,12 +429,13 @@ _RE_PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?)?[6-9]\d{9}(?!\d)")
 _RE_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
-def _scrub_ntfy_text(text: str) -> str:
-    """Strip revenue amounts, phone numbers, and emails before pushing to public ntfy.sh."""
+def _scrub_ntfy_text(text: str, *, redact_currency: bool = True) -> str:
+    """Strip emails & phones globally; strip currency amounts except on ads_sales/Ads budget cards."""
     s = str(text or "")
     s = _RE_EMAIL.sub("[redacted-email]", s)
     s = _RE_PHONE.sub("[redacted-phone]", s)
-    s = _RE_CURRENCY.sub("[redacted-amt]", s)
+    if redact_currency:
+        s = _RE_CURRENCY.sub("[redacted-amt]", s)
     return s
 
 
@@ -489,11 +490,17 @@ def send_ntfy_card(
     pal = STATUS_PALETTE.get(status, STATUS_PALETTE["info"])
     tags = "rotating_light,alarm_clock,warning" if eff_level == "urgent" else pal["tags"]
 
-    title = _scrub_ntfy_text(title)
-    subtitle = _scrub_ntfy_text(subtitle)
-    footer = _scrub_ntfy_text(footer)
-    metrics_list = [(_scrub_ntfy_text(k), _scrub_ntfy_text(v)) for k, v in metrics]
-    rows_list = [(_scrub_ntfy_text(a), _scrub_ntfy_text(b), _scrub_ntfy_text(c)) for a, b, c in rows]
+    is_ads_sales = (
+        eff_level == "ads_sales"
+        or "ads_sales" in topic.lower()
+        or str(title or "").lower().startswith(("ads bot", "midnight reset", "out-of-budget", "portfolio check"))
+    )
+    redact_cur = not is_ads_sales
+    title = _scrub_ntfy_text(title, redact_currency=redact_cur)
+    subtitle = _scrub_ntfy_text(subtitle, redact_currency=redact_cur)
+    footer = _scrub_ntfy_text(footer, redact_currency=redact_cur)
+    metrics_list = [(_scrub_ntfy_text(k, redact_currency=redact_cur), _scrub_ntfy_text(v, redact_currency=redact_cur)) for k, v in metrics]
+    rows_list = [(_scrub_ntfy_text(a, redact_currency=redact_cur), _scrub_ntfy_text(b, redact_currency=redact_cur), _scrub_ntfy_text(c, redact_currency=redact_cur)) for a, b, c in rows]
     html_doc = _build_card_html(
         title=title,
         subtitle=subtitle,

@@ -428,21 +428,41 @@ async function computeQueuePosition(supabaseUrl, serviceKey, jobId) {
   }
 }
 
-const ENQUEUE_RATE_MAP = new Map();
-
-function checkUserEnqueueRate(email, maxPerMin = 15) {
-  const key = String(email || 'anon').trim().toLowerCase();
-  const now = Date.now();
-  const cutoff = now - 60000;
-  const arr = (ENQUEUE_RATE_MAP.get(key) || []).filter((ts) => ts >= cutoff);
-  if (arr.length >= maxPerMin) return false;
-  arr.push(now);
-  ENQUEUE_RATE_MAP.set(key, arr);
-  return true;
+async function checkUserEnqueueRate(supabaseUrl, serviceKey, email, maxPerMin = 15) {
+  const who = String(email || '').trim().toLowerCase();
+  if (!who) return true;
+  try {
+    const sinceIso = new Date(Date.now() - 60000).toISOString();
+    const url =
+      `${supabaseUrl}/rest/v1/ops_jobs` +
+      `?select=id` +
+      `&requested_by=eq.${encodeURIComponent(who)}` +
+      `&created_at=gte.${encodeURIComponent(sinceIso)}`;
+    const resp = await fetch(url, {
+      method: 'HEAD',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        Prefer: 'count=exact',
+      },
+    });
+    if (!resp.ok) {
+      console.warn(`[order-actions] enqueue rate-limit count query HTTP ${resp.status}; failing open`);
+      return true;
+    }
+    const contentRange = String(resp.headers.get('content-range') || '');
+    const match = contentRange.match(/\/(\d+)$/);
+    const recentCount = match ? Number(match[1]) : 0;
+    return recentCount < maxPerMin;
+  } catch (err) {
+    console.warn(`[order-actions] enqueue rate-limit count query failed (${err?.message || err}); failing open`);
+    return true;
+  }
 }
 
 async function enqueueOpsJob(supabaseUrl, serviceKey, { type, channel = '', params = {}, priority = 80, requested_by = '' }) {
-  if (!checkUserEnqueueRate(requested_by)) {
+  const allowed = await checkUserEnqueueRate(supabaseUrl, serviceKey, requested_by);
+  if (!allowed) {
     const err = new Error('Too many jobs queued in the last minute. Please wait a moment.');
     err.http = 429;
     throw err;

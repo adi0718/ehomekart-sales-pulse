@@ -83,6 +83,11 @@ def has_already_dispatched_artifact(
         for p in d.iterdir():
             if not p.is_file() or not SAFE_PDF_RE.match(p.name):
                 continue
+            try:
+                if p.stat().st_size <= 0:
+                    continue
+            except OSError:
+                continue
             low = p.name.lower()
             if not low.startswith(f"{ch_code.lower()}_"):
                 continue

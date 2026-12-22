@@ -44,6 +44,14 @@ class TestNtfyScrubber(unittest.TestCase):
         self.assertNotIn("999", cleaned)
         self.assertIn("AMZ123", cleaned)
 
+    def test_ads_sales_keeps_currency_but_strips_email_and_phone(self) -> None:
+        raw = "Midnight Reset (₹100) +₹300 ops@example.com +91 9876543210"
+        cleaned = notify_ntfy._scrub_ntfy_text(raw, redact_currency=False)
+        self.assertIn("₹100", cleaned)
+        self.assertIn("₹300", cleaned)
+        self.assertNotIn("example.com", cleaned)
+        self.assertNotIn("9876543210", cleaned)
+
 
 class TestSlaParsing(unittest.TestCase):
     def test_parse_cpt_datetime_formats(self) -> None:
@@ -75,6 +83,8 @@ class TestApiHardeningStatic(unittest.TestCase):
     def test_order_actions_has_per_user_enqueue_rate_limit(self) -> None:
         src = (REPO_ROOT / "frontend" / "api" / "order-actions.js").read_text(encoding="utf-8")
         self.assertIn("checkUserEnqueueRate", src)
+        self.assertNotIn("ENQUEUE_RATE_MAP", src)
+        self.assertIn("requested_by=eq.", src)
 
     def test_workflows_pinned_to_commit_shas(self) -> None:
         for wf in (REPO_ROOT / ".github" / "workflows").glob("*.yml"):
@@ -95,6 +105,7 @@ class TestIdempotentDispatch(unittest.TestCase):
             printed.mkdir(parents=True)
             (to_print / "FLEX_1435_Labels3_P8596.pdf").write_bytes(b"%PDF")
             (printed / "FLEX_1100_Labels2_P1234.pdf").write_bytes(b"%PDF")
+            (to_print / "FLEX_1500_Labels1_P7777.pdf").write_bytes(b"")  # 0-byte truncated file
 
             self.assertEqual(
                 print_queue.has_already_dispatched_artifact("2026-12-23", "flex", "P1797932626448596", root_dir=root),
@@ -103,6 +114,10 @@ class TestIdempotentDispatch(unittest.TestCase):
             self.assertEqual(
                 print_queue.has_already_dispatched_artifact("2026-12-23", "flex", "P1797932626441234", root_dir=root),
                 ["PRINTED/FLEX_1100_Labels2_P1234.pdf"],
+            )
+            self.assertEqual(
+                print_queue.has_already_dispatched_artifact("2026-12-23", "flex", "P1797932626447777", root_dir=root),
+                [],
             )
             self.assertEqual(
                 print_queue.has_already_dispatched_artifact("2026-12-23", "flex", "P1797932626449999", root_dir=root),
