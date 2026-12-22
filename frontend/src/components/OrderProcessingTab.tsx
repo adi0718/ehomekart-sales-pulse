@@ -1080,6 +1080,15 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       return null;
     };
 
+    const staleCutoffMs = 90 * 60 * 1000;
+    const latestSyncByCh: Record<ChannelKey, number> = { flex: 0, df: 0, fc: 0, flipkart: 0 };
+    for (const o of orders) {
+      const ch = mapCh(o.channel_name);
+      if (!ch || !o.synced_at) continue;
+      const syMs = Date.parse(o.synced_at);
+      if (!Number.isNaN(syMs) && syMs > latestSyncByCh[ch]) latestSyncByCh[ch] = syMs;
+    }
+
     for (const o of orders) {
       if (!o.sla_date) continue;
       const ch = mapCh(o.channel_name);
@@ -1130,11 +1139,21 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       if (st.includes('cancel')) {
         row.cancelCnt += 1;
       } else if (st === 'new' || st === 'pending' || st === 'unfulfillable') {
-        row.newCnt += 1;
+        // Ignore stale 'New' rows left over from older order_date ranges not refreshed in the latest sync
+        const syMs = o.synced_at ? Date.parse(o.synced_at) : 0;
+        const isStale = latestSyncByCh[ch] > 0 && (!syMs || latestSyncByCh[ch] - syMs > staleCutoffMs);
+        if (isStale) {
+          row.doneCnt += 1;
+        } else {
+          row.newCnt += 1;
+        }
       } else {
         row.doneCnt += 1;
       }
-      row.alert = cptDayView === 'today' && row.newCnt > 0 && row.sortMin <= nowMinIst + 20;
+      const liveChSnap = omsSnap?.[ch] || {};
+      const liveDayNew = cptDayView === 'today' ? liveChSnap.today : liveChSnap.tomorrow;
+      const liveConfirmsNew = typeof liveDayNew === 'number' ? liveDayNew > 0 : true;
+      row.alert = cptDayView === 'today' && row.newCnt > 0 && liveConfirmsNew && row.sortMin <= nowMinIst + 20;
     }
 
     const out: Record<ChannelKey, CptRow[]> = { flex: [], df: [], fc: [], flipkart: [] };
@@ -1142,7 +1161,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       out[k] = Array.from(buckets[k].values()).sort((a, b) => a.sortMin - b.sortMin);
     });
     return out;
-  }, [orders, cptDayView]);
+  }, [orders, cptDayView, omsSnap]);
 
   return (
     <div className="space-y-3">
