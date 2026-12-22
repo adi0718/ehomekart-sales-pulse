@@ -8,6 +8,8 @@ import {
   Merge,
   Printer,
   RefreshCw,
+  Settings2,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import { formatIstTime, getIstDateStr } from '../lib/logFilters';
@@ -49,9 +51,68 @@ export interface PrintQueueManifest {
   printers?: PrintQueuePrinter[];
 }
 
+interface PrinterAdvancedSettings {
+  paper: string;
+  scaling: 'fit' | 'shrink' | 'noscale';
+  orientation: 'auto' | 'portrait' | 'landscape';
+  duplex: 'simplex' | 'duplexlong' | 'duplexshort';
+  copies: number;
+}
+
+interface SavedPrintPrefs {
+  labelPrinter: string;
+  invoicePrinter: string;
+  labelSettings: PrinterAdvancedSettings;
+  invoiceSettings: PrinterAdvancedSettings;
+  autoMovePrinted: boolean;
+}
+
 interface OrdersPrintQueueProps {
   session: Session | null;
   onCountChange?: (count: number) => void;
+}
+
+const PREFS_STORAGE_KEY = 'ehk_print_prefs_v1';
+
+const DEFAULT_LABEL_SETTINGS: PrinterAdvancedSettings = {
+  paper: '4x6',
+  scaling: 'fit',
+  orientation: 'auto',
+  duplex: 'simplex',
+  copies: 1,
+};
+
+const DEFAULT_INVOICE_SETTINGS: PrinterAdvancedSettings = {
+  paper: 'A4',
+  scaling: 'fit',
+  orientation: 'portrait',
+  duplex: 'simplex',
+  copies: 1,
+};
+
+function loadSavedPrefs(): SavedPrintPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<SavedPrintPrefs>;
+      return {
+        labelPrinter: typeof p.labelPrinter === 'string' ? p.labelPrinter : '',
+        invoicePrinter: typeof p.invoicePrinter === 'string' ? p.invoicePrinter : '',
+        labelSettings: { ...DEFAULT_LABEL_SETTINGS, ...(p.labelSettings || {}) },
+        invoiceSettings: { ...DEFAULT_INVOICE_SETTINGS, ...(p.invoiceSettings || {}) },
+        autoMovePrinted: p.autoMovePrinted !== false,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    labelPrinter: '',
+    invoicePrinter: '',
+    labelSettings: { ...DEFAULT_LABEL_SETTINGS },
+    invoiceSettings: { ...DEFAULT_INVOICE_SETTINGS },
+    autoMovePrinted: true,
+  };
 }
 
 const CHANNEL_BADGE: Record<string, string> = {
@@ -80,8 +141,18 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
   const [loading, setLoading] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [selectedPrinter, setSelectedPrinter] = useState<string>('');
+  const [prefs, setPrefs] = useState<SavedPrintPrefs>(() => loadSavedPrefs());
+  const [showLabelAdv, setShowLabelAdv] = useState<boolean>(false);
+  const [showInvoiceAdv, setShowInvoiceAdv] = useState<boolean>(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [prefs]);
 
   const loadManifest = useCallback(async () => {
     if (!session?.access_token) return;
@@ -103,16 +174,30 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
         const validSet = new Set(m.items.map((it) => it.id));
         setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
       }
-      if (!selectedPrinter && Array.isArray(m?.printers) && m.printers.length > 0) {
-        const def = m.printers.find((p) => p.default) || m.printers[0];
-        if (def?.name) setSelectedPrinter(def.name);
+      if (Array.isArray(m?.printers) && m.printers.length > 0) {
+        const pList = m.printers;
+        setPrefs((prev) => {
+          const valid = new Set(pList.map((p) => p.name));
+          let nextLabel = prev.labelPrinter && valid.has(prev.labelPrinter) ? prev.labelPrinter : '';
+          let nextInv = prev.invoicePrinter && valid.has(prev.invoicePrinter) ? prev.invoicePrinter : '';
+          if (!nextLabel) {
+            const lblP = pList.find((p) => p.is_label_printer) || pList.find((p) => p.default) || pList[0];
+            nextLabel = lblP?.name || '';
+          }
+          if (!nextInv) {
+            const invP = pList.find((p) => !p.is_label_printer) || pList.find((p) => p.default) || pList[0];
+            nextInv = invP?.name || '';
+          }
+          if (nextLabel === prev.labelPrinter && nextInv === prev.invoicePrinter) return prev;
+          return { ...prev, labelPrinter: nextLabel, invoicePrinter: nextInv };
+        });
       }
     } catch {
       // ignore transient network errors on background poll
     } finally {
       setLoading(false);
     }
-  }, [dateStr, onCountChange, selectedPrinter, session?.access_token]);
+  }, [dateStr, onCountChange, session?.access_token]);
 
   useEffect(() => {
     loadManifest();
@@ -122,7 +207,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
 
   const runQueueAction = useCallback(
     async (
-      printAction: 'scan' | 'merge' | 'mark_printed' | 'delete' | 'print',
+      printAction: 'scan' | 'merge' | 'mark_printed' | 'delete' | 'print' | 'printer_prefs',
       files: string[] = [],
       extra: { printer?: string; confirmText?: string } = {}
     ) => {
@@ -143,6 +228,11 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             date: dateStr,
             files,
             printer: extra.printer || '',
+            label_printer: prefs.labelPrinter,
+            invoice_printer: prefs.invoicePrinter,
+            label_settings: prefs.labelSettings,
+            invoice_settings: prefs.invoiceSettings,
+            auto_move_printed: prefs.autoMovePrinted,
           }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -154,18 +244,24 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
           kind: 'ok',
           text: data?.message || `Queued '${printAction}' — folder refreshes in a few seconds.`,
         });
-        if (printAction === 'merge' || printAction === 'mark_printed' || printAction === 'delete') {
+        if (printAction === 'merge' || printAction === 'mark_printed' || printAction === 'delete' || printAction === 'print') {
           setSelectedIds([]);
         }
-        window.setTimeout(loadManifest, 4500);
-        window.setTimeout(loadManifest, 9000);
+        if (printAction === 'print') {
+          // Give Acrobat/Sumatra + auto-move to PRINTED\ time to finish syncing
+          window.setTimeout(loadManifest, 5000);
+          window.setTimeout(loadManifest, 13000);
+        } else if (printAction !== 'printer_prefs') {
+          window.setTimeout(loadManifest, 4500);
+          window.setTimeout(loadManifest, 9000);
+        }
       } catch (err) {
         setToast({ kind: 'err', text: err instanceof Error ? err.message : 'Request failed' });
       } finally {
         setBusyAction(null);
       }
     },
-    [dateStr, loadManifest, session?.access_token]
+    [dateStr, loadManifest, prefs, session?.access_token]
   );
 
   const items = manifest?.items || [];
@@ -189,6 +285,115 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
     );
   };
 
+  const renderAdvancedPanel = (kind: 'label' | 'invoice') => {
+    const s = kind === 'label' ? prefs.labelSettings : prefs.invoiceSettings;
+    const printerName = kind === 'label' ? prefs.labelPrinter : prefs.invoicePrinter;
+    const updateField = <K extends keyof PrinterAdvancedSettings>(
+      key: K,
+      value: PrinterAdvancedSettings[K]
+    ) => {
+      setPrefs((prev) => ({
+        ...prev,
+        [kind === 'label' ? 'labelSettings' : 'invoiceSettings']: {
+          ...(kind === 'label' ? prev.labelSettings : prev.invoiceSettings),
+          [key]: value,
+        },
+      }));
+    };
+
+    const papers = kind === 'label' ? ['4x6', '4x4', 'A4', 'Auto'] : ['A4', 'Letter', 'Auto'];
+
+    return (
+      <div className="mt-2 pt-2 border-t border-slate-200/80 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+        <label className="flex flex-col gap-0.5 text-slate-600">
+          <span>Paper Size</span>
+          <select
+            value={s.paper}
+            onChange={(e) => updateField('paper', e.target.value)}
+            className="border border-slate-200 rounded-md px-1.5 py-1 bg-white text-slate-800"
+          >
+            {papers.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-0.5 text-slate-600">
+          <span>Scaling</span>
+          <select
+            value={s.scaling}
+            onChange={(e) => updateField('scaling', e.target.value as PrinterAdvancedSettings['scaling'])}
+            className="border border-slate-200 rounded-md px-1.5 py-1 bg-white text-slate-800"
+          >
+            <option value="fit">Fit to page</option>
+            <option value="shrink">Shrink oversized</option>
+            <option value="noscale">Actual size</option>
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-0.5 text-slate-600">
+          <span>Orientation</span>
+          <select
+            value={s.orientation}
+            onChange={(e) =>
+              updateField('orientation', e.target.value as PrinterAdvancedSettings['orientation'])
+            }
+            className="border border-slate-200 rounded-md px-1.5 py-1 bg-white text-slate-800"
+          >
+            <option value="auto">Auto</option>
+            <option value="portrait">Portrait</option>
+            <option value="landscape">Landscape</option>
+          </select>
+        </label>
+
+        {kind === 'invoice' && (
+          <label className="flex flex-col gap-0.5 text-slate-600">
+            <span>Sides / Duplex</span>
+            <select
+              value={s.duplex}
+              onChange={(e) =>
+                updateField('duplex', e.target.value as PrinterAdvancedSettings['duplex'])
+              }
+              className="border border-slate-200 rounded-md px-1.5 py-1 bg-white text-slate-800"
+            >
+              <option value="simplex">One-sided</option>
+              <option value="duplexlong">Two-sided (long)</option>
+              <option value="duplexshort">Two-sided (short)</option>
+            </select>
+          </label>
+        )}
+
+        <label className="flex flex-col gap-0.5 text-slate-600">
+          <span>Copies</span>
+          <input
+            type="number"
+            min={1}
+            max={20}
+            value={s.copies}
+            onChange={(e) =>
+              updateField('copies', Math.max(1, Math.min(20, Number(e.target.value) || 1)))
+            }
+            className="border border-slate-200 rounded-md px-1.5 py-1 bg-white text-slate-800"
+          />
+        </label>
+
+        <div className="flex items-end">
+          <button
+            type="button"
+            disabled={!printerName || busyAction !== null}
+            onClick={() => runQueueAction('printer_prefs', [], { printer: printerName })}
+            className="w-full inline-flex items-center justify-center gap-1 px-2 py-1 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            Windows Prefs
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <section className="bg-white rounded-xl border border-slate-200 border-l-4 border-l-indigo-500 p-3.5 shadow-2xs space-y-3">
       {/* Header */}
@@ -207,6 +412,15 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={prefs.autoMovePrinted}
+              onChange={(e) => setPrefs((p) => ({ ...p, autoMovePrinted: e.target.checked }))}
+              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            Auto-move to PRINTED\
+          </label>
           <input
             type="date"
             value={dateStr}
@@ -217,7 +431,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             type="button"
             onClick={() => runQueueAction('scan')}
             disabled={busyAction !== null}
-            className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
           >
             {busyAction === 'scan' || loading ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -226,6 +440,89 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             )}
             Refresh Folder
           </button>
+        </div>
+      </div>
+
+      {/* Dedicated Label & Invoice Printer Selectors */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+        {/* Label Printer Card */}
+        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 border border-orange-200 text-[10px]">
+                LABELS
+              </span>
+              <span className="text-slate-500 font-normal">Printer</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowLabelAdv((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700 hover:text-indigo-900 cursor-pointer"
+            >
+              <Settings2 className="w-3 h-3" />
+              {showLabelAdv ? 'Hide Advanced' : 'Advanced Settings'}
+            </button>
+          </div>
+          <select
+            value={prefs.labelPrinter}
+            onChange={(e) => setPrefs((p) => ({ ...p, labelPrinter: e.target.value }))}
+            className="mt-1.5 w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-slate-800"
+          >
+            {printers.length === 0 ? (
+              <option value={prefs.labelPrinter}>
+                {prefs.labelPrinter || 'Waiting for printer list from office-pc…'}
+              </option>
+            ) : (
+              printers.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.is_label_printer ? '[LBL] ' : ''}
+                  {p.name}
+                  {p.default ? ' (Default)' : ''}
+                </option>
+              ))
+            )}
+          </select>
+          {showLabelAdv && renderAdvancedPanel('label')}
+        </div>
+
+        {/* Invoice Printer Card */}
+        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-200 text-[10px]">
+                INVOICES
+              </span>
+              <span className="text-slate-500 font-normal">Printer</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowInvoiceAdv((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700 hover:text-indigo-900 cursor-pointer"
+            >
+              <Settings2 className="w-3 h-3" />
+              {showInvoiceAdv ? 'Hide Advanced' : 'Advanced Settings'}
+            </button>
+          </div>
+          <select
+            value={prefs.invoicePrinter}
+            onChange={(e) => setPrefs((p) => ({ ...p, invoicePrinter: e.target.value }))}
+            className="mt-1.5 w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-slate-800"
+          >
+            {printers.length === 0 ? (
+              <option value={prefs.invoicePrinter}>
+                {prefs.invoicePrinter || 'Waiting for printer list from office-pc…'}
+              </option>
+            ) : (
+              printers.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.is_label_printer ? '[LBL] ' : ''}
+                  {p.name}
+                  {p.default ? ' (Default)' : ''}
+                </option>
+              ))
+            )}
+          </select>
+          {showInvoiceAdv && renderAdvancedPanel('invoice')}
         </div>
       </div>
 
@@ -250,23 +547,25 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             onClick={() =>
               setSelectedIds(items.filter((i) => i.channel === 'FLEX').map((i) => i.id))
             }
-            className="px-2 py-0.5 rounded-md border border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100"
+            className="px-2 py-1 rounded-md border border-orange-200 bg-orange-50 text-orange-800 font-medium hover:bg-orange-100 cursor-pointer"
           >
             Select Flex
           </button>
           <button
             type="button"
             onClick={() =>
-              setSelectedIds(items.filter((i) => i.channel !== 'FLEX').map((i) => i.id))
+              setSelectedIds(
+                items.filter((i) => ['DF', 'FC', 'FK', 'OTHER'].includes(i.channel)).map((i) => i.id)
+              )
             }
-            className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+            className="px-2 py-1 rounded-md border border-amber-200 bg-amber-50 text-amber-800 font-medium hover:bg-amber-100 cursor-pointer"
           >
             Select Other
           </button>
           <button
             type="button"
             onClick={() => setSelectedIds(items.map((i) => i.id))}
-            className="px-2 py-0.5 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50"
+            className="px-2 py-1 rounded-md border border-slate-200 text-slate-700 font-medium hover:bg-slate-50 cursor-pointer"
           >
             Select All
           </button>
@@ -274,7 +573,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             <button
               type="button"
               onClick={() => setSelectedIds([])}
-              className="px-2 py-0.5 rounded-md text-slate-500 hover:text-slate-800"
+              className="px-2 py-1 rounded-md text-slate-500 hover:text-slate-800 cursor-pointer"
             >
               Clear ({selectedIds.length})
             </button>
@@ -282,11 +581,11 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
         </div>
       )}
 
-      {/* Items List */}
+      {/* Item List */}
       {items.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-4 text-center text-xs text-slate-500">
-          {manifest
-            ? 'TO_PRINT folder is empty for this date. Manual prints/deletes are auto-detected within ~30s.'
+        <div className="text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-lg px-3 py-4 text-center">
+          {manifest?.scanned_at
+            ? 'TO_PRINT\\ is empty for this date. Any manual deletions or moves reflect here within ~30s.'
             : 'Waiting for first folder scan from office-pc… click Refresh Folder.'}
         </div>
       ) : (
@@ -330,10 +629,20 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
+                    title="1-click Print (Labels + Invoices)"
+                    disabled={busyAction !== null}
+                    onClick={() => runQueueAction('print', rowFiles)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 text-white text-[11px] font-medium hover:bg-slate-900 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Printer className="w-3 h-3" />
+                    Print
+                  </button>
+                  <button
+                    type="button"
                     title="Mark Printed (move to PRINTED\)"
                     disabled={busyAction !== null}
                     onClick={() => runQueueAction('mark_printed', rowFiles)}
-                    className="p-1.5 rounded-md border border-emerald-200 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
+                    className="p-1.5 rounded-md border border-emerald-200 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
                   </button>
@@ -346,7 +655,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                         confirmText: `Remove ${item.channel} ${item.code || item.time} from TO_PRINT\\? (Moved safely to _archive\\deleted_from_portal\\)`,
                       })
                     }
-                    className="p-1.5 rounded-md border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-40"
+                    className="p-1.5 rounded-md border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -359,60 +668,50 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
 
       {/* Bulk Action Bar */}
       {selectedIds.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs">
-          <div className="flex items-center gap-1.5 text-slate-700 font-medium">
-            <Files className="w-3.5 h-3.5 text-indigo-600" />
-            Selected: {selectedIds.length} item(s) · {selectedLabels} label(s)
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/80 border border-indigo-200 rounded-lg px-3 py-2 text-xs">
+          <div className="flex items-center gap-2 text-indigo-900 font-medium">
+            <Files className="w-4 h-4 text-indigo-600" />
+            <span>
+              Selected: {selectedItems.length} item(s) · {selectedLabels} label(s)
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {selectedIds.length >= 2 && (
+            {selectedItems.length >= 2 && (
               <button
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => runQueueAction('merge', selectedFiles)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
               >
-                {busyAction === 'merge' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Merge className="w-3.5 h-3.5" />}
-                Merge Selected
+                {busyAction === 'merge' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Merge className="w-3.5 h-3.5" />
+                )}
+                Merge Selected ({selectedItems.length})
               </button>
-            )}
-
-            {printers.length > 0 && (
-              <select
-                value={selectedPrinter}
-                onChange={(e) => setSelectedPrinter(e.target.value)}
-                className="text-xs border border-slate-200 rounded-lg px-2 py-1 bg-white text-slate-700 max-w-[180px]"
-              >
-                {printers.map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.is_label_printer ? '[LBL] ' : ''}
-                    {p.name}
-                  </option>
-                ))}
-              </select>
             )}
 
             <button
               type="button"
               disabled={busyAction !== null}
-              onClick={() =>
-                runQueueAction('print', selectedFiles, {
-                  printer: selectedPrinter,
-                  confirmText: `Send ${selectedFiles.length} PDF(s) to printer "${selectedPrinter || 'default'}"?`,
-                })
-              }
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 text-white font-medium hover:bg-slate-900 disabled:opacity-50"
+              onClick={() => runQueueAction('print', selectedFiles)}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-900 text-white font-semibold hover:bg-black disabled:opacity-50 cursor-pointer"
             >
-              {busyAction === 'print' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Printer className="w-3.5 h-3.5" />}
-              Print
+              {busyAction === 'print' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Printer className="w-3.5 h-3.5" />
+              )}
+              Print Selected ({selectedItems.length})
             </button>
 
             <button
               type="button"
               disabled={busyAction !== null}
               onClick={() => runQueueAction('mark_printed', selectedFiles)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 font-medium hover:bg-emerald-100 disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 font-medium hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               Mark Printed
@@ -426,7 +725,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                   confirmText: `Remove ${selectedFiles.length} PDF(s) from TO_PRINT\\? (Recoverable in _archive\\deleted_from_portal\\)`,
                 })
               }
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-medium hover:bg-rose-100 disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-medium hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Delete

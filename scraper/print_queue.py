@@ -517,41 +517,197 @@ def delete_print_items(date_str: str, files: list[str]) -> dict[str, Any]:
     return {"action": "delete", "date": d, "deleted": deleted}
 
 
-def print_items_on_pc(date_str: str, files: list[str], printer_name: str = "") -> dict[str, Any]:
-    """Send selected PDFs to a Windows printer (Adobe Acrobat `/t`) and keep manifest synced."""
+def _find_sumatra_pdf() -> Path | None:
+    """Return SumatraPDF path if installed (supports full CLI scaling/copies/duplex/paper)."""
+    candidates = [
+        Path(r"C:\Program Files\SumatraPDF\SumatraPDF.exe"),
+        Path(r"C:\Program Files (x86)\SumatraPDF\SumatraPDF.exe"),
+        Path(os.environ.get("LOCALAPPDATA", "")) / "SumatraPDF" / "SumatraPDF.exe",
+    ]
+    for c in candidates:
+        if c and c.is_file():
+            return c
+    which = shutil.which("SumatraPDF")
+    return Path(which) if which else None
+
+
+def _build_sumatra_settings(opts: dict[str, Any] | None) -> str:
+    """Build SumatraPDF `-print-settings` string from UI advanced printer options."""
+    if not isinstance(opts, dict):
+        return "fit"
+    tokens: list[str] = []
+    try:
+        copies = max(1, min(20, int(opts.get("copies") or 1)))
+    except Exception:
+        copies = 1
+    if copies > 1:
+        tokens.append(f"{copies}x")
+
+    scaling = str(opts.get("scaling") or "fit").strip().lower()
+    if scaling in ("fit", "shrink", "noscale"):
+        tokens.append(scaling)
+    else:
+        tokens.append("fit")
+
+    orient = str(opts.get("orientation") or "auto").strip().lower()
+    if orient in ("portrait", "landscape"):
+        tokens.append(orient)
+
+    duplex = str(opts.get("duplex") or "").strip().lower()
+    if duplex in ("simplex", "duplexlong", "duplexshort"):
+        tokens.append(duplex)
+
+    paper = str(opts.get("paper") or "").strip()
+    if paper and paper.lower() != "auto" and re.match(r"^[A-Za-z0-9x.-]{1,16}$", paper):
+        tokens.append(f"paper={paper}")
+
+    return ",".join(tokens) or "fit"
+
+
+def open_printer_preferences(printer_name: str) -> dict[str, Any]:
+    """Open native Windows Printing Preferences dialog on office-pc for the chosen printer."""
     if os.name != "nt":
-        raise RuntimeError("Direct printing is only supported on Windows office-pc.")
-    d = (date_str or today_ist_str()).strip()
-    tp_dir, _, _ = _get_day_dirs(d)
+        raise RuntimeError("Windows printer preferences are only available on office-pc.")
     printers = _list_windows_printers()
     valid_names = {p["name"] for p in printers}
     chosen = (printer_name or "").strip()
-    if chosen and chosen not in valid_names:
+    if not chosen or chosen not in valid_names:
         raise ValueError(f"Unknown printer: {chosen!r}")
-    if not chosen:
-        chosen = next((p["name"] for p in printers if p.get("default")), "")
-    if not chosen:
-        raise RuntimeError("No printer selected and no default printer available.")
+    subprocess.Popen(
+        ["rundll32", "printui.dll,PrintUIEntry", "/e", "/n", chosen],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return {"action": "printer_prefs", "printer": chosen, "opened": True}
 
+
+def print_items_on_pc(
+    date_str: str,
+    files: list[str],
+    printer_name: str = "",
+    *,
+    label_printer: str = "",
+    invoice_printer: str = "",
+    label_settings: dict[str, Any] | None = None,
+    invoice_settings: dict[str, Any] | None = None,
+    auto_move_printed: bool = True,
+) -> dict[str, Any]:
+    """
+    Send selected PDFs to their dedicated Windows printers (Labels -> label_printer,
+    Invoices -> invoice_printer). Uses SumatraPDF when installed (applies advanced CLI
+    settings & waits cleanly); otherwise falls back to Adobe Acrobat `/N /T`.
+    When `auto_move_printed` is True, moves successfully spooled PDFs to `PRINTED/`.
+    """
+    import time
+
+    if os.name != "nt":
+        raise RuntimeError("Direct printing is only supported on Windows office-pc.")
+    d = (date_str or today_ist_str()).strip()
+    tp_dir, pr_dir, _ = _get_day_dirs(d)
+    printers = _list_windows_printers()
+    valid_names = {p["name"] for p in printers}
+    default_printer = next((p["name"] for p in printers if p.get("default")), "")
+    fallback = (printer_name or "").strip() or default_printer
+
+    def _pick_printer(preferred: str, kind: str) -> str:
+        name = (preferred or "").strip() or fallback
+        if not name:
+            raise RuntimeError(f"No {kind} printer selected and no default printer available.")
+        if name not in valid_names:
+            raise ValueError(f"Unknown {kind} printer: {name!r}")
+        return name
+
+    sumatra = _find_sumatra_pdf()
     acrobat = Path(r"C:\Program Files\Adobe\Acrobat DC\Acrobat\Acrobat.exe")
+    engine = "sumatra" if sumatra else ("acrobat" if acrobat.exists() else "shell")
+
     printed: list[str] = []
+    printed_paths: list[Path] = []
+    used_printers: dict[str, str] = {}
+    used_acrobat = False
+
     for fn in files:
         sp = _safe_resolve_pdf(tp_dir, fn)
         if sp is None:
             continue
-        if acrobat.exists():
-            subprocess.Popen(
-                [str(acrobat), "/N", "/T", str(sp), chosen],
+        meta = _parse_pdf_filename(sp.name)
+        kind = meta["kind"]
+        if kind == "invoices":
+            target_printer = _pick_printer(invoice_printer, "invoice")
+            opts = invoice_settings if isinstance(invoice_settings, dict) else {}
+        else:
+            target_printer = _pick_printer(label_printer, "label")
+            opts = label_settings if isinstance(label_settings, dict) else {}
+
+        try:
+            copies = max(1, min(20, int(opts.get("copies") or 1)))
+        except Exception:
+            copies = 1
+
+        if sumatra is not None:
+            psettings = _build_sumatra_settings(opts)
+            proc = subprocess.run(
+                [
+                    str(sumatra),
+                    "-print-to",
+                    target_printer,
+                    "-print-settings",
+                    psettings,
+                    "-silent",
+                    str(sp),
+                ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                timeout=60,
+                check=False,
             )
-            printed.append(sp.name)
+            if proc.returncode != 0:
+                raise RuntimeError(f"SumatraPDF returned exit code {proc.returncode} for {sp.name}")
+        elif acrobat.exists():
+            for _ in range(copies):
+                subprocess.Popen(
+                    [str(acrobat), "/N", "/T", str(sp), target_printer],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            used_acrobat = True
         else:
-            os.startfile(str(sp), "print")  # type: ignore[attr-defined]
-            printed.append(sp.name)
+            for _ in range(copies):
+                os.startfile(str(sp), "print")  # type: ignore[attr-defined]
+            used_acrobat = True
+
+        printed.append(sp.name)
+        printed_paths.append(sp)
+        used_printers[sp.name] = target_printer
+
+    moved: list[str] = []
+    if auto_move_printed and printed_paths:
+        # Give Acrobat / shell print handler time to read the PDFs before moving them out of TO_PRINT\
+        if used_acrobat:
+            time.sleep(8.0)
+        pr_dir.mkdir(parents=True, exist_ok=True)
+        hhmm = _now_ist().strftime("%H%M")
+        for sp in printed_paths:
+            if not sp.exists():
+                continue
+            dest = pr_dir / sp.name
+            if dest.exists():
+                dest = pr_dir / f"{sp.stem}_{hhmm}{sp.suffix}"
+            shutil.move(str(sp), str(dest))
+            moved.append(sp.name)
 
     sync_print_queue_manifest(d, force=True)
-    return {"action": "print", "date": d, "printer": chosen, "printed": printed}
+    return {
+        "action": "print",
+        "date": d,
+        "engine": engine,
+        "printer": fallback,
+        "label_printer": label_printer or fallback,
+        "invoice_printer": invoice_printer or fallback,
+        "used_printers": used_printers,
+        "printed": printed,
+        "auto_moved": moved,
+    }
 
 
 def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
@@ -559,6 +715,11 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
     date_str = str(params.get("date") or today_ist_str()).strip()
     files = [str(x) for x in (params.get("files") or []) if x]
     printer = str(params.get("printer") or "").strip()
+    label_printer = str(params.get("label_printer") or "").strip()
+    invoice_printer = str(params.get("invoice_printer") or "").strip()
+    label_settings = params.get("label_settings") if isinstance(params.get("label_settings"), dict) else None
+    invoice_settings = params.get("invoice_settings") if isinstance(params.get("invoice_settings"), dict) else None
+    auto_move_printed = params.get("auto_move_printed") is not False
 
     if action == "scan":
         res = sync_print_queue_manifest(date_str, force=True)
@@ -569,8 +730,19 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         return mark_printed_items(date_str, files)
     if action == "delete":
         return delete_print_items(date_str, files)
+    if action == "printer_prefs":
+        return open_printer_preferences(printer or label_printer or invoice_printer)
     if action == "print":
-        return print_items_on_pc(date_str, files, printer_name=printer)
+        return print_items_on_pc(
+            date_str,
+            files,
+            printer_name=printer,
+            label_printer=label_printer,
+            invoice_printer=invoice_printer,
+            label_settings=label_settings,
+            invoice_settings=invoice_settings,
+            auto_move_printed=auto_move_printed,
+        )
     raise ValueError(f"Unsupported print_action: {action!r}")
 
 

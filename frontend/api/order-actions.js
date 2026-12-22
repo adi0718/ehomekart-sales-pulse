@@ -597,7 +597,7 @@ export default async function handler(req, res) {
   const action = String(body.action || '').trim();
 
   if (action === 'print_queue') {
-    const allowedPrintActions = ['scan', 'merge', 'mark_printed', 'delete', 'print'];
+    const allowedPrintActions = ['scan', 'merge', 'mark_printed', 'delete', 'print', 'printer_prefs'];
     const printAction = String(body.print_action || 'scan').trim().toLowerCase();
     if (!allowedPrintActions.includes(printAction)) {
       return res.status(400).json({ error: `Invalid print_action: ${printAction}` });
@@ -609,10 +609,37 @@ export default async function handler(req, res) {
     const files = rawFiles
       .map((f) => String(f || '').trim())
       .filter((f) => f && safePdfRe.test(f));
-    if (printAction !== 'scan' && files.length === 0) {
+    const needsFiles = printAction !== 'scan' && printAction !== 'printer_prefs';
+    if (needsFiles && files.length === 0) {
       return res.status(400).json({ error: 'Select at least one valid PDF file.' });
     }
-    const printer = String(body.printer || '').trim().slice(0, 120);
+    const cleanPrinter = (v) => String(v || '').trim().slice(0, 120);
+    const cleanSettings = (raw) => {
+      if (!raw || typeof raw !== 'object') return undefined;
+      const copies = Math.max(1, Math.min(20, Number(raw.copies) || 1));
+      const scaling = ['fit', 'shrink', 'noscale'].includes(String(raw.scaling || '').toLowerCase())
+        ? String(raw.scaling).toLowerCase()
+        : 'fit';
+      const orientation = ['auto', 'portrait', 'landscape'].includes(String(raw.orientation || '').toLowerCase())
+        ? String(raw.orientation).toLowerCase()
+        : 'auto';
+      const duplex = ['simplex', 'duplexlong', 'duplexshort'].includes(String(raw.duplex || '').toLowerCase())
+        ? String(raw.duplex).toLowerCase()
+        : 'simplex';
+      const paper = /^[A-Za-z0-9x.-]{1,16}$/.test(String(raw.paper || '').trim())
+        ? String(raw.paper).trim()
+        : 'auto';
+      return { copies, scaling, orientation, duplex, paper };
+    };
+    const printer = cleanPrinter(body.printer);
+    const labelPrinter = cleanPrinter(body.label_printer);
+    const invoicePrinter = cleanPrinter(body.invoice_printer);
+    const labelSettings = cleanSettings(body.label_settings);
+    const invoiceSettings = cleanSettings(body.invoice_settings);
+    const autoMovePrinted = body.auto_move_printed !== false;
+    if (printAction === 'printer_prefs' && !printer && !labelPrinter && !invoicePrinter) {
+      return res.status(400).json({ error: 'Select a printer first.' });
+    }
     const job = await enqueueOpsJob(supabaseUrl, serviceKey, {
       type: 'scan',
       channel: 'print_queue',
@@ -621,6 +648,11 @@ export default async function handler(req, res) {
         date: dateStr,
         files,
         printer,
+        ...(labelPrinter ? { label_printer: labelPrinter } : {}),
+        ...(invoicePrinter ? { invoice_printer: invoicePrinter } : {}),
+        ...(labelSettings ? { label_settings: labelSettings } : {}),
+        ...(invoiceSettings ? { invoice_settings: invoiceSettings } : {}),
+        auto_move_printed: autoMovePrinted,
       },
       priority: 95,
       requested_by: auth.email || '',
@@ -632,6 +664,10 @@ export default async function handler(req, res) {
       message:
         printAction === 'scan'
           ? 'Folder scan queued on office-pc.'
+          : printAction === 'printer_prefs'
+          ? `Opening Windows preferences for "${printer || labelPrinter || invoicePrinter}" on office-pc.`
+          : printAction === 'print'
+          ? `Printing ${files.length} PDF(s) on office-pc${autoMovePrinted ? ' (auto-moving to PRINTED\\)' : ''}…`
           : `Print queue '${printAction}' (${files.length} file${files.length === 1 ? '' : 's'}) queued on office-pc.`,
     });
   }
