@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -70,6 +71,7 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
         last_page_info: dict[str, Any] = {}
         graphql_seen = [0]
         fsg_rows_seen = [0]
+        seen_ops: list[str] = []
 
         def _is_shipment_graphql(resp: Any) -> bool:
             if "orchestrator/graphql" not in resp.url or resp.status != 200:
@@ -97,6 +99,16 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
         def on_response(resp: Any) -> None:
             if "orchestrator/graphql" in resp.url and resp.status == 200:
                 try:
+                    op_name = ""
+                    pd = resp.request.post_data or ""
+                    if "operationName" in pd:
+                        import json as _json
+                        try:
+                            op_name = str(_json.loads(pd).get("operationName") or "")
+                        except Exception:
+                            pass
+                    if op_name and op_name not in seen_ops and len(seen_ops) < 8:
+                        seen_ops.append(op_name)
                     data = resp.json()
                     fsg = (data.get("data") or {}).get("filteredShipmentGroups") or {}
                     if not fsg:
@@ -117,10 +129,14 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
 
         try:
             for idx, (tile_key, status_label) in enumerate(FLIPKART_TILES):
+                t_tile = time.time()
                 current_label = status_label
                 last_page_info.clear()
                 graphql_seen[0] = 0
                 fsg_rows_seen[0] = 0
+                seen_ops.clear()
+                did_reload = False
+                did_click = False
                 query = quote(f'{{"activeShipmentTile":"{tile_key}"}}')
                 url = f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={query}"
 
@@ -130,8 +146,11 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                 except Exception:
                     pass
                 page.wait_for_timeout(400)
+                t_goto = time.time() - t_tile
+                is_empty_after_goto = _tile_looks_empty()
 
-                if graphql_seen[0] == 0 and not _tile_looks_empty():
+                if graphql_seen[0] == 0 and not is_empty_after_goto:
+                    did_reload = True
                     try:
                         with page.expect_response(_is_shipment_graphql, timeout=6500):
                             page.reload(wait_until="domcontentloaded", timeout=60000)
@@ -142,12 +161,27 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                 if tile_key in {"pendingToAccept", "pendingToPack"} and fsg_rows_seen[0] == 0 and not _tile_looks_empty():
                     order_id_btn = page.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')").last
                     if order_id_btn.count() > 0 and order_id_btn.is_visible():
+                        did_click = True
                         try:
                             with page.expect_response(_is_shipment_graphql, timeout=4500):
                                 order_id_btn.click(force=True)
                         except Exception:
                             pass
                         page.wait_for_timeout(400)
+
+                snippet = ""
+                if graphql_seen[0] == 0:
+                    try:
+                        snippet = " ".join((page.locator("body").inner_text(timeout=800) or "").split())[:90]
+                    except Exception:
+                        pass
+                print(
+                    f"[FK_TILE] {tile_key} goto={t_goto:.1f}s total={time.time()-t_tile:.1f}s "
+                    f"gql={graphql_seen[0]} rows={fsg_rows_seen[0]} empty={is_empty_after_goto} "
+                    f"reload={did_reload} click={did_click} ops={seen_ops}"
+                    + (f" txt={snippet!r}" if snippet else ""),
+                    flush=True,
+                )
 
                 if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
                     relogin_ok, _ = try_auto_relogin(page, "flipkart")
