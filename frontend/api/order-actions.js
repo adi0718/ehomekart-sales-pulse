@@ -1007,22 +1007,25 @@ export default async function handler(req, res) {
         message: 'Office PC worker is offline. Activate & Process requires an online local worker.',
       });
     }
-    const { dates, future_date } = datesToArg(body.sellerflex_dates);
+    const rawDates = body.sellerflex_dates || body.dates;
+    const isDryRun = Boolean(body.dry_run);
+    const { dates, future_date } = datesToArg(rawDates);
     const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
       type: 'pick',
       channel: 'sellerflex',
       params: {
-        dry_run: false,
+        dry_run: isDryRun,
         dates,
         future_date,
-        include_prepull: Boolean(body.sellerflex_dates?.future),
-        notify: true,
-        chain_process: true,
+        include_prepull: Boolean(rawDates?.future),
+        notify: !isDryRun,
+        chain_process: !isDryRun,
         target_date: resolveDefaultTargetDateIst(body.target_date),
       },
-      priority: 100,
+      priority: isDryRun ? 80 : 100,
       requested_by: auth.email,
     });
+    const labelTxt = isDryRun ? 'Seller Flex Dry Run' : 'Activate & Process';
     return res.status(200).json({
       ok: true,
       mode: 'queue',
@@ -1034,8 +1037,8 @@ export default async function handler(req, res) {
       onlineWorkers: workerInfo.online.map((w) => w.host),
       dispatchedAt: new Date().toISOString(),
       message: q.deduped
-        ? `Already active: #${q.job.id} (${q.job.status}) for Activate & Process.`
-        : `Queued #${q.job.id} (Activate & Process), position ${q.position} (${hostSummary}).`,
+        ? `Already active: #${q.job.id} (${q.job.status}) for ${labelTxt}.`
+        : `Queued #${q.job.id} (${labelTxt}), position ${q.position} (${hostSummary}).`,
     });
   }
 

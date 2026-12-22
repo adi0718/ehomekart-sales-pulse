@@ -466,13 +466,33 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
         const apiCh = ch === 'FK' ? 'flipkart' : ch.toLowerCase();
         const picklistIds = Array.from(new Set(chOrders.map((o) => o.picklist_id).filter(Boolean)));
         const orderIds = Array.from(new Set(chOrders.map((o) => o.order_id).filter(Boolean)));
+        const todayIstStr = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+        let needToday = false;
+        let needTomorrow = false;
+        for (const o of chOrders) {
+          const refIso = o.cpt_at || o.order_date;
+          if (!refIso) {
+            needToday = true;
+            needTomorrow = true;
+            continue;
+          }
+          const dStr = new Date(new Date(refIso).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+          if (dStr <= todayIstStr) needToday = true;
+          else needTomorrow = true;
+        }
+        if (!needToday && !needTomorrow) {
+          needToday = true;
+          needTomorrow = true;
+        }
+        const dateFlags = { today: needToday, tomorrow: needTomorrow, future: false };
         const resp = await fetch('/api/order-actions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
           body: JSON.stringify({
             action: apiCh === 'flex' ? 'flex_chain' : 'oms_process',
             channel: apiCh,
-            dates: { today: true, tomorrow: true, future: false },
+            dates: dateFlags,
+            sellerflex_dates: dateFlags,
             batch_name: picklistIds[0] || undefined,
             order_ids: orderIds,
             dry_run: dryRun,
