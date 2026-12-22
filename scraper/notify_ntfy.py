@@ -375,20 +375,25 @@ def _render_png_with_pillow(
 
 
 def _load_ntfy_config(level: str = "routine") -> tuple[str, str, str]:
-    """Load (topic, server, token) for level ('routine'|'alert'|'urgent') with safe fallback to NTFY_TOPIC."""
+    """Load (topic, server, token) for level ('routine'|'alert'|'urgent').
+
+    Priority: exact level-specific env var -> Supabase `ntfy_config.json` -> fallback `NTFY_TOPIC`.
+    """
     base_topic = os.getenv("NTFY_TOPIC", "").strip()
     server = os.getenv("NTFY_SERVER", "https://ntfy.sh").strip().rstrip("/")
     token = os.getenv("NTFY_TOKEN", "").strip()
     lvl = (level or "routine").strip().lower()
+    exact_env = ""
     if lvl == "urgent":
-        topic = os.getenv("NTFY_TOPIC_URGENT", "").strip() or os.getenv("NTFY_TOPIC_ALERTS", "").strip() or base_topic
+        exact_env = os.getenv("NTFY_TOPIC_URGENT", "").strip()
     elif lvl == "alert":
-        topic = os.getenv("NTFY_TOPIC_ALERTS", "").strip() or base_topic
+        exact_env = os.getenv("NTFY_TOPIC_ALERTS", "").strip()
     else:
-        topic = base_topic
-    if topic:
-        return topic, server, token
+        exact_env = base_topic
+    if exact_env:
+        return exact_env, server, token
 
+    topic = ""
     supa_url = os.getenv("SUPABASE_URL", "").strip()
     supa_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if supa_url and supa_key:
@@ -410,7 +415,9 @@ def _load_ntfy_config(level: str = "routine") -> tuple[str, str, str]:
                 token = str(cfg["token"]).strip()
         except Exception:
             pass
-    return topic, server, token
+    if not topic:
+        topic = os.getenv("NTFY_TOPIC_ALERTS", "").strip() if lvl == "urgent" else ""
+    return (topic or base_topic), server, token
 
 
 _NTFY_DEDUPE_CACHE: dict[str, float] = {}
