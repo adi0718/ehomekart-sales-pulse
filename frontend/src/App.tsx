@@ -502,18 +502,6 @@ export function App() {
     }
   }, [session, demoMode, fetchAccessAndProfits]);
 
-  if (!authChecked) {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-xs text-slate-500">
-        Initializing eHomeKart Sales Pulse...
-      </div>
-    );
-  }
-
-  if (!demoMode && isSupabaseConfigured && !session) {
-    return <AuthGate onEnterDemoMode={() => setDemoMode(true)} externalError={authError} />;
-  }
-
   useEffect(() => {
     if (demoMode || !session?.access_token) return;
     let cancelled = false;
@@ -540,6 +528,18 @@ export function App() {
       window.clearInterval(timer);
     };
   }, [demoMode, session?.access_token]);
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-xs text-slate-500">
+        Initializing eHomeKart Sales Pulse...
+      </div>
+    );
+  }
+
+  if (!demoMode && isSupabaseConfigured && !session) {
+    return <AuthGate onEnterDemoMode={() => setDemoMode(true)} externalError={authError} />;
+  }
 
   const pendingAccessCount = accessRequests.filter((r) => r.status === 'pending').length;
   const canViewProfit = (demoMode || isOwner) && profitUnlocked;
