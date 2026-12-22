@@ -82,7 +82,13 @@ function summarizeRunResult(job: OpsJob, run: OpsRun | undefined): string {
   if (run?.current_step) parts.push(run.current_step);
   if (typeof prog.ready === 'number') parts.push(`Ready ${prog.ready}`);
   if (typeof prog.packed === 'number') parts.push(`Packed ${prog.packed}`);
-  if (typeof prog.new === 'number' && prog.new > 0) parts.push(`New ${prog.new} stuck`);
+  if (
+    (job.status === 'partial' || job.status === 'error') &&
+    typeof prog.new === 'number' &&
+    prog.new > 0
+  ) {
+    parts.push(`New ${prog.new} stuck`);
+  }
   if (job.status === 'partial') {
     if (job.params?.pending_sync) {
       const attempt = Number(job.params?.retry_attempt || 1);
