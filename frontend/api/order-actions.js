@@ -669,9 +669,6 @@ export default async function handler(req, res) {
     }
 
     if (op === 'retry') {
-      if (!auth.isOwner) {
-        return res.status(403).json({ error: 'Only the account owner can retry order dispatch jobs.' });
-      }
       const chRaw = String(item.channel || '').toLowerCase();
       const ch = chRaw.includes('flex') && !chRaw.includes('sellerflex')
         ? 'flex'
@@ -756,9 +753,6 @@ export default async function handler(req, res) {
   }
 
   if (action === 'flex_chain') {
-    if (!auth.isOwner) {
-      return res.status(403).json({ error: 'Only the account owner can run Activate & Process.' });
-    }
     if (!useQueue) {
       return res.status(503).json({
         error: 'WORKER_OFFLINE',
@@ -919,9 +913,6 @@ export default async function handler(req, res) {
 
   if (action === 'sellerflex_activate' || action === 'sellerflex_inspect') {
     const isDry = action === 'sellerflex_inspect';
-    if (!isDry && !auth.isOwner) {
-      return res.status(403).json({ error: 'Only the account owner can activate live Seller Flex picklists.' });
-    }
     const { dates, future_date } = datesToArg(body.sellerflex_dates);
     if (useQueue) {
       const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
@@ -1027,9 +1018,6 @@ export default async function handler(req, res) {
     validateFutureDate(future_date);
     const batchId = validateBatchId(body.batch_id);
     const isDry = Boolean(body.dry_run);
-    if (!isDry && !auth.isOwner) {
-      return res.status(403).json({ error: 'Only the account owner can run live order processing.' });
-    }
     const chLabel = { flex: 'Amazon Flex', df: 'Amazon DF', fc: 'FirstCry', flipkart: 'Flipkart', all: 'All Channels' }[channel];
     if (useQueue) {
       const q = await enqueueOpsJob(supabaseUrl, serviceKey, {

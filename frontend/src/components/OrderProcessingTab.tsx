@@ -273,7 +273,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [opsSnapshotUpdatedAt, setOpsSnapshotUpdatedAt] = useState<number | null>(null);
   const opsFetchSeqRef = useRef<number>(0);
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
-  const [isOwner, setIsOwner] = useState<boolean>(true);
   const [trackedJobId, setTrackedJobId] = useState<number | null>(null);
   const [busyCancelId, setBusyCancelId] = useState<number | null>(null);
   const [busyAttentionId, setBusyAttentionId] = useState<number | null>(null);
@@ -301,7 +300,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         setDirtySchedule(false);
       }
       if (typeof data?.hasGithubPat === 'boolean') setHasGithubPat(data.hasGithubPat);
-      if (typeof data?.isOwner === 'boolean') setIsOwner(data.isOwner);
     } catch {
       // ignore blip
     }
@@ -1329,48 +1327,44 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               <span>{busyAction === 'sellerflex_inspect' ? 'Syncing Flex...' : 'Dry Run (Sync Counts)'}</span>
             </button>
             {/* Confirmed Live Action: Activate Picklist */}
-            {isOwner && (
-              <>
-                <button
-                  type="button"
-                  disabled={
-                    busyAction !== null ||
-                    !canDispatch ||
-                    activeSfJob !== null ||
-                    (!config.sellerflex_dates.today &&
-                      !config.sellerflex_dates.tomorrow &&
-                      !config.sellerflex_dates.future)
-                  }
-                  onClick={() => setPendingConfirm({ kind: 'activate_sf' })}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  <span>
-                    {busyAction === 'sellerflex_activate'
-                      ? 'Activating...'
-                      : `Activate Picklist${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    busyAction !== null ||
-                    !canDispatch ||
-                    activeSfJob !== null ||
-                    (!config.sellerflex_dates.today &&
-                      !config.sellerflex_dates.tomorrow &&
-                      !config.sellerflex_dates.future)
-                  }
-                  onClick={() => setPendingConfirm({ kind: 'activate_chain' })}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  <span>
-                    {busyAction === 'flex_chain' ? 'Queueing...' : 'Activate & Process'}
-                  </span>
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              disabled={
+                busyAction !== null ||
+                !canDispatch ||
+                activeSfJob !== null ||
+                (!config.sellerflex_dates.today &&
+                  !config.sellerflex_dates.tomorrow &&
+                  !config.sellerflex_dates.future)
+              }
+              onClick={() => setPendingConfirm({ kind: 'activate_sf' })}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>
+                {busyAction === 'sellerflex_activate'
+                  ? 'Activating...'
+                  : `Activate Picklist${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={
+                busyAction !== null ||
+                !canDispatch ||
+                activeSfJob !== null ||
+                (!config.sellerflex_dates.today &&
+                  !config.sellerflex_dates.tomorrow &&
+                  !config.sellerflex_dates.future)
+              }
+              onClick={() => setPendingConfirm({ kind: 'activate_chain' })}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>
+                {busyAction === 'flex_chain' ? 'Queueing...' : 'Activate & Process'}
+              </span>
+            </button>
           </div>
         </div>
       </section>
@@ -1559,20 +1553,18 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     </div>
                   )}
 
-                  {isOwner && (
-                    <button
-                      type="button"
-                      disabled={isChBusy}
-                      onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
-                      className={`w-full min-h-[40px] rounded-lg px-3 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors ${meta.btnCls}`}
-                    >
-                      {liveInfo.activeJob
-                        ? liveInfo.stateLabel
-                        : busyAction === procBusyKey
-                        ? 'Queuing...'
-                        : `Process ${meta.short} Now`}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={isChBusy}
+                    onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
+                    className={`w-full min-h-[40px] rounded-lg px-3 py-2 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors ${meta.btnCls}`}
+                  >
+                    {liveInfo.activeJob
+                      ? liveInfo.stateLabel
+                      : busyAction === procBusyKey
+                      ? 'Queuing...'
+                      : `Process ${meta.short} Now`}
+                  </button>
                   <button
                     type="button"
                     disabled={isChBusy}
