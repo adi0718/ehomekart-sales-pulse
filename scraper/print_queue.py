@@ -34,7 +34,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 DAILY_SLIPS_ROOT = Path(
     os.getenv("DAILY_PACKING_SLIPS_ROOT", r"G:\My Drive\ORDERS\DAILY_PACKING_SLIPS")
 )
-SAFE_PDF_RE = re.compile(r"^[A-Za-z0-9._-]+\.pdf$", re.I)
+SAFE_PDF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.pdf$", re.I)
 
 _CHANNEL_PREFIX = {
     "flex": "FLEX",
@@ -58,6 +58,37 @@ def _now_ist() -> datetime:
 
 def today_ist_str() -> str:
     return _now_ist().strftime("%Y-%m-%d")
+
+
+def has_already_dispatched_artifact(
+    date_str: str,
+    channel: str,
+    batch_or_picklist_id: str,
+    *,
+    root_dir: Path | None = None,
+) -> list[str]:
+    """Idempotent dispatch guard (#19): return matching PDF filenames already in TO_PRINT or PRINTED."""
+    ch_code = channel_code_from_text(channel)
+    short_id = short_batch_code(batch_or_picklist_id, ch_code).lower()
+    raw_id = re.sub(r"[^a-z0-9]+", "", str(batch_or_picklist_id or "").lower())
+    if not short_id and not raw_id:
+        return []
+    base_root = root_dir or DAILY_SLIPS_ROOT
+    day_dir = base_root / str(date_str)
+    hits: list[str] = []
+    for sub in ("TO_PRINT", "PRINTED"):
+        d = day_dir / sub
+        if not d.exists():
+            continue
+        for p in d.iterdir():
+            if not p.is_file() or not SAFE_PDF_RE.match(p.name):
+                continue
+            low = p.name.lower()
+            if not low.startswith(f"{ch_code.lower()}_"):
+                continue
+            if (short_id and f"_{short_id}" in low) or (len(raw_id) >= 4 and raw_id[-4:] in low):
+                hits.append(f"{sub}/{p.name}")
+    return sorted(hits)
 
 
 def _fitz_mod():

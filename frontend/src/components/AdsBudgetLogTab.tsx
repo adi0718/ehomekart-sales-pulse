@@ -128,10 +128,10 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       return;
     }
     if (mode === 'reset') {
-      const confirmed = window.confirm(
-        `Run Midnight Reset right now? This will set ALL Enabled Amazon Ads campaigns to ₹${adsCfg.reset_budget} immediately.`
+      const typed = window.prompt(
+        `SAFETY CHECK: Type RESET to set ALL Enabled Amazon Ads campaigns to ₹${adsCfg.reset_budget} right now.`
       );
-      if (!confirmed) return;
+      if ((typed || '').trim() !== 'RESET') return;
     }
     const maxIdBefore = logs.reduce((m, l) => Math.max(m, l.id || 0), 0);
     const labelMap = {

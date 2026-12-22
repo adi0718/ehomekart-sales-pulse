@@ -1,0 +1,114 @@
+"""Lightweight regression suite for eHomeKart Sales Pulse hardening & pure logic (#14)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRAPER_DIR = REPO_ROOT / "scraper"
+if str(SCRAPER_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRAPER_DIR))
+
+import notify_ntfy  # noqa: E402
+import print_queue  # noqa: E402
+import sla_monitor  # noqa: E402
+
+
+class TestPrintSafety(unittest.TestCase):
+    def test_safe_pdf_regex_allows_normal_names(self) -> None:
+        self.assertRegex("FLEX_1435_Labels3_P8596.pdf", print_queue.SAFE_PDF_RE)
+        self.assertRegex("DF_1320_Invoices4_B12.pdf", print_queue.SAFE_PDF_RE)
+
+    def test_safe_pdf_regex_blocks_traversal_and_flags(self) -> None:
+        for bad in (
+            "../secret.pdf",
+            "..\\secret.pdf",
+            "-print-to.pdf",
+            ".hidden.pdf",
+            "foo;rm.pdf",
+            "foo bar.pdf",
+            "notes.txt",
+        ):
+            self.assertNotRegex(bad, print_queue.SAFE_PDF_RE, f"should reject {bad!r}")
+
+
+class TestNtfyScrubber(unittest.TestCase):
+    def test_strips_pii_and_currency_preserves_order_id(self) -> None:
+        raw = "Buyer test@example.com +91 9876543210 total Rs. 1,234.50 and ₹999 order AMZ123"
+        cleaned = notify_ntfy._scrub_ntfy_text(raw)
+        self.assertNotIn("example.com", cleaned)
+        self.assertNotIn("9876543210", cleaned)
+        self.assertNotIn("1,234", cleaned)
+        self.assertNotIn("999", cleaned)
+        self.assertIn("AMZ123", cleaned)
+
+
+class TestSlaParsing(unittest.TestCase):
+    def test_parse_cpt_datetime_formats(self) -> None:
+        dt1 = sla_monitor.parse_cpt_datetime("December 22, 2026 02:00:00 PM in 41 minutes")
+        self.assertIsNotNone(dt1)
+        assert dt1 is not None
+        self.assertEqual((dt1.year, dt1.month, dt1.day, dt1.hour, dt1.minute), (2026, 12, 22, 14, 0))
+
+        dt2 = sla_monitor.parse_cpt_datetime("2026-12-22 09:30")
+        self.assertIsNotNone(dt2)
+        assert dt2 is not None
+        self.assertEqual((dt2.hour, dt2.minute), (9, 30))
+
+        self.assertIsNone(sla_monitor.parse_cpt_datetime(""))
+
+
+class TestApiHardeningStatic(unittest.TestCase):
+    def test_access_request_has_ip_cap_and_24h_ttl(self) -> None:
+        src = (REPO_ROOT / "frontend" / "api" / "access-request.js").read_text(encoding="utf-8")
+        self.assertIn("ipRecentCount", src)
+        self.assertIn("nonce", src)
+        self.assertIn("24 * 3600", src)
+
+    def test_amazon_session_checks_consumed_and_expiry(self) -> None:
+        src = (REPO_ROOT / "frontend" / "api" / "amazon-session.js").read_text(encoding="utf-8")
+        self.assertIn("consumed", src)
+        self.assertIn("isUnexpired", src)
+
+    def test_order_actions_has_per_user_enqueue_rate_limit(self) -> None:
+        src = (REPO_ROOT / "frontend" / "api" / "order-actions.js").read_text(encoding="utf-8")
+        self.assertIn("checkUserEnqueueRate", src)
+
+    def test_workflows_pinned_to_commit_shas(self) -> None:
+        for wf in (REPO_ROOT / ".github" / "workflows").glob("*.yml"):
+            text = wf.read_text(encoding="utf-8")
+            self.assertNotIn("actions/checkout@v4", text, wf.name)
+            self.assertNotIn("actions/setup-python@v5", text, wf.name)
+            self.assertNotIn("actions/cache@v4", text, wf.name)
+
+
+class TestIdempotentDispatch(unittest.TestCase):
+    def test_detects_existing_to_print_and_printed_pdfs(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            to_print = root / "2026-12-23" / "TO_PRINT"
+            printed = root / "2026-12-23" / "PRINTED"
+            to_print.mkdir(parents=True)
+            printed.mkdir(parents=True)
+            (to_print / "FLEX_1435_Labels3_P8596.pdf").write_bytes(b"%PDF")
+            (printed / "FLEX_1100_Labels2_P1234.pdf").write_bytes(b"%PDF")
+
+            self.assertEqual(
+                print_queue.has_already_dispatched_artifact("2026-12-23", "flex", "P1797932626448596", root_dir=root),
+                ["TO_PRINT/FLEX_1435_Labels3_P8596.pdf"],
+            )
+            self.assertEqual(
+                print_queue.has_already_dispatched_artifact("2026-12-23", "flex", "P1797932626441234", root_dir=root),
+                ["PRINTED/FLEX_1100_Labels2_P1234.pdf"],
+            )
+            self.assertEqual(
+                print_queue.has_already_dispatched_artifact("2026-12-23", "flex", "P1797932626449999", root_dir=root),
+                [],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

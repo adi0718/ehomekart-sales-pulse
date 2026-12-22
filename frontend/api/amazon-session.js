@@ -132,8 +132,16 @@ export default async function handler(req, res) {
     }
     const data = await readBucketJson(supabaseUrl, serviceKey, `relogin_active_${service}.json`, null);
     const expiresMs = data?.expires_at ? new Date(data.expires_at).getTime() : 0;
-    const isUnexpired = !data?.expires_at || (!Number.isNaN(expiresMs) && expiresMs > Date.now());
-    const active = Boolean(data?.active && data?.vnc_url && isUnexpired);
+    const isUnexpired = Boolean(data?.expires_at) && !Number.isNaN(expiresMs) && expiresMs > Date.now();
+    const notConsumed = data?.consumed !== true;
+    const active = Boolean(data?.active && data?.vnc_url && isUnexpired && notConsumed);
+    if (active && body?.consume === true) {
+      await writeBucketJson(supabaseUrl, serviceKey, `relogin_active_${service}.json`, {
+        ...data,
+        consumed: true,
+        consumed_at: new Date().toISOString(),
+      });
+    }
     return res.status(200).json({
       active,
       service,

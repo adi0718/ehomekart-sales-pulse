@@ -20,8 +20,9 @@ function escHtml(val) {
 }
 
 function signApprovalToken(email, secret) {
-  const exp = Date.now() + 7 * 24 * 3600 * 1000;
-  const payload = Buffer.from(JSON.stringify({ email, exp })).toString('base64url');
+  const exp = Date.now() + 24 * 3600 * 1000;
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = Buffer.from(JSON.stringify({ email, exp, nonce })).toString('base64url');
   const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
@@ -243,6 +244,18 @@ export default async function handler(req, res) {
     const reqData = await readBucketJson(supabaseUrl, serviceKey, ACCESS_REQUESTS_OBJECT, { requests: [] });
     const list = Array.isArray(reqData?.requests) ? reqData.requests : [];
     const oneHourAgo = Date.now() - 60 * 60 * 1000;
+    const clientIp = String(req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || '').split(',')[0].trim() || 'unknown';
+    const ipRecentCount = list.filter(
+      (r) =>
+        r.status === 'pending' &&
+        r.ip === clientIp &&
+        clientIp !== 'unknown' &&
+        r.requestedAt &&
+        new Date(r.requestedAt).getTime() >= oneHourAgo
+    ).length;
+    if (ipRecentCount >= 3) {
+      return res.status(429).json({ error: 'Too many access requests from this network. Try again later.' });
+    }
     const recentPendingCount = list.filter(
       (r) =>
         r.status === 'pending' &&
@@ -272,6 +285,7 @@ export default async function handler(req, res) {
       name,
       email,
       note,
+      ip: clientIp,
       status: 'pending',
       requestedAt: new Date().toISOString(),
     });

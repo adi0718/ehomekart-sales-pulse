@@ -1374,9 +1374,96 @@ def _planner_loop(host: str) -> None:
                 print(f"[planner:{host}] print_queue sync skipped ({pq_exc})", flush=True)
         if now_ep - last_cpt_sync >= 60.0:
             last_cpt_sync = now_ep
+            # Google Drive stall watchdog (#13)
+            try:
+                from print_queue import DAILY_SLIPS_ROOT
+                drive_ok = DAILY_SLIPS_ROOT.exists() and DAILY_SLIPS_ROOT.is_dir()
+                if drive_ok:
+                    _drive_stall_count = 0
+                else:
+                    _drive_stall_count = getattr(_planner_tick, "_drive_stall_count", 0) + 1
+                _planner_tick._drive_stall_count = _drive_stall_count  # type: ignore[attr-defined]
+                if _drive_stall_count >= 3:
+                    from notify_ntfy import send_ntfy_card
+                    send_ntfy_card(
+                        title="Google Drive Sync Unreachable",
+                        subtitle=f"DAILY_PACKING_SLIPS root unreachable for {_drive_stall_count} consecutive checks (~{_drive_stall_count}m).",
+                        status="error",
+                        level="alert",
+                        priority="high",
+                        dedupe_key="drive_stall_watchdog",
+                        dedupe_sec=1800,
+                    )
+            except Exception as drv_exc:
+                print(f"[planner:{host}] drive stall check skipped ({drv_exc})", flush=True)
             try:
                 from sla_monitor import sync_all_orders_cpt_feed, load_print_schedule
                 sync_all_orders_cpt_feed(fire_alarms=True)
+                # 07:30 AM IST dry-run portal-selector canary (#14)
+                now_ist_can = datetime.now(IST)
+                if now_ist_can.strftime("%H:%M") == "07:30":
+                    ckey = now_ist_can.strftime("%Y-%m-%d")
+                    if getattr(_planner_tick, "_last_canary_day", "") != ckey:
+                        _planner_tick._last_canary_day = ckey  # type: ignore[attr-defined]
+                        try:
+                            from portal_canary import run_portal_canary
+                            cres = run_portal_canary(notify=True, notify_ok=False)
+                            print(f"[planner:{host}] 07:30 canary ok={cres.get('ok')} issues={len(cres.get('issues') or [])}", flush=True)
+                        except Exception as can_exc:
+                            print(f"[planner:{host}] 07:30 canary skipped ({can_exc})", flush=True)
+                # 00:45 IST missed Midnight Reset watchdog (#18)
+                if now_ist_can.strftime("%H:%M") == "00:45":
+                    rkey = now_ist_can.strftime("%Y-%m-%d")
+                    if getattr(_planner_tick, "_last_reset_check_day", "") != rkey:
+                        _planner_tick._last_reset_check_day = rkey  # type: ignore[attr-defined]
+                        try:
+                            day_start_utc = now_ist_can.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+                            chk = (
+                                client.table("ads_budget_logs")
+                                .select("id")
+                                .eq("mode", "reset")
+                                .eq("status", "success")
+                                .eq("dry_run", False)
+                                .gte("run_at", day_start_utc)
+                                .limit(1)
+                                .execute()
+                            )
+                            if not (chk.data or []):
+                                from notify_ntfy import send_ntfy_card
+                                send_ntfy_card(
+                                    title=f"URGENT: Missed Midnight Ads Reset ({rkey})",
+                                    subtitle="No successful reset logged between 00:00 and 00:45 IST.",
+                                    status="error",
+                                    level="urgent",
+                                    priority="max",
+                                    dedupe_key=f"missed_reset|{rkey}",
+                                    dedupe_sec=3600,
+                                )
+                        except Exception as mr_exc:
+                            print(f"[planner:{host}] missed reset check skipped ({mr_exc})", flush=True)
+                # 19:30 IST Day-Close summary notification (#18)
+                if now_ist_can.strftime("%H:%M") == "19:30":
+                    dkey = now_ist_can.strftime("%Y-%m-%d")
+                    if getattr(_planner_tick, "_last_dayclose_day", "") != dkey:
+                        _planner_tick._last_dayclose_day = dkey  # type: ignore[attr-defined]
+                        try:
+                            from print_queue import scan_print_queue
+                            pq = scan_print_queue(dkey)
+                            pending_files = len(pq.get("to_print") or [])
+                            printed_files = len(pq.get("printed") or [])
+                            from notify_ntfy import send_ntfy_card
+                            send_ntfy_card(
+                                title=f"Day-Close Summary ({dkey})",
+                                subtitle=f"TO_PRINT remaining: {pending_files} | PRINTED today: {printed_files}",
+                                status="warning" if pending_files > 0 else "success",
+                                level="ops",
+                                priority="default",
+                                metrics=[("Pending", str(pending_files)), ("Printed", str(printed_files))],
+                                dedupe_key=f"dayclose|{dkey}",
+                                dedupe_sec=3600,
+                            )
+                        except Exception as dc_exc:
+                            print(f"[planner:{host}] day-close summary skipped ({dc_exc})", flush=True)
                 psched = load_print_schedule()
                 if psched.get("enabled"):
                     now_ist_pa = datetime.now(IST)
@@ -1448,7 +1535,7 @@ def _lane_worker_loop(
             if now - last_reap_ts >= 60.0:
                 last_reap_ts = now
                 try:
-                    reap_res = client.rpc("reap_stale_ops_jobs", {"p_stale_sec": 600}).execute()
+                    reap_res = client.rpc("reap_stale_ops_jobs", {"p_stale_sec": 900}).execute()
                     reaped_cnt = int(reap_res.data or 0)
                     if reaped_cnt > 0:
                         with _LOG_LOCK:

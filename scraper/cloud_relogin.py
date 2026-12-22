@@ -163,7 +163,8 @@ def main() -> None:
             "vnc_url": vnc_url,
             "vnc_pass": vnc_pass or "",
             "created_at": now_utc.isoformat(),
-            "expires_at": (now_utc + timedelta(seconds=timeout_sec)).isoformat(),
+            "expires_at": (now_utc + timedelta(seconds=min(int(timeout_sec or 600), 600))).isoformat(),
+            "consumed": False,
         },
     )
     row_id = _insert_waiting_log(client, service)

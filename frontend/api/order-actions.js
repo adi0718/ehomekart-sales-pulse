@@ -428,7 +428,25 @@ async function computeQueuePosition(supabaseUrl, serviceKey, jobId) {
   }
 }
 
+const ENQUEUE_RATE_MAP = new Map();
+
+function checkUserEnqueueRate(email, maxPerMin = 15) {
+  const key = String(email || 'anon').trim().toLowerCase();
+  const now = Date.now();
+  const cutoff = now - 60000;
+  const arr = (ENQUEUE_RATE_MAP.get(key) || []).filter((ts) => ts >= cutoff);
+  if (arr.length >= maxPerMin) return false;
+  arr.push(now);
+  ENQUEUE_RATE_MAP.set(key, arr);
+  return true;
+}
+
 async function enqueueOpsJob(supabaseUrl, serviceKey, { type, channel = '', params = {}, priority = 80, requested_by = '' }) {
+  if (!checkUserEnqueueRate(requested_by)) {
+    const err = new Error('Too many jobs queued in the last minute. Please wait a moment.');
+    err.http = 429;
+    throw err;
+  }
   const payload = {
     type,
     channel,

@@ -12,6 +12,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -423,6 +424,20 @@ def _load_ntfy_config(level: str = "routine") -> tuple[str, str, str]:
 _NTFY_DEDUPE_CACHE: dict[str, float] = {}
 
 
+_RE_CURRENCY = re.compile(r"(?:₹|Rs\.?|INR)\s*[\d,]+(?:\.\d{1,2})?", re.I)
+_RE_PHONE = re.compile(r"(?<!\d)(?:\+?91[\s-]?)?[6-9]\d{9}(?!\d)")
+_RE_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def _scrub_ntfy_text(text: str) -> str:
+    """Strip revenue amounts, phone numbers, and emails before pushing to public ntfy.sh."""
+    s = str(text or "")
+    s = _RE_EMAIL.sub("[redacted-email]", s)
+    s = _RE_PHONE.sub("[redacted-phone]", s)
+    s = _RE_CURRENCY.sub("[redacted-amt]", s)
+    return s
+
+
 def send_ntfy_card(
     *,
     title: str,
@@ -474,8 +489,11 @@ def send_ntfy_card(
     pal = STATUS_PALETTE.get(status, STATUS_PALETTE["info"])
     tags = "rotating_light,alarm_clock,warning" if eff_level == "urgent" else pal["tags"]
 
-    metrics_list = list(metrics)
-    rows_list = list(rows)
+    title = _scrub_ntfy_text(title)
+    subtitle = _scrub_ntfy_text(subtitle)
+    footer = _scrub_ntfy_text(footer)
+    metrics_list = [(_scrub_ntfy_text(k), _scrub_ntfy_text(v)) for k, v in metrics]
+    rows_list = [(_scrub_ntfy_text(a), _scrub_ntfy_text(b), _scrub_ntfy_text(c)) for a, b, c in rows]
     html_doc = _build_card_html(
         title=title,
         subtitle=subtitle,

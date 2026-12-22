@@ -1799,11 +1799,14 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   !config.sellerflex_dates.future)
               }
               onClick={() => setPendingConfirm({ kind: 'activate_chain' })}
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
+              title="Runs Seller Flex Activate → waits for OMSGuru → processes & saves PDFs (auto-retries up to 90m)"
             >
               <Play className="w-3.5 h-3.5" />
               <span>
-                {busyAction === 'flex_chain' ? 'Queueing...' : 'Activate & Process'}
+                {busyAction === 'flex_chain'
+                  ? 'Queueing...'
+                  : `Activate & Process${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
               </span>
             </button>
           </div>

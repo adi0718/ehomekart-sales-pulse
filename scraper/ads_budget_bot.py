@@ -207,15 +207,17 @@ def log_to_supabase(
             try:
                 from notify_ntfy import send_ntfy_card
 
+                is_urgent_reset = str(mode or "").strip().lower() == "reset"
                 send_ntfy_card(
                     title=f"Ads Bot Alert: {rule_label}",
                     subtitle=message[:180],
                     status="error",
+                    level="urgent" if is_urgent_reset else "alert",
                     metrics=[("Account", TARGET_ACCOUNT), ("Action", budget_action[:28])],
                     rows=[("Schedule", mode.upper(), "Failed"), ("Fix", "Phone Re-Login", "Tap to open")],
                     footer="Tap notification to re-login from mobile",
                     click_url="https://ehomekart-sales-pulse.vercel.app/",
-                    priority="high",
+                    priority="max" if is_urgent_reset else "high",
                 )
             except Exception as ntfy_exc:
                 print(f"Note: could not send Ads error ntfy alert: {ntfy_exc}")
