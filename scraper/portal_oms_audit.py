@@ -339,13 +339,26 @@ def _audit_flipkart(p: Any) -> dict[str, Any]:
             out["status"] = "session_expired"
             return out
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
-        oids = sorted({m.upper() for m in _RE_FK_OID.findall(body_txt)})
-        m_pend = re.search(r"Pending\s+Labels?\s*\n?\s*(\d+)|To\s+Pack\s*\n?\s*(\d+)", body_txt, re.I)
-        cnt = int((m_pend.group(1) or m_pend.group(2)) if m_pend else len(oids))
-        out["status"] = "ok"
-        out["unshipped_count"] = cnt
-        out["order_ids"] = oids[:50]
-        out["note"] = f"Pending={cnt}"
+        # Flipkart Forward Orders displays count ABOVE label: "0\nTo Accept", "0\nTo Pack", "24\nTo Dispatch"
+        m_acc = re.search(r"(\d+)\s*\n+\s*To\s+Accept\b", body_txt, re.I)
+        m_pack = re.search(r"(\d+)\s*\n+\s*To\s+Pack\b", body_txt, re.I)
+        m_disp = re.search(r"(\d+)\s*\n+\s*To\s+Dispatch\b", body_txt, re.I)
+        if m_acc or m_pack:
+            to_acc = int(m_acc.group(1)) if m_acc else 0
+            to_pack = int(m_pack.group(1)) if m_pack else 0
+            to_disp = int(m_disp.group(1)) if m_disp else 0
+            out["status"] = "ok"
+            out["unshipped_count"] = to_acc + to_pack
+            out["order_ids"] = []
+            out["note"] = f"ToAccept={to_acc}, ToPack={to_pack}, ToDispatch={to_disp}"
+        else:
+            oids = sorted({m.upper() for m in _RE_FK_OID.findall(body_txt)})
+            m_pend = re.search(r"Pending\s+Labels?\s*\n?\s*(\d+)|To\s+Pack\s*\n?\s*(\d+)", body_txt, re.I)
+            cnt = int((m_pend.group(1) or m_pend.group(2)) if m_pend else 0)
+            out["status"] = "ok"
+            out["unshipped_count"] = cnt
+            out["order_ids"] = oids[:50]
+            out["note"] = f"Pending={cnt}"
     except Exception as exc:
         out["note"] = str(exc)[:200]
     finally:
@@ -397,11 +410,13 @@ def run_portal_oms_audit(*, channels: list[str] | None = None, notify: bool = Tr
     mismatches = compare_portal_vs_oms(portal_results, oms_new, emitted_pdf_text=pdf_txt)
     mismatch_chs = {m["channel"] for m in mismatches}
 
-    # Auto-resolve cleared portal_oms_mismatch cards; record open card on active mismatches
+    # Auto-resolve cleared portal_oms_mismatch & session_expired cards; record open card on active mismatches
     for ch in wanted:
         pr = portal_results.get(ch) or {}
-        if pr.get("status") == "ok" and ch not in mismatch_chs:
-            resolve_attention(channel=ch, kinds=("portal_oms_mismatch",), resolved_by="auto_resolved:portal_audit")
+        if pr.get("status") == "ok":
+            resolve_attention(channel=ch, kinds=("session_expired",), resolved_by="auto_resolved:portal_audit")
+            if ch not in mismatch_chs:
+                resolve_attention(channel=ch, kinds=("portal_oms_mismatch",), resolved_by="auto_resolved:portal_audit")
         elif pr.get("status") == "session_expired":
             record_attention(
                 "session_expired",
