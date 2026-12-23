@@ -193,6 +193,21 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
                 vals = pj.get(key_oids)
                 if isinstance(vals, list):
                     oids_all.extend(str(v or "").strip() for v in vals if str(v or "").strip())
+            # Also extract order_ids nested inside multi-batch Flex runs (progress_json.batches[]).
+            for b_item in pj.get("batches") or []:
+                if not isinstance(b_item, dict):
+                    continue
+                b_bid = str(b_item.get("batch_id") or b_item.get("picklist_id") or bid).strip()
+                for key_oids in ("order_ids", "expected_order_ids", "packed_order_ids"):
+                    vals = b_item.get(key_oids)
+                    if isinstance(vals, list):
+                        for v in vals:
+                            ok_v = str(v or "").strip()
+                            if not ok_v:
+                                continue
+                            oids_all.append(ok_v)
+                            if b_bid and ok_v not in picklist_by_oid:
+                                picklist_by_oid[ok_v] = b_bid
             for ok_oid in oids_all:
                 if bid and ok_oid not in picklist_by_oid:
                     picklist_by_oid[ok_oid] = bid

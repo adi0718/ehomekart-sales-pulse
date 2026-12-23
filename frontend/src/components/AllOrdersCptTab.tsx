@@ -759,18 +759,20 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <div className="flex flex-col gap-0.5 text-[10px] font-mono">
             {o.pulse_id ? (
               <span className="inline-block w-fit px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold" title="Processed through Sales Pulse">
-                {o.pulse_id}
+                Proc: {o.pulse_id}
               </span>
             ) : o.is_completed ? (
-              <span className="text-slate-400 font-sans">Direct OMS/Ch</span>
+              <span className="text-slate-400 font-sans">Proc: Direct</span>
             ) : (
               <span className="text-slate-300">—</span>
             )}
-            {o.print_id && (
-              <span className="inline-block w-fit px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 border border-blue-200 font-bold" title="Printed through Print Tab">
-                {o.print_id}
+            {o.print_id ? (
+              <span className="inline-block w-fit px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 border border-blue-200 font-bold" title="Printed through Sales Pulse Print Tab">
+                Prn: {o.print_id}
               </span>
-            )}
+            ) : o.is_completed ? (
+              <span className="text-slate-400 font-sans">Prn: Direct</span>
+            ) : null}
           </div>
         </td>
       </tr>
