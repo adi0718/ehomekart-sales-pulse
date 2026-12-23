@@ -688,7 +688,9 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             proof_ts = _upload_proof_screenshot(sb, "flipkart", pg, clip_mode="flipkart", force=force_proof)
 
             # Build actual per-order channel status map (e.g. "To Accept", "To Pack", "Upcoming Orders")
-            # Uses the exact JSON-encoded activeShipmentTile query format from sync_flipkart.py.
+            # Uses the exact JSON-encoded activeShipmentTile query format from sync_flipkart.py + pagination.
+            active_page_info: dict[str, Any] = {"hasMore": False}
+
             def _on_fk_response_v2(resp: Any) -> None:
                 if not active_tab_label[0]:
                     return
@@ -697,13 +699,15 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 try:
                     data = resp.json()
                     fsg = (data.get("data") or {}).get("filteredShipmentGroups") or {}
-                    for sg in fsg.get("shipmentGroups") or []:
-                        for sh in sg.get("shipments") or []:
-                            oid = str(sh.get("orderId") or "").strip().upper()
-                            if oid:
-                                fk_status_map[oid] = active_tab_label[0]
-                    # Also handle any alternate GraphQL payload returning OD... IDs directly
-                    if not fsg:
+                    if fsg:
+                        pi = fsg.get("pageInfo") or {}
+                        active_page_info["hasMore"] = bool(pi.get("hasMore"))
+                        for sg in fsg.get("shipmentGroups") or []:
+                            for sh in sg.get("shipments") or []:
+                                oid = str(sh.get("orderId") or "").strip().upper()
+                                if oid:
+                                    fk_status_map[oid] = active_tab_label[0]
+                    else:
                         raw_txt = json.dumps(data)
                         for oid in _RE_FK_OID.findall(raw_txt):
                             fk_status_map.setdefault(oid.upper(), active_tab_label[0])
@@ -716,6 +720,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 pass
             pg.on("response", _on_fk_response_v2)
 
+            tile_counts: dict[str, str] = {}
             tab_queries = [
                 ("pendingToAccept", "To Accept", to_acc),
                 ("pendingToPack", "To Pack", to_pack),
@@ -727,6 +732,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 before_cnt = sum(1 for v in fk_status_map.values() if v == q_label)
                 try:
                     active_tab_label[0] = q_label
+                    active_page_info["hasMore"] = False
                     q_enc = quote(f'{{"activeShipmentTile":"{q_key}"}}')
                     pg.goto(
                         f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={q_enc}",
@@ -734,23 +740,46 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                         timeout=30000,
                     )
                     pg.wait_for_timeout(4500)
-                    # Also click the tile/reload once if GraphQL didn't fire on hash navigation.
                     now_cnt = sum(1 for v in fk_status_map.values() if v == q_label)
                     if now_cnt == before_cnt:
                         pg.reload(wait_until="domcontentloaded", timeout=30000)
                         pg.wait_for_timeout(4500)
-                    # Also click "Order ID" toggle button if still unmapped.
                     now_cnt = sum(1 for v in fk_status_map.values() if v == q_label)
                     if now_cnt == before_cnt:
                         oid_btn = pg.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID')").first
                         if oid_btn.count() > 0 and oid_btn.is_visible():
                             oid_btn.click(force=True, timeout=4000)
                             pg.wait_for_timeout(2500)
+                    # Paginate through remaining pages (Flipkart defaults to small page sizes or hasMore=true).
+                    for _ in range(6):
+                        cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
+                        if not active_page_info["hasMore"] and cur_mapped >= q_cnt:
+                            break
+                        next_btn = pg.locator(
+                            "[data-testid='next-page-button'], button[aria-label='Next Page'], button[aria-label*='next' i]"
+                        ).first
+                        if next_btn.count() == 0 or not next_btn.is_visible():
+                            break
+                        try:
+                            if next_btn.is_disabled():
+                                break
+                        except Exception:
+                            pass
+                        prev_mapped = sum(1 for v in fk_status_map.values() if v == q_label)
+                        active_page_info["hasMore"] = False
+                        next_btn.scroll_into_view_if_needed(timeout=4000)
+                        next_btn.click(force=True, timeout=8000)
+                        pg.wait_for_timeout(3500)
+                        after_mapped = sum(1 for v in fk_status_map.values() if v == q_label)
+                        if after_mapped == prev_mapped:
+                            break
                     tab_txt = pg.evaluate("() => (document.body?.innerText || '')")
                     for oid in _RE_FK_OID.findall(tab_txt):
                         fk_status_map.setdefault(oid.upper(), q_label)
                 except Exception:
-                    continue
+                    pass
+                got = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
+                tile_counts[q_key] = f"{got}/{q_cnt}"
             active_tab_label[0] = ""
 
             out["status"] = "ok"
@@ -764,7 +793,11 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             )[:50]
             out["order_status_map"] = fk_status_map
             out["proof_updated_at"] = proof_ts
-            out["note"] = f"ToAccept={to_acc}, ToPack={to_pack}, ToDispatch={to_disp}, Upcoming={upcoming}, Mapped={len(fk_status_map)}"
+            detail_str = ", ".join(f"{k}={v}" for k, v in tile_counts.items())
+            out["note"] = (
+                f"ToAccept={to_acc}, ToPack={to_pack}, ToDispatch={to_disp}, Upcoming={upcoming}, "
+                f"Mapped={len(fk_status_map)}" + (f" ({detail_str})" if detail_str else "")
+            )
         else:
             oids = sorted({m.upper() for m in _RE_FK_OID.findall(body_txt)})
             m_pend = re.search(r"Pending\s+Labels?\s*\n?\s*(\d+)|To\s+Pack\s*\n?\s*(\d+)", body_txt, re.I)
