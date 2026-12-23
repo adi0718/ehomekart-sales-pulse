@@ -386,7 +386,7 @@ def run_portal_oms_audit(*, channels: list[str] | None = None, notify: bool = Tr
     sb = _get_supabase_client()
     now_dt = _now_ist()
     date_str = now_dt.strftime("%Y-%m-%d")
-    wanted = [c.strip().lower() for c in (channels or ["flex", "df", "fc", "flipkart"]) if c.strip()]
+    wanted = [c.strip().lower() for c in (channels or ["flex", "df", "flipkart"]) if c.strip()]
     oms_new = _read_oms_kpi_new(sb)
     pdf_txt = _collect_printed_and_to_print_text(date_str)
 
@@ -500,7 +500,7 @@ def run_portal_oms_audit(*, channels: list[str] | None = None, notify: bool = Tr
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Independent read-only Platform Truth vs. OMSGuru audit.")
-    parser.add_argument("--channels", default="flex,df,fc,flipkart", help="Comma-separated channels to audit")
+    parser.add_argument("--channels", default="flex,df,flipkart", help="Comma-separated channels to audit")
     parser.add_argument("--no-notify", action="store_true", help="Suppress ntfy notifications")
     args = parser.parse_args()
     chs = [c.strip().lower() for c in args.channels.split(",") if c.strip()]
