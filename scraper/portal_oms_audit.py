@@ -914,16 +914,60 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                     cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
                     extra_note = ""
                     if cur_mapped < q_cnt:
-                        # 1) Click each "Dispatch by ..." pill to trigger GraphQL for any split date buckets
+                        # 1) Click each "Dispatch by ..." / "2:00 PM" / "2:05 PM" filter chip (Flipkart splits 2:00 PM vs 2:05 PM Large orders!).
+                        # Also match divs/spans since Flipkart chips are often custom clickable pills, not <button>.
                         try:
-                            chip_loc = pg.locator("button:has-text('Dispatch by'), [role='button']:has-text('Dispatch by')")
-                            for ci in range(chip_loc.count()):
-                                cl = chip_loc.nth(ci)
-                                if cl.is_visible():
+                            chip_texts = pg.evaluate(
+                                """() => {
+                                    const hits = [];
+                                    for (const el of document.querySelectorAll('button, [role="button"], div, span, label')) {
+                                        if (el.offsetParent === null) continue;
+                                        if (el.children.length > 2) continue;
+                                        const t = (el.innerText || '').trim();
+                                        if (!t || t.length > 55) continue;
+                                        if (/^dispatch\\s+by\\b/i.test(t) || /\\b\\d{1,2}:\\d{2}\\s*(am|pm)\\b/i.test(t) && /\\(\\d+\\)/.test(t)) {
+                                            hits.push(t);
+                                        }
+                                    }
+                                    return [...new Set(hits)].slice(0, 10);
+                                }"""
+                            )
+                            for ctxt in chip_texts or []:
+                                cl = pg.get_by_text(ctxt, exact=True).first
+                                if cl.count() > 0 and cl.is_visible():
                                     cl.click(force=True, timeout=3000)
                                     pg.wait_for_timeout(2000)
                         except Exception:
-                            pass
+                            chip_texts = []
+                        # 2) Also try unchecking/toggling "Order ID" -> "Smart Groups" or "Flipkart" / "Large" filter chips
+                        cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
+                        if cur_mapped < q_cnt:
+                            try:
+                                # Check if the 5 missing orders live inside a second shipmentGroups response after scrolling
+                                pg.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+                                pg.wait_for_timeout(1500)
+                            except Exception:
+                                pass
+                        # 3) Check "activeShipmentTile" with secondary query parameters (e.g. dispatchSlot / serviceProfile = NON_FBF / LARGE)
+                        if q_key == "pendingToAccept":
+                            for extra_q in (
+                                {"activeShipmentTile": "pendingToAccept", "orderTypes": ["LARGE"]},
+                                {"activeShipmentTile": "pendingToAccept", "marketplace": "FLIPKART"},
+                                {"activeShipmentTile": "pendingToAccept", "serviceProfiles": ["NON_FBF"]},
+                            ):
+                                cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
+                                if cur_mapped >= q_cnt:
+                                    break
+                                try:
+                                    enc2 = quote(json.dumps(extra_q, separators=(",", ":")))
+                                    pg.goto(
+                                        f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={enc2}",
+                                        wait_until="domcontentloaded",
+                                        timeout=20000,
+                                    )
+                                    pg.wait_for_timeout(3000)
+                                except Exception:
+                                    continue
                     cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
                     if cur_mapped < q_cnt:
                         # 2) Excel/CSV download fallback from the active tile
