@@ -34,7 +34,7 @@ ADS_URL = "https://advertising.amazon.in/campaign-manager/all-campaigns?entityId
 SC_URL = "https://sellercentral.amazon.in/orders-v3/fba/pending?sort=order_date_desc&page=1"
 OMSGURU_URL = "https://client.omsguru.com/orders"
 SELLERFLEX_URL = "https://sellerflex.amazon.in/pick"
-AMAZON_DF_URL = "https://vendorcentral.in/hz/vendor/members/df/orders"
+AMAZON_DF_URL = "https://www.vendorcentral.in/hz/vendor/members/df/orders"
 FIRSTCRY_URL = "https://in-vcom.brainbees.com/#/"
 FLIPKART_URL = "https://seller.flipkart.com/index.html#dashboard/active-orders"
 ROOT_DIR = Path(__file__).resolve().parent.parent

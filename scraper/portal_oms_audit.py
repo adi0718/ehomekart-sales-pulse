@@ -55,7 +55,7 @@ AUDIT_OBJECT_NAME = "portal_oms_audit.json"
 
 PORTAL_URLS = {
     "flex": "https://sellerflex.amazon.in/pick",
-    "df": "https://vendorcentral.in/hz/vendor/members/df/orders",
+    "df": "https://www.vendorcentral.in/hz/vendor/members/df/orders",
     "fc": "https://in-vcom.brainbees.com/#/",
     "flipkart": "https://seller.flipkart.com/index.html#dashboard/active-orders",
 }
