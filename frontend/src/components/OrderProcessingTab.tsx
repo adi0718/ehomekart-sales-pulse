@@ -1816,7 +1816,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             })}
           </div>
 
-          <div className="pt-1.5 border-t border-slate-100 grid grid-cols-3 xl:grid-cols-1 gap-1">
+          <div className="pt-1.5 border-t border-slate-100 grid grid-cols-2 xl:grid-cols-1 gap-1">
+            <button
+              type="button"
+              disabled={busyAction !== null || !canDispatch}
+              onClick={() => callOrderApi('portal_audit', { action: 'portal_audit', channels: ['flex', 'df', 'flipkart'] })}
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10.5px] font-semibold text-emerald-800 cursor-pointer disabled:opacity-50 touch-manipulation"
+            >
+              <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'portal_audit' ? 'animate-spin' : ''}`} />
+              <span className="truncate">{busyAction === 'portal_audit' ? 'Auditing' : 'Audit Portals'}</span>
+            </button>
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}

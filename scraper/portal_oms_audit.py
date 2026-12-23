@@ -168,9 +168,10 @@ def _upload_proof_screenshot(
     pg: Any,
     *,
     scroll_text: str | None = None,
+    clip_mode: str = "full",
     force: bool = False,
 ) -> str:
-    """Capture a compact JPEG proof screenshot and upsert to bot-sessions/portal_proof_<ch>.jpg."""
+    """Capture a tightly cropped JPEG proof screenshot and upsert to bot-sessions/portal_proof_<ch>.jpg."""
     if sb is None:
         return ""
     if not force and _now_ist().hour >= 16:
@@ -181,10 +182,61 @@ def _upload_proof_screenshot(
                 loc = pg.locator(f"text=/{scroll_text}/i").first
                 if loc.count() > 0:
                     loc.scroll_into_view_if_needed(timeout=4000)
-                    pg.wait_for_timeout(800)
+                    pg.wait_for_timeout(600)
             except Exception:
                 pass
-        img_bytes = pg.screenshot(type="jpeg", quality=72, full_page=False, timeout=15000)
+        clip_box: dict[str, float] | None = None
+        if clip_mode == "flex":
+            clip_box = pg.evaluate(
+                """() => {
+                    const els = [...document.querySelectorAll('div, h2, h3, table, section')];
+                    const findByText = (re) => els.find(e => re.test((e.innerText || '').trim()) && e.getBoundingClientRect().height > 20 && e.getBoundingClientRect().width > 120);
+                    const kpiEl = findByText(/New\\s+orders[\\s\\S]{0,120}Current\\s+SKUs/i);
+                    const tblEl = [...document.querySelectorAll('table')].find(t => /shipout\\s+time/i.test(t.innerText || ''));
+                    if (!kpiEl && !tblEl) return null;
+                    const rects = [kpiEl, tblEl].filter(Boolean).map(e => e.getBoundingClientRect());
+                    const x = Math.max(0, Math.min(...rects.map(r => r.left)) - 10);
+                    const y = Math.max(0, Math.min(...rects.map(r => r.top)) - 10);
+                    const right = Math.min(window.innerWidth, Math.max(...rects.map(r => r.right)) + 10);
+                    const bottom = Math.min(window.innerHeight, Math.max(...rects.map(r => r.bottom)) + 12);
+                    if (right - x < 300 || bottom - y < 120) return null;
+                    return { x, y, width: right - x, height: bottom - y };
+                }"""
+            )
+        elif clip_mode == "df":
+            clip_box = pg.evaluate(
+                """() => {
+                    const els = [...document.querySelectorAll('div, section, header')];
+                    const hdr = els.find(e => /NEW\\s+ORDERS/i.test(e.innerText || '') && /Shipments\\s+due\\s+by/i.test(e.innerText || '') && e.getBoundingClientRect().height < 260 && e.getBoundingClientRect().height > 50);
+                    if (!hdr) return null;
+                    const r = hdr.getBoundingClientRect();
+                    const x = Math.max(0, r.left - 8);
+                    const y = Math.max(0, r.top - 8);
+                    const width = Math.min(window.innerWidth - x, r.width + 16);
+                    const height = Math.min(window.innerHeight - y, r.height + 16);
+                    if (width < 300 || height < 50) return null;
+                    return { x, y, width, height };
+                }"""
+            )
+        elif clip_mode == "flipkart":
+            clip_box = pg.evaluate(
+                """() => {
+                    const els = [...document.querySelectorAll('div, section')];
+                    const row = els.find(e => /To\\s+Accept/i.test(e.innerText || '') && /To\\s+Pack/i.test(e.innerText || '') && /To\\s+Dispatch/i.test(e.innerText || '') && e.getBoundingClientRect().height < 220 && e.getBoundingClientRect().height > 45);
+                    if (!row) return null;
+                    const r = row.getBoundingClientRect();
+                    const x = Math.max(0, r.left - 10);
+                    const y = Math.max(0, r.top - 10);
+                    const width = Math.min(window.innerWidth - x, r.width + 20);
+                    const height = Math.min(window.innerHeight - y, r.height + 20);
+                    if (width < 300 || height < 45) return null;
+                    return { x, y, width, height };
+                }"""
+            )
+        shot_kwargs: dict[str, Any] = {"type": "jpeg", "quality": 82, "full_page": False, "timeout": 15000}
+        if clip_box:
+            shot_kwargs["clip"] = clip_box
+        img_bytes = pg.screenshot(**shot_kwargs)
         obj_name = f"portal_proof_{channel}.jpg"
         sb.storage.from_(BUCKET_NAME).upload(
             obj_name,
@@ -336,7 +388,14 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
             asgn_cnt = max(asgn_cnt, sum(s["assigned"] for s in slots))
             missed_cnt = max(missed_cnt, sum(1 for s in slots if s["missed"]))
         proof_ts = (
-            _upload_proof_screenshot(sb, "flex", pg, scroll_text="Your orders for today", force=force_proof)
+            _upload_proof_screenshot(
+                sb,
+                "flex",
+                pg,
+                scroll_text="New orders",
+                clip_mode="flex",
+                force=force_proof,
+            )
             if ready
             else ""
         )
@@ -355,7 +414,7 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
     return out
 
 
-def _audit_amazon_df(p: Any, sb: Any = None) -> dict[str, Any]:
+def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
         "unshipped_count": 0,
@@ -442,7 +501,7 @@ def _audit_amazon_df(p: Any, sb: Any = None) -> dict[str, Any]:
         oids = sorted(set(_RE_AMZ_OID.findall(body_txt))) if due_today_cnt > 0 else []
         order_status_map = {oid: "New Orders" for oid in oids[:50]}
 
-        proof_ts = _upload_proof_screenshot(sb, "df", pg)
+        proof_ts = _upload_proof_screenshot(sb, "df", pg, clip_mode="df", force=force_proof)
         out["status"] = "ok"
         out["unshipped_count"] = due_today_cnt
         out["total_unshipped"] = total_unship
@@ -531,7 +590,7 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
     return out
 
 
-def _audit_flipkart(p: Any, sb: Any = None) -> dict[str, Any]:
+def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
         "unshipped_count": 0,
@@ -570,7 +629,7 @@ def _audit_flipkart(p: Any, sb: Any = None) -> dict[str, Any]:
             to_disp = int(m_disp.group(1)) if m_disp else 0
             m_up = re.search(r"(\d+)\s*\n+\s*Upcoming\s+Orders\b", body_txt, re.I)
             upcoming = int(m_up.group(1)) if m_up else 0
-            proof_ts = _upload_proof_screenshot(sb, "flipkart", pg)
+            proof_ts = _upload_proof_screenshot(sb, "flipkart", pg, clip_mode="flipkart", force=force_proof)
 
             # Build actual per-order channel status map (e.g. "To Accept", "To Pack", "Upcoming Orders")
             fk_status_map: dict[str, str] = {}
@@ -611,7 +670,7 @@ def _audit_flipkart(p: Any, sb: Any = None) -> dict[str, Any]:
             oids = sorted({m.upper() for m in _RE_FK_OID.findall(body_txt)})
             m_pend = re.search(r"Pending\s+Labels?\s*\n?\s*(\d+)|To\s+Pack\s*\n?\s*(\d+)", body_txt, re.I)
             cnt = int((m_pend.group(1) or m_pend.group(2)) if m_pend else 0)
-            proof_ts = _upload_proof_screenshot(sb, "flipkart", pg)
+            proof_ts = _upload_proof_screenshot(sb, "flipkart", pg, clip_mode="flipkart", force=force_proof)
             out["status"] = "ok"
             out["unshipped_count"] = cnt
             out["order_ids"] = oids[:50]
@@ -655,7 +714,16 @@ def run_portal_oms_audit(
         "flipkart": _audit_flipkart,
     }
 
+    # Load existing portal_oms_audit.json so single-channel audits merge instead of wiping other channels.
     portal_results: dict[str, dict[str, Any]] = {}
+    if sb is not None:
+        try:
+            raw_prev = sb.storage.from_(BUCKET_NAME).download(AUDIT_OBJECT_NAME)
+            prev_data = json.loads(raw_prev.decode("utf-8")) or {}
+            if isinstance(prev_data.get("portals"), dict):
+                portal_results.update(prev_data["portals"])
+        except Exception:
+            pass
     with sync_playwright() as p:
         for ch in wanted:
             if ch not in fns:
@@ -672,11 +740,17 @@ def run_portal_oms_audit(
                 }
                 continue
             if ch == "flex":
-                portal_results[ch] = _audit_sellerflex(p, sb, force_proof=force_proof)
-            elif ch in ("df", "flipkart"):
-                portal_results[ch] = fns[ch](p, sb)
+                new_res = _audit_sellerflex(p, sb, force_proof=force_proof)
+            elif ch == "df":
+                new_res = _audit_amazon_df(p, sb, force_proof=force_proof)
+            elif ch == "flipkart":
+                new_res = _audit_flipkart(p, sb, force_proof=force_proof)
             else:
-                portal_results[ch] = fns[ch](p)
+                new_res = fns[ch](p)
+            # Preserve prior proof_updated_at when proof updates are paused after 4pm IST.
+            if not new_res.get("proof_updated_at") and (portal_results.get(ch) or {}).get("proof_updated_at"):
+                new_res["proof_updated_at"] = portal_results[ch]["proof_updated_at"]
+            portal_results[ch] = new_res
 
     mismatches = compare_portal_vs_oms(portal_results, oms_new, emitted_pdf_text=pdf_txt)
     mismatch_chs = {m["channel"] for m in mismatches}

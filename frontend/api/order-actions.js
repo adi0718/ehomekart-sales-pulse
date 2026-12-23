@@ -1102,6 +1102,33 @@ export default async function handler(req, res) {
     });
   }
 
+  if (action === 'portal_audit') {
+    const chs = Array.isArray(body?.channels) && body.channels.length
+      ? body.channels.map((c) => String(c).trim().toLowerCase()).filter((c) => ['flex', 'df', 'flipkart'].includes(c))
+      : ['flex', 'df', 'flipkart'];
+    const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+      type: 'scan',
+      channel: 'portal_audit',
+      params: { channels: chs, force_proof: true, no_notify: false },
+      priority: 85,
+      requested_by: auth.email,
+    });
+    return res.status(200).json({
+      ok: true,
+      mode: 'queue',
+      action,
+      jobId: q.job.id,
+      job_id: q.job.id,
+      position: q.position,
+      deduped: q.deduped,
+      onlineWorkers: workerInfo.online.map((w) => w.host),
+      dispatchedAt: new Date().toISOString(),
+      message: q.deduped
+        ? `Already active: #${q.job.id} (${q.job.status}) for Portal Audit.`
+        : `Queued #${q.job.id} (Portal Audit: ${chs.join(', ')}), position ${q.position} (${hostSummary}).`,
+    });
+  }
+
   if (action === 'scan_oms') {
     if (useQueue) {
       const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
