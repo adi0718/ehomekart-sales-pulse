@@ -156,5 +156,90 @@ class TestAttentionAutoResolve(unittest.TestCase):
         self.assertEqual(captured_ids, [36])
 
 
+class TestOutageBreakerAndIdVerification(unittest.TestCase):
+    def test_outage_deferral_includes_both_failed_and_untested_batches(self) -> None:
+        import oms_process_orders as opo
+        batches = [
+            {"batch_id": "b1"},
+            {"batch_id": "b2"},
+            {"batch_id": "b3"},
+            {"batch_id": "b4"},
+        ]
+        res = opo.compute_outage_deferral(batches, failed_clean_at_idx=1)
+        self.assertEqual(res["reason"], "oms_systemic")
+        self.assertEqual([b["batch_id"] for b in res["deferred_batches"]], ["b1", "b2", "b3", "b4"])
+        self.assertEqual(res["retry_offsets_min"], [5, 15, 30, 60])
+
+    def test_verify_dispatch_id_sets_awb_normalization_and_guards(self) -> None:
+        import oms_process_orders as opo
+        # Flex/DF AWB mapped back to order_id -> auto-resolve allowed
+        ok = opo.verify_dispatch_id_sets(
+            expected_ids={"406-1", "406-2"},
+            cancelled_ids={"406-2"},
+            label_ids={"AWB111"},
+            invoice_ids={"406-1"},
+            awb_to_order_id={"AWB111": "406-1"},
+        )
+        self.assertTrue(ok["can_auto_resolve"])
+        self.assertEqual(ok["missing"], [])
+        self.assertEqual(ok["do_not_ship_order_ids"], [])
+
+        # 2 short with 1 recovered -> stays unresolved
+        short_res = opo.verify_dispatch_id_sets(
+            expected_ids={"406-1", "406-2"},
+            label_ids={"AWB111"},
+            invoice_ids={"406-1"},
+            awb_to_order_id={"AWB111": "406-1"},
+        )
+        self.assertFalse(short_res["can_auto_resolve"])
+        self.assertEqual(short_res["missing"], ["406-2"])
+
+        # Cancelled after label + 1 missing -> do_not_ship_order_ids flagged & unresolved
+        dns = opo.verify_dispatch_id_sets(
+            expected_ids={"406-1", "406-2"},
+            cancelled_ids={"406-1"},
+            label_ids={"AWB111"},
+            invoice_ids={"406-1"},
+            awb_to_order_id={"AWB111": "406-1"},
+        )
+        self.assertFalse(dns["can_auto_resolve"])
+        self.assertEqual(dns["do_not_ship_order_ids"], ["406-1"])
+
+        # dispatch_pending without Ready to ship proof -> unresolved
+        dp = opo.verify_dispatch_id_sets(
+            expected_ids={"406-1"},
+            label_ids={"406-1"},
+            invoice_ids={"406-1"},
+            dispatch_pending=True,
+            oms_ready_to_ship=False,
+        )
+        self.assertFalse(dp["can_auto_resolve"])
+
+    def test_format_manual_picklist_card(self) -> None:
+        import ops_journal
+        text = ops_journal.format_manual_picklist_card(
+            [
+                {"picklist_id": "P1797994856954876", "batch_id": "24724833", "pending": 24, "short": 4},
+                {"picklist_id": "P1797994852209076", "batch_id": "24724832", "pending": 2},
+            ]
+        )
+        self.assertIn("Pack manually: 26 orders in 2 picklists", text)
+        self.assertIn("P1797994856954876 (24724833): 24 orders, short 4", text)
+        self.assertIn("P1797994852209076 (24724832): 2 orders", text)
+
+    def test_shipment_docs_awb_mismatch_guard(self) -> None:
+        from unittest.mock import MagicMock
+        fake_sb = MagicMock()
+        fake_sb.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value.data = [
+            {"awb": "OLD123", "file_name": "FLEX_OLD.pdf", "status": "saved"}
+        ]
+        res = print_queue.mark_shipment_doc_saved(
+            "SID1", "label", file_name="FLEX_NEW.pdf", awb="NEW999", client=fake_sb
+        )
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["awb_mismatch"])
+        self.assertIn("DO NOT SHIP OLD LABEL", res["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

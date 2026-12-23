@@ -110,12 +110,26 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                     {formatIstTime(item.created_at)}
                   </span>
                 </div>
-                <p className="text-[11.5px] text-slate-800 break-words leading-snug">
+                <p className="text-[11.5px] text-slate-800 whitespace-pre-line break-words leading-snug">
                   {item.summary}
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      void navigator.clipboard?.writeText(item.summary);
+                    } catch {
+                      // ignore clipboard errors on restricted contexts
+                    }
+                  }}
+                  className="min-h-[30px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                  title="Copy alert details & picklist IDs"
+                >
+                  Copy
+                </button>
                 {isSession ? (
                   <button
                     type="button"

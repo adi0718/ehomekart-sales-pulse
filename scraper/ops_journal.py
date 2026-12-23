@@ -521,6 +521,20 @@ _ATTN_CHANNEL_ALIASES: dict[str, set[str]] = {
 }
 
 
+def format_manual_picklist_card(picklists: list[dict[str, Any]]) -> str:
+    """Format one consolidated needs_human card listing every unfinished and untested picklist."""
+    total_orders = sum(int(p.get("pending") or p.get("orders") or 0) for p in picklists)
+    lines = [f"Pack manually: {total_orders} orders in {len(picklists)} picklists"]
+    for p in picklists:
+        pid = str(p.get("picklist_id") or "").strip()
+        bid = str(p.get("batch_id") or p.get("oms_batch_id") or "").strip()
+        cnt = int(p.get("pending") or p.get("orders") or 0)
+        short_cnt = int(p.get("short") or 0)
+        suffix = f", short {short_cnt}" if short_cnt > 0 else ""
+        lines.append(f"{pid} ({bid}): {cnt} orders{suffix}")
+    return "\n".join(lines)
+
+
 def resolve_attention(
     *,
     channel: str = "",

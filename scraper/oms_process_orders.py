@@ -266,10 +266,10 @@ def _isolate_stuck_subset(
                     flush=True,
                 )
                 return moved_total
-            if len(skipped_bad) >= 4 and moved_total == 0:
+            if depth > 0 and len(skipped_bad) >= 4 and moved_total == 0:
                 print(
-                    f"[ISOLATE_ABORT] {batch_name}: {len(skipped_bad)} order(s) isolated with 0 moved; "
-                    "aborting further binary splits.",
+                    f"[ISOLATE_ABORT] {batch_name}: {len(skipped_bad)} order(s) isolated with 0 moved at depth {depth}; "
+                    "aborting further binary splits in this branch.",
                     flush=True,
                 )
                 return moved_total
@@ -1252,6 +1252,59 @@ def _select_specific_ids_and_submit(
     return total_checked
 
 
+def verify_dispatch_id_sets(
+    *,
+    expected_ids: set[str],
+    cancelled_ids: set[str] | None = None,
+    label_ids: set[str] | None = None,
+    invoice_ids: set[str] | None = None,
+    awb_to_order_id: dict[str, str] | None = None,
+    dispatch_pending: bool = False,
+    oms_ready_to_ship: bool = True,
+) -> dict[str, Any]:
+    """Exact ID-set verification (normalizing AWBs -> order_id) before any auto-resolve."""
+    exp = {str(x).strip() for x in (expected_ids or set()) if str(x).strip()}
+    can = {str(x).strip() for x in (cancelled_ids or set()) if str(x).strip()}
+    awb_map = {str(k).strip().upper(): str(v).strip() for k, v in (awb_to_order_id or {}).items() if k and v}
+
+    def _norm(raw_ids: set[str] | None) -> set[str]:
+        out: set[str] = set()
+        for tok in (raw_ids or set()):
+            t = str(tok).strip()
+            if not t:
+                continue
+            out.add(awb_map.get(t.upper(), t))
+        return out
+
+    lbl = _norm(label_ids)
+    inv = _norm(invoice_ids)
+    need = exp - can
+    covered = lbl & inv
+    missing = need - covered
+    do_not_ship = can & lbl
+    ready_ok = (not dispatch_pending) or bool(oms_ready_to_ship)
+    can_auto_resolve = bool(exp) and (not missing) and (not do_not_ship) and ready_ok
+    return {
+        "can_auto_resolve": can_auto_resolve,
+        "need": sorted(need),
+        "missing": sorted(missing),
+        "covered": sorted(covered),
+        "do_not_ship_order_ids": sorted(do_not_ship),
+        "ready_ok": ready_ok,
+    }
+
+
+def compute_outage_deferral(batches: list[dict[str, Any]], failed_clean_at_idx: int) -> dict[str, Any]:
+    """When 2 consecutive clean batches move 0 orders, defer both failed batches + all untested batches."""
+    start = max(0, int(failed_clean_at_idx) - 1)
+    deferred = list(batches[start:])
+    return {
+        "reason": "oms_systemic",
+        "deferred_batches": deferred,
+        "retry_offsets_min": [5, 15, 30, 60],
+    }
+
+
 def resolve_target_date_ist(explicit_date: str = "", dt: datetime | None = None) -> str:
     """Resolve target print/processing date in IST; rolls to tomorrow at/after 16:00 IST unless overridden."""
     s = str(explicit_date or "").strip()
@@ -1836,7 +1889,7 @@ def _process_channel_orders_impl(
                 need_channel_audit = True
                 cancel_init_m = re.search(r"\bCancel Init\s*:\s*(\d+)", post_status, re.I)
                 cancel_init_cnt = int(cancel_init_m.group(1)) if cancel_init_m else 0
-                adj_submitted = max(batch_reported_cnt, submitted_expected - cancel_init_cnt) if cancel_init_cnt > 0 else submitted_expected
+                adj_submitted = max(0, submitted_expected - cancel_init_cnt) if cancel_init_cnt > 0 else submitted_expected
                 if cancel_init_cnt > 0 and adj_submitted < submitted_expected:
                     print(
                         f"[AUDIT] {channel_label} {batch_name}: excluding {cancel_init_cnt} 'Cancel Init' order(s) "

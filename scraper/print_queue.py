@@ -60,6 +60,90 @@ def today_ist_str() -> str:
     return _now_ist().strftime("%Y-%m-%d")
 
 
+def claim_shipment_doc(
+    shipment_id: str,
+    doc_type: str,
+    *,
+    source: str,
+    batch_id: str = "",
+    client: Any = None,
+) -> bool:
+    """Claim (shipment_id, doc_type) in public.shipment_docs to prevent double-printing."""
+    sid = str(shipment_id or "").strip()
+    dt = str(doc_type or "").strip().lower()
+    if not sid or dt not in ("label", "invoice"):
+        return False
+    sb = client or _get_supabase_client()
+    if sb is None:
+        return True
+    try:
+        sb.table("shipment_docs").insert(
+            {
+                "shipment_id": sid,
+                "doc_type": dt,
+                "status": "claimed",
+                "source": source,
+                "batch_id": batch_id,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ).execute()
+        return True
+    except Exception:
+        return False
+
+
+def mark_shipment_doc_saved(
+    shipment_id: str,
+    doc_type: str,
+    *,
+    file_name: str,
+    awb: str = "",
+    client: Any = None,
+) -> dict[str, Any]:
+    """Mark doc saved in shipment_docs and flag AWB mismatch if a different AWB was already saved."""
+    sid = str(shipment_id or "").strip()
+    dt = str(doc_type or "").strip().lower()
+    new_awb = str(awb or "").strip().upper()
+    sb = client or _get_supabase_client()
+    if sb is None or not sid or dt not in ("label", "invoice"):
+        return {"ok": False, "awb_mismatch": False}
+    try:
+        existing = (
+            sb.table("shipment_docs")
+            .select("awb,file_name,status")
+            .eq("shipment_id", sid)
+            .eq("doc_type", dt)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        old_awb = str((existing[0] or {}).get("awb") or "").strip().upper() if existing else ""
+        if old_awb and new_awb and old_awb != new_awb:
+            return {
+                "ok": False,
+                "awb_mismatch": True,
+                "old_awb": old_awb,
+                "new_awb": new_awb,
+                "message": f"DO NOT SHIP OLD LABEL for {sid}: saved AWB {old_awb} != new AWB {new_awb}",
+            }
+        sb.table("shipment_docs").upsert(
+            {
+                "shipment_id": sid,
+                "doc_type": dt,
+                "status": "saved",
+                "file_name": file_name,
+                "awb": new_awb or old_awb or None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+            on_conflict="shipment_id,doc_type",
+        ).execute()
+        return {"ok": True, "awb_mismatch": False}
+    except Exception as exc:
+        print(f"[shipment_docs] mark_saved skipped ({exc})", flush=True)
+        return {"ok": False, "awb_mismatch": False}
+
+
 def has_already_dispatched_artifact(
     date_str: str,
     channel: str,
