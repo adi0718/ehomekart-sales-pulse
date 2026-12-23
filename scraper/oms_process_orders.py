@@ -2847,7 +2847,9 @@ def main() -> None:
                             print(f"[Wait loop attempt {attempt}] Flex picklist not yet on OMSGuru — polling again in 20s...")
                             pg.wait_for_timeout(20000)
                         if batches:
-                            print(f"Found {len(batches)} pending Amazon Flex batch(es):", batches)
+                            # Process clean batches first; defer Short/suspicious batches to the end so healthy orders never wait.
+                            batches.sort(key=lambda b: (1 if re.search(r"\bShort\s+[1-9]\d*\b", str(b.get("summary") or ""), re.I) else 0, int(b.get("batch_id") or 0)))
+                            print(f"Found {len(batches)} pending Amazon Flex batch(es) (clean first, Short last):", batches)
                             step(jr_wait, f"found {len(batches)} Flex batch(es)", {"batches": len(batches)})
                             worst_rc = 0
                             for idx, b in enumerate(batches):
@@ -2884,7 +2886,8 @@ def main() -> None:
                 if auth_failed or batches:
                     continue
 
-                print(f"Found {len(batches)} pending Amazon Flex batch(es):", batches)
+                batches.sort(key=lambda b: (1 if re.search(r"\bShort\s+[1-9]\d*\b", str(b.get("summary") or ""), re.I) else 0, int(b.get("batch_id") or 0)))
+                print(f"Found {len(batches)} pending Amazon Flex batch(es) (clean first, Short last):", batches)
                 if not batches:
                     skip_note = (
                         f" (skipped 60m cooldown batch(es): {', '.join(cooled_skipped)})"
