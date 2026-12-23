@@ -461,24 +461,49 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
 
         # 2) Expand 'Orders' sidebar menu if collapsed, then click 'All orders' (matches exact UI).
         nav_ok = False
+        all_orders_href = ""
         try:
+            # Seller Flex left sidebar renders 'Orders' as a collapsible accordion; check hrefs after opening.
             orders_toggle = pg.locator("text=/^Orders$/i").first
-            all_orders_link = pg.locator("a:has-text('All orders'), text=/^All orders$/i").first
+            all_orders_link = pg.locator("a:has-text('All orders'), [role='menuitem']:has-text('All orders')").first
             if not (all_orders_link.count() > 0 and all_orders_link.is_visible()):
                 if orders_toggle.count() > 0 and orders_toggle.is_visible():
                     orders_toggle.click(force=True, timeout=4000)
-                    pg.wait_for_timeout(800)
-            all_orders_link = pg.locator("a:has-text('All orders'), text=/^All orders$/i").first
-            if all_orders_link.count() > 0 and all_orders_link.is_visible():
-                all_orders_link.click(force=True, timeout=5000)
-                nav_ok = True
+                    pg.wait_for_timeout(1200)
+            all_orders_link = pg.locator("a:has-text('All orders'), [role='menuitem']:has-text('All orders')").first
+            if all_orders_link.count() > 0:
+                try:
+                    all_orders_href = all_orders_link.get_attribute("href") or ""
+                except Exception:
+                    pass
+                if all_orders_link.is_visible():
+                    all_orders_link.click(force=True, timeout=5000)
+                    nav_ok = True
         except Exception:
             pass
         if not nav_ok:
-            for u in ("https://sellerflex.amazon.in/orders", "https://sellerflex.amazon.in/fulfillment/orders"):
+            # Try known Seller Flex SPA URLs for All orders (dashboard link is not always /orders).
+            cand_urls = []
+            if all_orders_href:
+                cand_urls.append(
+                    all_orders_href
+                    if all_orders_href.startswith("http")
+                    else f"https://sellerflex.amazon.in{all_orders_href if all_orders_href.startswith('/') else '/' + all_orders_href}"
+                )
+            cand_urls.extend(
+                [
+                    "https://sellerflex.amazon.in/orders/all",
+                    "https://sellerflex.amazon.in/orders/summary",
+                    "https://sellerflex.amazon.in/fulfillment/orders",
+                    "https://sellerflex.amazon.in/orders",
+                ]
+            )
+            for u in cand_urls:
                 try:
-                    pg.goto(u, wait_until="domcontentloaded", timeout=30000)
-                    break
+                    pg.goto(u, wait_until="domcontentloaded", timeout=25000)
+                    pg.wait_for_timeout(3500)
+                    if re.search(r"\b\d{3}-\d{7}-\d{7}\b", pg.evaluate("() => (document.body?.innerText || '')")):
+                        break
                 except Exception:
                     continue
         # Wait up to 12s for any Amazon order ID (xxx-xxxxxxx-xxxxxxx) to appear on the SPA.
@@ -492,7 +517,10 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
         cur_url_dbg = (pg.url or "").replace("https://sellerflex.amazon.in", "")[:40]
         raw_oid_cnt = 0
         try:
-            raw_oid_cnt = len(set(_RE_AMZ_OID.findall(pg.evaluate("() => (document.body?.innerText || '')"))))
+            body_flex = pg.evaluate("() => (document.body?.innerText || '')")
+            raw_oid_cnt = len(set(_RE_AMZ_OID.findall(body_flex)))
+            if raw_oid_cnt == 0 and all_orders_href:
+                cur_url_dbg += f"|h={all_orders_href[:24]}"
         except Exception:
             pass
 
@@ -573,17 +601,24 @@ def _scrape_df_order_status_map(pg: Any) -> dict[str, str]:
             """() => {
                 const reOid = /\\b(\\d{3}-\\d{7}-\\d{7})\\b/;
                 const seen = {};
+                // Include wider card containers (up to 2500 chars) so both Order ID and status badge are captured together.
                 const nodes = [...document.querySelectorAll('div, tr, section, article, li')];
                 for (const el of nodes) {
                     const txt = (el.innerText || '').trim();
-                    if (!txt || txt.length > 900) continue;
+                    if (!txt || txt.length > 2500) continue;
                     const m = txt.match(reOid);
                     if (!m) continue;
                     const oid = m[1];
-                    if (seen[oid] && seen[oid].length <= txt.length) continue;
-                    seen[oid] = txt;
+                    const hasSt = /(scheduled for handover|label printed|cancelled|canceled|shipped|packed|\\bnew\\b|unshipped|awaiting)/i.test(txt);
+                    if (seen[oid]) {
+                        const prevHasSt = seen[oid].hasSt;
+                        if (hasSt && !prevHasSt) seen[oid] = { txt, hasSt };
+                        else if (hasSt === prevHasSt && txt.length < seen[oid].txt.length) seen[oid] = { txt, hasSt };
+                    } else {
+                        seen[oid] = { txt, hasSt };
+                    }
                 }
-                return Object.entries(seen);
+                return Object.entries(seen).map(([k, v]) => [k, v.txt]);
             }"""
         )
     except Exception:
@@ -599,14 +634,15 @@ def _scrape_df_order_status_map(pg: Any) -> dict[str, str]:
             ("canceled", "Cancelled"),
             ("shipped", "Shipped"),
             ("packed", "Packed"),
+            ("awaiting", "New"),
             ("new", "New"),
             ("unshipped", "New"),
         ):
             if re.search(rf"\b{re.escape(kw)}\b", low):
                 st = lbl
                 break
-        if st:
-            smap[oid] = st
+        # Vendor Central DF defaults to the "Unshipped" checkbox; any card with an order ID & no later status is "New".
+        smap[oid] = st or "New"
     return smap
 
 
@@ -763,7 +799,11 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         # Capture per-order statuses across ALL visible DF orders (including future dates like 26 Dec)
         # BEFORE applying the "Shipments due by: Today" filter!
         df_status_map = _scrape_df_order_status_map(pg)
-        for _ in range(2):
+        if not df_status_map and df_raw_oids > 0:
+            # Regex fallback: Vendor Central DF Unshipped list shows raw Order IDs when card wrapper exceeds 2500 chars
+            for _oid in set(_RE_AMZ_OID.findall(body_txt)):
+                df_status_map[_oid] = "New"
+        for _ in range(3):
             if len(df_status_map) >= total_unship and total_unship > 0:
                 break
             try:
