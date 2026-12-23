@@ -84,7 +84,7 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
         cols = (
             "channel_order_id,channel_sub_order_id,channel_name,listing_sku_code,product_sku_code,"
             "channel_sku_raw,product_name,qty,selling_price_per_item,order_type,order_status,"
-            "order_date,sla_date,total,invoice_number,shipment_tracker,buyer_city,buyer_state"
+            "order_date,sla_date,synced_at,total,invoice_number,shipment_tracker,buyer_city,buyer_state"
         )
         # Fetch both recent orders (last 3 days) AND older open orders whose CPT/SLA is still active
         res_recent = (
@@ -162,11 +162,33 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
         "ship", "deliver", "cancel", "rto", "return", "complete", "dispatch",
         "transit", "manifest", "handover", "ready to ship", "rts", "packed", "picked",
     )
+    # Track newest synced_at per channel so older frozen 'New' snapshots (>90m stale,
+    # e.g. 16-20 Dec orders already packed & moved to PRINTED) never fire false CPT alarms.
+    stale_cutoff_sec = 90 * 60
+    latest_sync_by_ch: dict[str, datetime] = {}
+    for r in rows:
+        ch_s = _norm_channel(str(r.get("channel_name") or ""))
+        sy_raw = str(r.get("synced_at") or "").strip()
+        if not sy_raw:
+            continue
+        sy_dt = parse_cpt_datetime(sy_raw)
+        if sy_dt is None:
+            continue
+        prev_sy = latest_sync_by_ch.get(ch_s)
+        if prev_sy is None or sy_dt > prev_sy:
+            latest_sync_by_ch[ch_s] = sy_dt
+
     for r in rows:
         status = str(r.get("order_status") or "").strip()
-        if any(t in status.lower() for t in done_tokens):
+        st_low = status.lower()
+        if any(t in st_low for t in done_tokens):
             continue
         ch = _norm_channel(str(r.get("channel_name") or ""))
+        if st_low in ("new", "pending", "unfulfillable") and ch in latest_sync_by_ch:
+            sy_raw = str(r.get("synced_at") or "").strip()
+            sy_dt = parse_cpt_datetime(sy_raw) if sy_raw else None
+            if sy_dt is None or (latest_sync_by_ch[ch] - sy_dt).total_seconds() > stale_cutoff_sec:
+                continue
         oid = str(r.get("channel_order_id") or r.get("channel_sub_order_id") or "").strip()
         if not oid:
             continue
