@@ -697,11 +697,23 @@ def _try_fk_excel_download_ids(pg: Any) -> tuple[set[str], str]:
                 continue
 
     if btn is None:
+        # Also inspect "Other Actions" / "Orders" menu text without slice(0,12) truncation.
         try:
-            btns = pg.evaluate(
-                "() => [...document.querySelectorAll('button')].filter(b => b.offsetParent !== null).map(b => (b.innerText || '').trim().slice(0, 28)).filter(Boolean).slice(0, 12)"
+            menu_items = pg.evaluate(
+                """() => {
+                    const out = [];
+                    for (const el of document.querySelectorAll('button, [role="menuitem"], [role="option"], a')) {
+                        if (el.offsetParent === null) continue;
+                        const t = (el.innerText || '').trim().replace(/\\s+/g, ' ');
+                        if (!t) continue;
+                        if (/download|export|excel|csv|report|other actions|manifest|dispatch by|total \\d+/i.test(t)) {
+                            out.push(t.slice(0, 42));
+                        }
+                    }
+                    return [...new Set(out)].slice(0, 16);
+                }"""
             )
-            return set(), f"no_btn:{'|'.join(btns)}"
+            return set(), f"no_btn:{'|'.join(menu_items)}"
         except Exception:
             return set(), "no_btn"
 
@@ -790,7 +802,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
 
             # Build actual per-order channel status map (e.g. "To Accept", "To Pack", "Upcoming Orders")
             # Uses the exact JSON-encoded activeShipmentTile query format from sync_flipkart.py + pagination.
-            active_page_info: dict[str, Any] = {"hasMore": False}
+            active_page_info: dict[str, Any] = {"hasMore": False, "gql_total": 0, "gql_groups": 0, "gql_ships": 0}
 
             def _on_fk_response_v2(resp: Any) -> None:
                 if not active_tab_label[0]:
@@ -803,11 +815,20 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                     if fsg:
                         pi = fsg.get("pageInfo") or {}
                         active_page_info["hasMore"] = bool(pi.get("hasMore"))
-                        for sg in fsg.get("shipmentGroups") or []:
+                        active_page_info["gql_total"] = pi.get("total") or 0
+                        sgs = fsg.get("shipmentGroups") or []
+                        active_page_info["gql_groups"] = len(sgs)
+                        ship_cnt = 0
+                        for sg in sgs:
                             for sh in sg.get("shipments") or []:
+                                ship_cnt += 1
                                 oid = str(sh.get("orderId") or "").strip().upper()
                                 if oid:
                                     fk_status_map[oid] = active_tab_label[0]
+                            # Also check nested orderId regex inside group payload (in case Flipkart bundles >1 orderId)
+                            for oid in _RE_FK_OID.findall(json.dumps(sg)):
+                                fk_status_map.setdefault(oid.upper(), active_tab_label[0])
+                        active_page_info["gql_ships"] = ship_cnt
                     else:
                         raw_txt = json.dumps(data)
                         for oid in _RE_FK_OID.findall(raw_txt):
@@ -919,7 +940,8 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 except Exception:
                     extra_note = ""
                 got = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
-                tile_counts[q_key] = f"{got}/{q_cnt}{extra_note}"
+                gql_meta = f"[tot={active_page_info['gql_total']},grp={active_page_info['gql_groups']},sh={active_page_info['gql_ships']},more={int(active_page_info['hasMore'])}]"
+                tile_counts[q_key] = f"{got}/{q_cnt}{gql_meta}{extra_note}"
             active_tab_label[0] = ""
 
             out["status"] = "ok"
