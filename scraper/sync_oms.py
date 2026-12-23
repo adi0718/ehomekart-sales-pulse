@@ -239,7 +239,7 @@ def _trigger_export_and_download(page: Any, export_url: str, notifications_url: 
     export_btn = page.locator("#exportOrders a, a[title='Export Orders']").first
     export_btn.wait_for(state="visible", timeout=30000)
     export_btn.click()
-    page.wait_for_timeout(3000)
+    page.wait_for_timeout(1500)
 
     target_href: str | None = None
     for attempt in range(24):
@@ -271,7 +271,7 @@ def _trigger_export_and_download(page: Any, export_url: str, notifications_url: 
                     break
         if target_href:
             break
-        page.wait_for_timeout(5000)
+        page.wait_for_timeout(2000)
 
     if not target_href:
         raise RuntimeError(f"Timed out waiting for OMSGuru Export notification link ({tag}).")
@@ -348,7 +348,7 @@ def fetch_omsguru_exports(
         downloaded: list[Path] = []
         try:
             page.goto(OMSGURU_ORDERS_URL, wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_timeout(2000)
+            page.wait_for_timeout(800)
 
             current_url = page.url.lower()
             login_visible = page.locator("input[type='password']").count() > 0
@@ -384,7 +384,7 @@ def fetch_omsguru_exports(
                 return true;
             }""")
             if wh_selected:
-                page.wait_for_timeout(4000)
+                page.wait_for_timeout(2000)
 
             # Trigger "Fetch New Orders" on New tab so OMSGuru pulls latest channel orders first
             try:
@@ -399,7 +399,7 @@ def fetch_omsguru_exports(
                     fetch_btn.scroll_into_view_if_needed(timeout=4000)
                     fetch_btn.click(timeout=8000)
                     print("Triggered OMSGuru 'Fetch New Orders'...")
-                    page.wait_for_timeout(10000)
+                    page.wait_for_timeout(4000)
             except Exception as exc:
                 print(f"[WARN] Could not trigger Fetch New Orders (continuing): {exc}")
 

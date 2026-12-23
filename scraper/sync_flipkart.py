@@ -196,11 +196,11 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                 if graphql_seen[0] == 0 and not is_empty_after_goto:
                     did_reload = True
                     try:
-                        with page.expect_response(_is_shipment_graphql, timeout=6500):
+                        with page.expect_response(_is_shipment_graphql, timeout=4500):
                             page.reload(wait_until="domcontentloaded", timeout=60000)
                     except Exception:
                         pass
-                    page.wait_for_timeout(400)
+                    page.wait_for_timeout(300)
 
                 if tile_key in {"pendingToAccept", "pendingToPack"} and fsg_rows_seen[0] == 0 and not _tile_looks_empty():
                     order_id_btn = page.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')").last
@@ -261,8 +261,11 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                         next_btn = page.locator("[data-testid='next-page-button'], button[aria-label='Next Page']").first
                         if next_btn.count() > 0:
                             next_btn.scroll_into_view_if_needed(timeout=5000)
-                            next_btn.click(force=True, timeout=10000)
-                            page.wait_for_timeout(4000)
+                            try:
+                                with page.expect_response(_is_shipment_graphql, timeout=4500):
+                                    next_btn.click(force=True, timeout=10000)
+                            except Exception:
+                                page.wait_for_timeout(1200)
                     except Exception as exc:
                         print(f"[WARN] Could not paginate {tile_key} page 2: {exc}")
         finally:
