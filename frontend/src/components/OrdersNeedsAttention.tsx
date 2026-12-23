@@ -52,22 +52,55 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
   onAction,
   onRelogin,
 }) => {
-  if (!items.length) return null;
+  const openItems = items.filter((i) => i.status === 'open');
+  const retryingItems = items.filter((i) => i.status === 'retrying');
+
+  if (!openItems.length && !retryingItems.length) return null;
 
   return (
-    <section className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 shadow-2xs space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-xs font-bold text-rose-950 uppercase tracking-wide flex items-center gap-1.5">
-          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-          Needs Attention ({items.length})
-        </h2>
-        <span className="text-[11px] text-rose-700 font-medium">
-          Quarantined / operator action required
-        </span>
-      </div>
+    <div className="space-y-2.5">
+      {retryingItems.length > 0 && (
+        <section className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 shadow-2xs space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-bold text-blue-950 uppercase tracking-wide flex items-center gap-1.5">
+              <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />
+              Retrying Automatically ({retryingItems.length})
+            </h2>
+            <span className="text-[11px] text-blue-700 font-medium">
+              No action needed — checking again shortly
+            </span>
+          </div>
+          {retryingItems.map((item) => (
+            <div
+              key={item.id}
+              className="rounded-lg border border-blue-200/80 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+            >
+              <span className="text-slate-800 whitespace-pre-line break-words">
+                <strong className="uppercase text-blue-700 mr-1.5">{item.channel || item.kind}</strong>
+                {item.summary}
+              </span>
+              <span className="text-[10px] font-mono-num text-slate-400">
+                {formatIstTime(item.created_at)}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
 
-      <div className="space-y-2">
-        {items.map((item) => {
+      {openItems.length > 0 && (
+        <section className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 shadow-2xs space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-bold text-rose-950 uppercase tracking-wide flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              Needs Attention ({openItems.length})
+            </h2>
+            <span className="text-[11px] text-rose-700 font-medium">
+              Quarantined / operator action required
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {openItems.map((item) => {
           const meta = KIND_META[item.kind] || {
             label: item.kind,
             cls: 'bg-slate-100 text-slate-800 border-slate-200',
@@ -181,5 +214,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
         })}
       </div>
     </section>
+      )}
+    </div>
   );
 };

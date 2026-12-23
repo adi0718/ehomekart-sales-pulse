@@ -650,12 +650,19 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                     chan_kinds = chan_kinds + ("hazmat_unavailable",)
             resolve_attention(channel=jch, kinds=chan_kinds, resolved_by=f"auto_resolved:job_{job_id}")
             if jtype == "process" and params.get("batch_id"):
-                resolve_attention(
+                resolved_cnt = resolve_attention(
                     channel=jch,
                     kinds=("label_mismatch", "dispatch_pending"),
                     batch_id=str(params.get("batch_id") or ""),
                     resolved_by=f"auto_resolved:job_{job_id}",
                 )
+                parent_jid = params.get("parent_job_id")
+                if resolved_cnt > 0 and parent_jid:
+                    try:
+                        from ops_journal import stamp_parent_job_resolved
+                        stamp_parent_job_resolved(int(parent_jid), job_id, client=client)
+                    except Exception:
+                        pass
 
         if jtype == "pick" and jch == "sellerflex" and not params.get("dry_run") and final_job_status in ("ok", "partial"):
             try:
@@ -1534,6 +1541,15 @@ def _lane_worker_loop(
 
             if now - last_reap_ts >= 60.0:
                 last_reap_ts = now
+                try:
+                    from ops_journal import promote_stale_retrying
+                    prom = promote_stale_retrying(soft_minutes=10, hard_minutes=20, client=client)
+                    if prom:
+                        with _LOG_LOCK:
+                            print(f"[ops_worker:{host}] Promoted {len(prom)} stale retrying alert(s) to open.", flush=True)
+                except Exception as p_exc:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] promote_stale_retrying skipped ({p_exc})", flush=True)
                 try:
                     reap_res = client.rpc("reap_stale_ops_jobs", {"p_stale_sec": 900}).execute()
                     reaped_cnt = int(reap_res.data or 0)

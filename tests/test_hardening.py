@@ -137,7 +137,7 @@ class TestAttentionAutoResolve(unittest.TestCase):
         ]
         captured_ids = []
         mock_client = MagicMock()
-        mock_client.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = fake_rows
+        mock_client.table.return_value.select.return_value.in_.return_value.limit.return_value.execute.return_value.data = fake_rows
         def fake_in(col, ids):
             captured_ids.extend(ids)
             m = MagicMock()

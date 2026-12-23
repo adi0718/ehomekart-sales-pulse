@@ -470,8 +470,9 @@ def record_attention(
     summary: str,
     details: dict[str, Any] | None = None,
     run_id: int | None = None,
+    status: str = "open",
 ) -> bool:
-    """Fail-safe helper to insert an open item into `public.ops_attention` (deduped by uq_ops_attention_open)."""
+    """Fail-safe helper to insert an open/retrying item into `public.ops_attention` (deduped by uq_ops_attention_open)."""
     client = _get_client()
     if client is None:
         return False
@@ -479,6 +480,7 @@ def record_attention(
         raw_rid = os.getenv("EHK_OPS_RUN_ID", "").strip()
         if raw_rid.isdigit():
             run_id = int(raw_rid)
+    eff_status = status if status in ("open", "retrying") else "open"
     payload: dict[str, Any] = {
         "kind": kind,
         "channel": (channel or "")[:64],
@@ -488,7 +490,7 @@ def record_attention(
         "slot_key": (slot_key or "")[:96],
         "summary": _sanitize_text(summary or kind)[:500],
         "details_json": _redact_details(details or {}),
-        "status": "open",
+        "status": eff_status,
     }
     if run_id is not None:
         payload["run_id"] = run_id
@@ -551,7 +553,7 @@ def resolve_attention(
         res = (
             client.table("ops_attention")
             .select("id,kind,channel,batch_id,details_json")
-            .eq("status", "open")
+            .in_("status", ["open", "retrying"])
             .limit(100)
             .execute()
         )
@@ -600,3 +602,99 @@ def resolve_attention(
     except Exception as exc:
         _warn_db_error("resolve_attention", exc)
         return 0
+
+
+def promote_stale_retrying(
+    *,
+    soft_minutes: int = 10,
+    hard_minutes: int = 20,
+    client: Any = None,
+) -> list[dict[str, Any]]:
+    """Promote stale `retrying` alerts to `open` (single conditional UPDATE so ntfy fires once)."""
+    sb = client or _get_client()
+    if sb is None:
+        return []
+    promoted: list[dict[str, Any]] = []
+    now = datetime.now(timezone.utc)
+    try:
+        rows = (
+            sb.table("ops_attention")
+            .select("id,kind,channel,batch_id,summary,created_at,details_json")
+            .eq("status", "retrying")
+            .limit(50)
+            .execute()
+            .data
+            or []
+        )
+        for r in rows:
+            created_raw = str(r.get("created_at") or "").replace("Z", "+00:00")
+            if not created_raw:
+                continue
+            try:
+                age_min = (now - datetime.fromisoformat(created_raw)).total_seconds() / 60.0
+            except Exception:
+                continue
+            if age_min < soft_minutes:
+                continue
+            retry_active = False
+            details = r.get("details_json") or {}
+            retry_jid = details.get("retry_job_id")
+            if retry_jid and age_min < hard_minutes:
+                try:
+                    rj = sb.table("ops_jobs").select("status").eq("id", int(retry_jid)).limit(1).execute().data or []
+                    if rj and str(rj[0].get("status") or "") in ("queued", "running"):
+                        retry_active = True
+                except Exception:
+                    pass
+            if retry_active and age_min < hard_minutes:
+                continue
+            upd = (
+                sb.table("ops_attention")
+                .update({"status": "open"})
+                .eq("id", r["id"])
+                .eq("status", "retrying")
+                .execute()
+            )
+            if upd.data:
+                promoted.append(r)
+                try:
+                    from notify_ntfy import send_ntfy_card
+                    send_ntfy_card(
+                        title=f"Needs Attention: {r.get('channel') or r.get('kind')}",
+                        subtitle=str(r.get("summary") or "")[:220],
+                        status="error",
+                        level="alert",
+                        priority="high",
+                        dedupe_key=f"promoted_attn|{r['id']}",
+                        dedupe_sec=3600,
+                    )
+                except Exception:
+                    pass
+    except Exception as exc:
+        _warn_db_error("promote_stale_retrying", exc)
+    return promoted
+
+
+def stamp_parent_job_resolved(
+    parent_job_id: int | None,
+    resolved_by_job_id: int,
+    *,
+    client: Any = None,
+) -> bool:
+    """Stamp resolved_by_job_id + resolved_at on a recovered parent ops_jobs row."""
+    if not parent_job_id:
+        return False
+    sb = client or _get_client()
+    if sb is None:
+        return False
+    try:
+        sb.table("ops_jobs").update(
+            {
+                "resolved_by_job_id": int(resolved_by_job_id),
+                "resolved_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ).eq("id", int(parent_job_id)).execute()
+        return True
+    except Exception as exc:
+        _warn_db_error("stamp_parent_job_resolved", exc)
+        return False
