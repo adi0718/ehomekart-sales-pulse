@@ -354,7 +354,9 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       {/* Editable Ads Bot Rules at the TOP of the page */}
       <AdsRulesTable
         session={session || null}
-        isOwner={(session?.user?.email || '').toLowerCase() === 'adi0723@gmail.com'}
+        isOwner={['adi0723@gmail.com', 'arktraders1@gmail.com'].includes(
+          (session?.user?.email || '').toLowerCase()
+        )}
         onConfigChange={setAdsCfg}
       />
 

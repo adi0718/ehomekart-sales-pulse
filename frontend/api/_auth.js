@@ -1,4 +1,5 @@
 export const OWNER_EMAIL = 'adi0723@gmail.com';
+export const FULL_OPS_EMAILS = [OWNER_EMAIL, 'arktraders1@gmail.com'];
 export const BUCKET_NAME = 'bot-sessions';
 export const ALLOWED_EMAILS_OBJECT = 'allowed_emails.json';
 export const ACCESS_REQUESTS_OBJECT = 'access_requests.json';
@@ -102,5 +103,12 @@ export async function verifyAuthorizedUser(req, supabaseUrl, serviceKey, { requi
       error: `Access denied for ${email}. Request an invite from ${OWNER_EMAIL}.`,
     };
   }
-  return { ok: true, user, email, isOwner: email === OWNER_EMAIL, allowed };
+  return {
+    ok: true,
+    user,
+    email,
+    isOwner: email === OWNER_EMAIL,
+    hasFullOpsAccess: FULL_OPS_EMAILS.includes(email),
+    allowed,
+  };
 }

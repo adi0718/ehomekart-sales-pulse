@@ -690,8 +690,8 @@ export default async function handler(req, res) {
   const action = String(body.action || '').trim();
 
   if (action === 'save_ads_config') {
-    if (!auth.isOwner) {
-      return res.status(403).json({ error: 'Only the owner can edit Ads Bot rules.' });
+    if (!auth.hasFullOpsAccess) {
+      return res.status(403).json({ error: 'Restricted to owner and office ops.' });
     }
     const rawCfg = body.ads_config || {};
     const safeTime = (v, fb) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '').trim()) ? String(v).trim() : fb);
@@ -917,7 +917,7 @@ export default async function handler(req, res) {
 
   const workerInfo = await getWorkerStatus(supabaseUrl, serviceKey);
   const useQueue = workerInfo.online.length > 0;
-  const allowEmergencyFallback = Boolean(body.allow_github_fallback) && auth.isOwner && Boolean(githubPat);
+  const allowEmergencyFallback = Boolean(body.allow_github_fallback) && auth.hasFullOpsAccess && Boolean(githubPat);
   const hostSummary = workerInfo.online.map((w) => w.host).join(', ');
 
   if (action === 'attention_action') {
@@ -1143,8 +1143,8 @@ export default async function handler(req, res) {
     if (!job) {
       return res.status(404).json({ error: `Job #${jobId} not found.` });
     }
-    if (!auth.isOwner && String(job.requested_by || '').toLowerCase() !== String(auth.email || '').toLowerCase()) {
-      return res.status(403).json({ error: 'Only the owner or job requester can cancel this job.' });
+    if (!auth.hasFullOpsAccess && String(job.requested_by || '').toLowerCase() !== String(auth.email || '').toLowerCase()) {
+      return res.status(403).json({ error: 'Only the owner, office ops, or job requester can cancel this job.' });
     }
     if (job.status !== 'queued') {
       return res.status(409).json({ error: `Job #${jobId} is ${job.status}; only queued jobs can be cancelled in Phase 1.` });
@@ -1419,8 +1419,8 @@ export default async function handler(req, res) {
   if (action === 'ads_run') {
     const mode = ['boost', 'portfolio', 'reset'].includes(body.mode) ? body.mode : 'boost';
     const isDry = Boolean(body.dry_run);
-    if (!isDry && !auth.isOwner) {
-      return res.status(403).json({ error: 'Only the account owner can trigger live Amazon Ads budget updates.' });
+    if (!isDry && !auth.hasFullOpsAccess) {
+      return res.status(403).json({ error: 'Only the owner or office ops can trigger live Amazon Ads budget updates.' });
     }
     if (useQueue) {
       const q = await enqueueOpsJob(supabaseUrl, serviceKey, {

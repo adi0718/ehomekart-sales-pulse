@@ -127,8 +127,8 @@ export default async function handler(req, res) {
   }
 
   if (action === 'get_relogin_link') {
-    if (!auth.isOwner) {
-      return res.status(403).json({ error: 'Restricted to account owner.' });
+    if (!auth.hasFullOpsAccess) {
+      return res.status(403).json({ error: 'Restricted to owner and office ops.' });
     }
     const data = await readBucketJson(supabaseUrl, serviceKey, `relogin_active_${service}.json`, null);
     const expiresMs = data?.expires_at ? new Date(data.expires_at).getTime() : 0;
@@ -152,8 +152,8 @@ export default async function handler(req, res) {
   }
 
   if (action === 'start_cloud_relogin') {
-    if (!auth.isOwner) {
-      return res.status(403).json({ error: 'Only the account owner can start a cloud re-login browser.' });
+    if (!auth.hasFullOpsAccess) {
+      return res.status(403).json({ error: 'Only the owner or office ops can start a cloud re-login browser.' });
     }
     if (!githubPat) {
       return res.status(503).json({
@@ -175,8 +175,8 @@ export default async function handler(req, res) {
   }
 
   if (action === 'upload_cookies') {
-    if (!auth.isOwner) {
-      return res.status(403).json({ error: 'Only the account owner can upload session cookies.' });
+    if (!auth.hasFullOpsAccess) {
+      return res.status(403).json({ error: 'Only the owner or office ops can upload session cookies.' });
     }
     let parsed;
     try {
