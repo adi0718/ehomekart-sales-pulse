@@ -284,6 +284,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       flex?: {
         status?: string;
         updated_at?: string;
+        proof_updated_at?: string;
         note?: string;
         slots?: Array<{
           slot: string;
@@ -302,6 +303,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       df?: {
         status?: string;
         updated_at?: string;
+        proof_updated_at?: string;
         due_today?: number;
         total_unshipped?: number;
         unshipped_count?: number;
@@ -311,6 +313,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       flipkart?: {
         status?: string;
         updated_at?: string;
+        proof_updated_at?: string;
         to_accept?: number;
         to_pack?: number;
         to_dispatch?: number;
@@ -356,6 +359,39 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       // ignore blip
     }
   }, [isDemoMode, session]);
+
+  const [proofUrls, setProofUrls] = useState<Record<string, string>>({});
+  const [proofModal, setProofModal] = useState<{ ch: string; title: string; ts: string; url: string } | null>(null);
+
+  useEffect(() => {
+    if (isDemoMode || !session?.access_token || !portalAudit?.portals) return;
+    let cancelled = false;
+    const targets: Array<{ ch: 'flex' | 'df' | 'flipkart'; ts?: string }> = [
+      { ch: 'flex', ts: portalAudit.portals.flex?.proof_updated_at },
+      { ch: 'df', ts: portalAudit.portals.df?.proof_updated_at },
+      { ch: 'flipkart', ts: portalAudit.portals.flipkart?.proof_updated_at },
+    ];
+    for (const t of targets) {
+      if (!t.ts) continue;
+      fetch(`/api/order-actions?portal_proof=${t.ch}&t=${encodeURIComponent(t.ts)}`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+        cache: 'no-store',
+      })
+        .then((r) => (r.ok ? r.blob() : null))
+        .then((blob) => {
+          if (cancelled || !blob) return;
+          const nextUrl = URL.createObjectURL(blob);
+          setProofUrls((prev) => {
+            if (prev[t.ch]) URL.revokeObjectURL(prev[t.ch]);
+            return { ...prev, [t.ch]: nextUrl };
+          });
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemoMode, session?.access_token, portalAudit]);
 
   const loadPortalAudit = useCallback(async () => {
     if (isDemoMode || !session?.access_token) return;
@@ -1534,6 +1570,40 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     );
                   })()}
 
+                  {/* Temporary proof screenshot below OMS table (click to zoom) */}
+                  {(meta.key === 'flex' || meta.key === 'df' || meta.key === 'flipkart') &&
+                    proofUrls[meta.key] && (() => {
+                      const pTs =
+                        portalAudit?.portals?.[meta.key as 'flex' | 'df' | 'flipkart']?.proof_updated_at ||
+                        portalAudit?.updated_at ||
+                        '';
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProofModal({
+                              ch: meta.key,
+                              title: meta.title,
+                              ts: pTs,
+                              url: proofUrls[meta.key],
+                            })
+                          }
+                          className="w-full rounded-lg border border-slate-200 overflow-hidden bg-slate-50 hover:opacity-95 transition-opacity cursor-pointer text-left"
+                          title="Click to zoom portal proof screenshot"
+                        >
+                          <div className="flex items-center justify-between px-1.5 py-0.5 bg-slate-100 text-[9.5px] font-mono-num text-slate-600 border-b border-slate-200">
+                            <span className="font-sans font-semibold">Portal Proof</span>
+                            <span>{pTs ? formatIstTime(pTs) : ''}</span>
+                          </div>
+                          <img
+                            src={proofUrls[meta.key]}
+                            alt={`${meta.title} portal proof`}
+                            className="w-full h-16 object-cover object-top block"
+                          />
+                        </button>
+                      );
+                    })()}
+
                   {/* Tight Next / Last / Date Checkboxes */}
                   <div className="pt-1.5 border-t border-slate-100 space-y-0.5 text-[10.5px]">
                     <div className="flex items-center gap-1 min-w-0">
@@ -2265,6 +2335,43 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   </div>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {proofModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setProofModal(null)}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl max-w-5xl w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200">
+              <div className="text-sm font-bold text-slate-900">
+                {proofModal.title} — Portal Proof{' '}
+                {proofModal.ts && (
+                  <span className="ml-2 text-xs font-mono-num font-normal text-slate-500">
+                    {formatIstTime(proofModal.ts)} IST
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setProofModal(null)}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <div className="p-2 bg-slate-50 max-h-[80vh] overflow-auto">
+              <img
+                src={proofModal.url}
+                alt={`${proofModal.title} portal proof full view`}
+                className="w-full h-auto rounded border border-slate-200"
+              />
             </div>
           </div>
         </div>

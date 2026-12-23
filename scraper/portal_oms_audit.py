@@ -162,17 +162,60 @@ def compare_portal_vs_oms(
     return mismatches
 
 
+def _upload_proof_screenshot(
+    sb: Any,
+    channel: str,
+    pg: Any,
+    *,
+    scroll_text: str | None = None,
+) -> str:
+    """Capture a compact JPEG proof screenshot and upsert to bot-sessions/portal_proof_<ch>.jpg."""
+    if sb is None:
+        return ""
+    try:
+        if scroll_text:
+            try:
+                loc = pg.locator(f"text=/{scroll_text}/i").first
+                if loc.count() > 0:
+                    loc.scroll_into_view_if_needed(timeout=4000)
+                    pg.wait_for_timeout(600)
+            except Exception:
+                pass
+        img_bytes = pg.screenshot(type="jpeg", quality=72, full_page=False, timeout=15000)
+        obj_name = f"portal_proof_{channel}.jpg"
+        sb.storage.from_(BUCKET_NAME).upload(
+            obj_name,
+            img_bytes,
+            {"content-type": "image/jpeg", "x-upsert": "true"},
+        )
+        return _now_ist().isoformat()
+    except Exception as exc:
+        print(f"[portal_oms_audit] proof screenshot skipped for {channel} ({exc})", flush=True)
+        return ""
+
+
 def _parse_flex_today_slots(pg: Any) -> list[dict[str, Any]]:
     """Parse Seller Flex 'Your orders for today' table rows into structured slot dicts."""
     try:
         rows = pg.evaluate(
             """() => {
+                // 1) Standard HTML <table>
                 const tables = [...document.querySelectorAll('table')];
                 for (const t of tables) {
                     const hdr = (t.querySelector('thead')?.innerText || t.innerText || '').toLowerCase();
-                    if (!hdr.includes('shipout time') || !hdr.includes('assigned to picklist')) continue;
-                    const bodyRows = [...t.querySelectorAll('tbody tr')];
-                    return bodyRows.map(tr => [...tr.querySelectorAll('td')].map(td => (td.innerText || '').trim()));
+                    if (!hdr.includes('shipout time') && !hdr.includes('your orders for today')) continue;
+                    const bodyRows = [...t.querySelectorAll('tbody tr, tr')];
+                    const parsed = bodyRows
+                        .map(tr => [...tr.querySelectorAll('td')].map(td => (td.innerText || '').trim()))
+                        .filter(cols => cols.length >= 7);
+                    if (parsed.length) return parsed;
+                }
+                // 2) ARIA / flex-grid fallback
+                const ariaRows = [...document.querySelectorAll('[role="row"]')];
+                if (ariaRows.length) {
+                    return ariaRows
+                        .map(r => [...r.querySelectorAll('[role="cell"], [role="gridcell"]')].map(c => (c.innerText || '').trim()))
+                        .filter(cols => cols.length >= 7);
                 }
                 return [];
             }"""
@@ -222,7 +265,7 @@ def _parse_flex_today_slots(pg: Any) -> list[dict[str, Any]]:
     return slots
 
 
-def _audit_sellerflex(p: Any) -> dict[str, Any]:
+def _audit_sellerflex(p: Any, sb: Any = None) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
         "unshipped_count": 0,
@@ -245,18 +288,25 @@ def _audit_sellerflex(p: Any) -> dict[str, Any]:
     )
     try:
         pg = c.pages[0] if c.pages else c.new_page()
+        pg.set_viewport_size({"width": 1366, "height": 820})
+        # Check Seller Flex /pick first, then dashboard home for 'Your orders for today' table.
         pg.goto("https://sellerflex.amazon.in/pick", wait_until="domcontentloaded", timeout=35000)
-        pg.wait_for_timeout(3000)
+        pg.wait_for_timeout(4500)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             out["status"] = "session_expired"
             return out
         slots = _parse_flex_today_slots(pg)
         if not slots:
-            # Dashboard home page always hosts 'Your orders for today' table on Seller Flex.
-            pg.goto("https://sellerflex.amazon.in/", wait_until="domcontentloaded", timeout=35000)
-            pg.wait_for_timeout(3000)
-            if not (_is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0):
-                slots = _parse_flex_today_slots(pg)
+            for alt_url in ("https://sellerflex.amazon.in/", "https://sellerflex.amazon.in/home"):
+                try:
+                    pg.goto(alt_url, wait_until="domcontentloaded", timeout=35000)
+                    pg.wait_for_timeout(4500)
+                    if not (_is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0):
+                        slots = _parse_flex_today_slots(pg)
+                        if slots:
+                            break
+                except Exception:
+                    continue
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
         m_new = re.search(r"New\s+orders?\s*\n?\s*(\d+)", body_txt, re.I)
         m_asgn = re.search(r"Assigned\s+to\s+Picklist\s*\n?\s*(\d+)", body_txt, re.I)
@@ -268,12 +318,14 @@ def _audit_sellerflex(p: Any) -> dict[str, Any]:
             new_cnt = max(new_cnt, sum(s["new"] + s["pending"] for s in slots))
             asgn_cnt = max(asgn_cnt, sum(s["assigned"] for s in slots))
             missed_cnt = max(missed_cnt, sum(1 for s in slots if s["missed"]))
+        proof_ts = _upload_proof_screenshot(sb, "flex", pg, scroll_text="Your orders for today")
         out["status"] = "ok"
         out["slots"] = slots
         out["unshipped_count"] = new_cnt + asgn_cnt
         out["new_orders"] = new_cnt
         out["assigned_picklist"] = asgn_cnt
         out["missed_count"] = missed_cnt
+        out["proof_updated_at"] = proof_ts
         out["note"] = f"New={new_cnt}, Assigned={asgn_cnt}" + (f", Missed={missed_cnt}" if missed_cnt else "")
     except Exception as exc:
         out["note"] = str(exc)[:200]
@@ -282,7 +334,7 @@ def _audit_sellerflex(p: Any) -> dict[str, Any]:
     return out
 
 
-def _audit_amazon_df(p: Any) -> dict[str, Any]:
+def _audit_amazon_df(p: Any, sb: Any = None) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
         "unshipped_count": 0,
@@ -305,6 +357,7 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
     )
     try:
         pg = c.pages[0] if c.pages else c.new_page()
+        pg.set_viewport_size({"width": 1366, "height": 820})
         pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(4000)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
@@ -367,12 +420,14 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
         # Only capture order IDs if NEW ORDERS due today > 0 (never flag future/all unshipped IDs).
         oids = sorted(set(_RE_AMZ_OID.findall(body_txt))) if due_today_cnt > 0 else []
 
+        proof_ts = _upload_proof_screenshot(sb, "df", pg)
         out["status"] = "ok"
         out["unshipped_count"] = due_today_cnt
         out["total_unshipped"] = total_unship
         out["due_today"] = due_today_cnt
         out["filtered_today"] = filtered_today
         out["order_ids"] = oids[:50]
+        out["proof_updated_at"] = proof_ts
         out["note"] = f"DueToday={due_today_cnt}, Unshipped={total_unship}" + ("" if filtered_today else " (filter=fallback)")
     except Exception as exc:
         out["note"] = str(exc)[:200]
@@ -453,7 +508,7 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
     return out
 
 
-def _audit_flipkart(p: Any) -> dict[str, Any]:
+def _audit_flipkart(p: Any, sb: Any = None) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
         "unshipped_count": 0,
@@ -474,6 +529,7 @@ def _audit_flipkart(p: Any) -> dict[str, Any]:
     )
     try:
         pg = c.pages[0] if c.pages else c.new_page()
+        pg.set_viewport_size({"width": 1366, "height": 820})
         pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(4500)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
@@ -489,20 +545,24 @@ def _audit_flipkart(p: Any) -> dict[str, Any]:
             to_acc = int(m_acc.group(1)) if m_acc else 0
             to_pack = int(m_pack.group(1)) if m_pack else 0
             to_disp = int(m_disp.group(1)) if m_disp else 0
+            proof_ts = _upload_proof_screenshot(sb, "flipkart", pg)
             out["status"] = "ok"
             out["to_accept"] = to_acc
             out["to_pack"] = to_pack
             out["to_dispatch"] = to_disp
             out["unshipped_count"] = to_acc + to_pack
             out["order_ids"] = []
+            out["proof_updated_at"] = proof_ts
             out["note"] = f"ToAccept={to_acc}, ToPack={to_pack}, ToDispatch={to_disp}"
         else:
             oids = sorted({m.upper() for m in _RE_FK_OID.findall(body_txt)})
             m_pend = re.search(r"Pending\s+Labels?\s*\n?\s*(\d+)|To\s+Pack\s*\n?\s*(\d+)", body_txt, re.I)
             cnt = int((m_pend.group(1) or m_pend.group(2)) if m_pend else 0)
+            proof_ts = _upload_proof_screenshot(sb, "flipkart", pg)
             out["status"] = "ok"
             out["unshipped_count"] = cnt
             out["order_ids"] = oids[:50]
+            out["proof_updated_at"] = proof_ts
             out["note"] = f"Pending={cnt}"
     except Exception as exc:
         out["note"] = str(exc)[:200]
@@ -553,7 +613,7 @@ def run_portal_oms_audit(*, channels: list[str] | None = None, notify: bool = Tr
                     "note": f"Upload session via Re-Login ({obj})",
                 }
                 continue
-            portal_results[ch] = fns[ch](p)
+            portal_results[ch] = fns[ch](p, sb) if ch in ("flex", "df", "flipkart") else fns[ch](p)
 
     mismatches = compare_portal_vs_oms(portal_results, oms_new, emitted_pdf_text=pdf_txt)
     mismatch_chs = {m["channel"] for m in mismatches}

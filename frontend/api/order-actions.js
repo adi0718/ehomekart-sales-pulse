@@ -631,6 +631,23 @@ export default async function handler(req, res) {
       const audit = (await readBucketJson(supabaseUrl, serviceKey, 'portal_oms_audit.json')) || null;
       return res.status(200).json({ ok: true, audit });
     }
+    const wantProof = String(req.query?.portal_proof || '').trim().toLowerCase();
+    if (['flex', 'df', 'flipkart'].includes(wantProof)) {
+      const objUrl = `${supabaseUrl.replace(/\/$/, '')}/storage/v1/object/bot-sessions/portal_proof_${wantProof}.jpg`;
+      const imgResp = await fetch(objUrl, {
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+        },
+      });
+      if (!imgResp.ok) {
+        return res.status(404).json({ ok: false, error: 'No proof screenshot yet' });
+      }
+      const buf = Buffer.from(await imgResp.arrayBuffer());
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(buf);
+    }
     const wantPrintQueue = req.query?.print_queue === '1' || reqUrl.includes('print_queue=1');
     if (wantPrintQueue) {
       const dateRaw = String(req.query?.date || '').trim();
