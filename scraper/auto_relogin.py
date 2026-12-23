@@ -6,6 +6,8 @@ Reads optional local-only credentials from `C:\\ehomekart-runner\\.env`
   - OMSGURU_EMAIL, OMSGURU_PASSWORD
   - AMZ_BOT_EMAIL, AMZ_BOT_PASSWORD, AMZ_BOT_TOTP_SECRET
   - SELLERFLEX_EMAIL, SELLERFLEX_PASSWORD, SELLERFLEX_TOTP_SECRET
+  - AMAZON_DF_EMAIL, AMAZON_DF_PASSWORD, AMAZON_DF_TOTP_SECRET
+  - FIRSTCRY_EMAIL, FIRSTCRY_PASSWORD
   - FLIPKART_EMAIL, FLIPKART_PASSWORD
 
 Never prints passwords, TOTP secrets, or generated OTP codes.
@@ -165,6 +167,10 @@ def _relogin_amazon_like(page: Any, portal: str) -> tuple[bool, str]:
         email = (os.getenv("SELLERFLEX_EMAIL") or os.getenv("AMZ_BOT_EMAIL") or "").strip()
         password = (os.getenv("SELLERFLEX_PASSWORD") or os.getenv("AMZ_BOT_PASSWORD") or "").strip()
         totp_secret = (os.getenv("SELLERFLEX_TOTP_SECRET") or os.getenv("AMZ_BOT_TOTP_SECRET") or "").strip()
+    elif portal == "amazon_df":
+        email = os.getenv("AMAZON_DF_EMAIL", "").strip()
+        password = os.getenv("AMAZON_DF_PASSWORD", "").strip()
+        totp_secret = os.getenv("AMAZON_DF_TOTP_SECRET", "").strip()
     else:
         email = os.getenv("AMZ_BOT_EMAIL", "").strip()
         password = os.getenv("AMZ_BOT_PASSWORD", "").strip()
@@ -358,6 +364,54 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
     return False, "login_failed"
 
 
+def _relogin_firstcry(page: Any) -> tuple[bool, str]:
+    email = os.getenv("FIRSTCRY_EMAIL", "").strip()
+    password = os.getenv("FIRSTCRY_PASSWORD", "").strip()
+    if not email or not password:
+        return False, "missing_credentials"
+
+    filled_email = _fill_first_visible(
+        page,
+        (
+            "input[type='email']",
+            "input[name*='email' i]",
+            "input[name*='user' i]",
+            "input[id*='user' i]",
+            "input[id*='email' i]",
+            "input[type='text']",
+        ),
+        email,
+    )
+    filled_pwd = _fill_first_visible(
+        page,
+        ("input[type='password']", "input[name*='pass' i]", "input[id*='pass' i]"),
+        password,
+    )
+    if not (filled_email and filled_pwd):
+        return False, "login_form_not_found"
+
+    clicked = _click_first_visible(
+        page,
+        (
+            "button[type='submit']",
+            "input[type='submit']",
+            "button:has-text('Login')",
+            "button:has-text('Log in')",
+            "button:has-text('Sign in')",
+        ),
+    )
+    if not clicked:
+        try:
+            page.locator("input[type='password']").first.press("Enter")
+        except Exception:
+            return False, "submit_failed"
+
+    if _wait_off_auth(page, timeout_ms=18000):
+        page.wait_for_timeout(1500)
+        return True, "ok"
+    return False, "login_failed"
+
+
 def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
     """
     Attempt automated sign-in at most once per portal per process run.
@@ -381,8 +435,10 @@ def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
     try:
         if key == "omsguru":
             ok, reason = _relogin_omsguru(page)
-        elif key in ("amazon", "sellerflex"):
+        elif key in ("amazon", "sellerflex", "amazon_df"):
             ok, reason = _relogin_amazon_like(page, key)
+        elif key == "firstcry":
+            ok, reason = _relogin_firstcry(page)
         elif key == "flipkart":
             ok, reason = _relogin_flipkart(page)
         else:

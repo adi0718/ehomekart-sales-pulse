@@ -46,6 +46,7 @@ from amazon_session_store import (
     load_office_env,
     open_portal_context,
 )
+from auto_relogin import try_auto_relogin
 from notify_ntfy import send_ntfy_card
 from ops_journal import record_attention, resolve_attention
 
@@ -231,6 +232,11 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
         pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(4000)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
+            relogin_ok, _ = try_auto_relogin(pg, "amazon_df")
+            if relogin_ok:
+                pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=35000)
+                pg.wait_for_timeout(4000)
+        if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             out["status"] = "session_expired"
             return out
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
@@ -278,6 +284,11 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
         pg = c.pages[0] if c.pages else c.new_page()
         pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(3500)
+        if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
+            relogin_ok, _ = try_auto_relogin(pg, "firstcry")
+            if relogin_ok:
+                pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
+                pg.wait_for_timeout(3500)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             out["status"] = "session_expired"
             return out
