@@ -261,6 +261,17 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
     return out
 
 
+def _has_visible_password(pg: Any) -> bool:
+    try:
+        loc = pg.locator("input[type='password']")
+        for i in range(loc.count()):
+            if loc.nth(i).is_visible():
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def _audit_firstcry(p: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
@@ -285,13 +296,13 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
         pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(3500)
         relogin_note = ""
-        if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
+        if _is_signin_url(pg.url) or _has_visible_password(pg):
             relogin_ok, relogin_reason = try_auto_relogin(pg, "firstcry")
             relogin_note = f"relogin={relogin_reason}"
             if relogin_ok:
                 pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
                 pg.wait_for_timeout(3500)
-        if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
+        if _is_signin_url(pg.url) or _has_visible_password(pg):
             out["status"] = "session_expired"
             out["note"] = f"url={pg.url[:100]} {relogin_note}".strip()
             return out

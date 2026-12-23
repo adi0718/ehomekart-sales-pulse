@@ -374,6 +374,7 @@ def _relogin_firstcry(page: Any) -> tuple[bool, str]:
         page,
         (
             "input[type='email']",
+            "input[placeholder*='Email' i]",
             "input[name*='email' i]",
             "input[name*='user' i]",
             "input[id*='user' i]",
@@ -393,9 +394,10 @@ def _relogin_firstcry(page: Any) -> tuple[bool, str]:
     clicked = _click_first_visible(
         page,
         (
+            "button[type='submit']:has-text('Login')",
+            "button:has-text('Login')",
             "button[type='submit']",
             "input[type='submit']",
-            "button:has-text('Login')",
             "button:has-text('Log in')",
             "button:has-text('Sign in')",
         ),
@@ -406,9 +408,61 @@ def _relogin_firstcry(page: Any) -> tuple[bool, str]:
         except Exception:
             return False, "submit_failed"
 
-    if _wait_off_auth(page, timeout_ms=18000):
-        page.wait_for_timeout(1500)
-        return True, "ok"
+    elapsed = 0
+    while elapsed < 18000:
+        page.wait_for_timeout(1000)
+        elapsed += 1000
+        # Dismiss optional "Change Password" reminder modal if shown.
+        try:
+            skip_btn = page.locator("button:has-text('Skip')").first
+            if skip_btn.count() > 0 and skip_btn.is_visible():
+                skip_btn.click(timeout=4000)
+                page.wait_for_timeout(1500)
+                continue
+        except Exception:
+            pass
+        # Detect OTP prompt immediately instead of generic login_failed.
+        try:
+            otp_inp = page.locator("input[placeholder*='OTP' i]").first
+            if otp_inp.count() > 0 and otp_inp.is_visible():
+                return False, "otp_required"
+        except Exception:
+            pass
+        # FirstCry Vcom is a Vue/Bulma SPA; check visible password field rather than DOM count.
+        try:
+            pwd_vis = False
+            pwd_loc = page.locator("input[type='password']")
+            for i in range(pwd_loc.count()):
+                if pwd_loc.nth(i).is_visible():
+                    pwd_vis = True
+                    break
+            if not pwd_vis and not _is_auth_url(page.url):
+                page.wait_for_timeout(1500)
+                return True, "ok"
+        except Exception:
+            pass
+
+    # Safe diagnostic keyword check (never logs credentials or raw tokens).
+    try:
+        txt = (page.evaluate("() => (document.body?.innerText || '')") or "").lower()
+        for kw, code in (
+            ("enter otp", "otp_required"),
+            ("resend otp", "otp_required"),
+            ("invalid", "invalid_credentials"),
+            ("incorrect", "invalid_credentials"),
+            ("wrong password", "invalid_credentials"),
+            ("locked", "account_locked"),
+            ("captcha", "captcha_required"),
+            ("change password", "change_password_prompt"),
+            ("accept", "terms_prompt"),
+        ):
+            if kw in txt:
+                # Only treat hidden modal keywords if the corresponding control is visible.
+                if code in ("otp_required", "change_password_prompt", "terms_prompt"):
+                    continue
+                return False, code
+    except Exception:
+        pass
     return False, "login_failed"
 
 
