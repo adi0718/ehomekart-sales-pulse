@@ -1349,7 +1349,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-start">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-stretch">
           {CHANNEL_META.map((meta) => {
             const chCfg = config.channels[meta.key];
             const snap = omsSnap[meta.key] || {};
@@ -1471,60 +1471,46 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     </div>
                   )}
 
-                  {/* Flex Portal Truth table (live from sellerflex.amazon.in) */}
-                  {meta.key === 'flex' && Array.isArray(portalAudit?.portals?.flex?.slots) && portalAudit.portals.flex.slots.length > 0 && (
-                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 overflow-hidden text-[10px] font-mono-num">
-                      <div className="flex items-center justify-between px-1.5 py-0.5 bg-indigo-100/70 border-b border-indigo-200 font-sans">
-                        <span className="text-[9.5px] font-bold text-indigo-950 uppercase tracking-wide">
-                          Flex Portal Truth
+                  {/* Uniform 1-line Portal Status Pill (keeps all 4 cards equal height; proofs live in wide strip below) */}
+                  {meta.key === 'flex' && (() => {
+                    const fl = portalAudit?.portals?.flex;
+                    if (!fl || fl.status !== 'ok') {
+                      return (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-500 flex items-center justify-between gap-1.5">
+                          <span className="truncate">Portal: pending</span>
+                        </div>
+                      );
+                    }
+                    const newCnt = fl.new_orders ?? 0;
+                    const asgCnt = fl.assigned_picklist ?? 0;
+                    const isAlert = newCnt > 0 || asgCnt > 0;
+                    return (
+                      <div
+                        className={`rounded-lg border px-2 py-1 text-[10px] font-mono-num flex items-center justify-between gap-1.5 ${
+                          isAlert
+                            ? 'border-rose-300 bg-rose-50 text-rose-800 font-bold'
+                            : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                        }`}
+                      >
+                        <span className="font-sans font-semibold truncate">
+                          {isAlert ? `● New ${newCnt} · Asg ${asgCnt}` : '● Portal: 0 due'}
                         </span>
-                        <span className="text-[9.5px] text-indigo-700 font-mono-num">
-                          {formatIstTime(portalAudit.portals.flex.updated_at || portalAudit.updated_at || '')}
+                        <span className="text-[9.5px] opacity-75 shrink-0">
+                          {formatIstTime(fl.updated_at || portalAudit?.updated_at || '')}
                         </span>
                       </div>
-                      <div className="grid grid-cols-[minmax(0,1.4fr)_repeat(4,minmax(0,0.68fr))] px-1.5 py-0.5 bg-white/70 text-[9px] font-sans font-semibold text-slate-500 border-b border-indigo-100">
-                        <span>CPT</span>
-                        <span className="text-right">New</span>
-                        <span className="text-right">Asg</span>
-                        <span className="text-right">P/S</span>
-                        <span className="text-right">Tot</span>
-                      </div>
-                      <div className="divide-y divide-indigo-100/80 bg-white/60">
-                        {portalAudit.portals.flex.slots.map((sl) => {
-                          const newCnt = (sl.new || 0) + (sl.pending || 0);
-                          const asgCnt = sl.assigned || 0;
-                          const doneCnt = (sl.packed || 0) + (sl.shipped || 0);
-                          const isRed = Boolean(sl.missed) || newCnt > 0;
-                          const isAmber = !isRed && asgCnt > 0;
-                          return (
-                            <div
-                              key={sl.slot}
-                              className={`grid grid-cols-[minmax(0,1.4fr)_repeat(4,minmax(0,0.68fr))] px-1.5 py-0.5 items-center ${
-                                isRed
-                                  ? 'bg-rose-50 text-rose-800 font-bold'
-                                  : isAmber
-                                  ? 'bg-amber-50 text-amber-800 font-bold'
-                                  : 'text-slate-700'
-                              }`}
-                            >
-                              <span className="font-sans truncate pr-1">
-                                {sl.slot}
-                                {sl.missed ? ' · Missed' : ''}
-                              </span>
-                              <span className="text-right">{newCnt}</span>
-                              <span className="text-right">{asgCnt}</span>
-                              <span className="text-right text-emerald-700 font-normal">{doneCnt}</span>
-                              <span className="text-right font-semibold">{sl.total || 0}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
-                  {/* DF & Flipkart Portal Truth compact summary */}
-                  {meta.key === 'df' && portalAudit?.portals?.df?.status === 'ok' && (() => {
-                    const df = portalAudit.portals.df;
+                  {meta.key === 'df' && (() => {
+                    const df = portalAudit?.portals?.df;
+                    if (!df || df.status !== 'ok') {
+                      return (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-500 flex items-center justify-between gap-1.5">
+                          <span className="truncate">Portal: paused &gt;4pm</span>
+                        </div>
+                      );
+                    }
                     const dueToday = df.due_today ?? 0;
                     const totalUnship = df.total_unshipped ?? df.unshipped_count ?? 0;
                     const isAlert = dueToday > 0;
@@ -1537,17 +1523,30 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                         }`}
                       >
                         <span className="font-sans font-semibold truncate">
-                          Portal: Today <b>{dueToday}</b> · All {totalUnship}
+                          ● Today: <b>{dueToday}</b> · All {totalUnship}
                         </span>
                         <span className="text-[9.5px] opacity-75 shrink-0">
-                          {formatIstTime(df.updated_at || portalAudit.updated_at || '')}
+                          {formatIstTime(df.updated_at || portalAudit?.updated_at || '')}
                         </span>
                       </div>
                     );
                   })()}
 
-                  {meta.key === 'flipkart' && portalAudit?.portals?.flipkart?.status === 'ok' && (() => {
-                    const fk = portalAudit.portals.flipkart;
+                  {meta.key === 'fc' && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-500 flex items-center justify-between gap-1.5">
+                      <span className="truncate">OMS only</span>
+                    </div>
+                  )}
+
+                  {meta.key === 'flipkart' && (() => {
+                    const fk = portalAudit?.portals?.flipkart;
+                    if (!fk || fk.status !== 'ok') {
+                      return (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-500 flex items-center justify-between gap-1.5">
+                          <span className="truncate">Portal: pending</span>
+                        </div>
+                      );
+                    }
                     const toAcc = fk.to_accept ?? 0;
                     const toPack = fk.to_pack ?? 0;
                     const toDisp = fk.to_dispatch ?? 0;
@@ -1561,48 +1560,14 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                         }`}
                       >
                         <span className="font-sans font-semibold truncate">
-                          Acc <b>{toAcc}</b> · Pack <b>{toPack}</b> · <span className="font-normal opacity-75">Disp {toDisp}</span>
+                          ● Acc <b>{toAcc}</b> · Pck <b>{toPack}</b> · <span className="font-normal opacity-75">D {toDisp}</span>
                         </span>
                         <span className="text-[9.5px] opacity-75 shrink-0">
-                          {formatIstTime(fk.updated_at || portalAudit.updated_at || '')}
+                          {formatIstTime(fk.updated_at || portalAudit?.updated_at || '')}
                         </span>
                       </div>
                     );
                   })()}
-
-                  {/* Temporary proof screenshot below OMS table (click to zoom) */}
-                  {(meta.key === 'flex' || meta.key === 'df' || meta.key === 'flipkart') &&
-                    proofUrls[meta.key] && (() => {
-                      const pTs =
-                        portalAudit?.portals?.[meta.key as 'flex' | 'df' | 'flipkart']?.proof_updated_at ||
-                        portalAudit?.updated_at ||
-                        '';
-                      return (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setProofModal({
-                              ch: meta.key,
-                              title: meta.title,
-                              ts: pTs,
-                              url: proofUrls[meta.key],
-                            })
-                          }
-                          className="w-full rounded-lg border border-slate-200 overflow-hidden bg-slate-50 hover:opacity-95 transition-opacity cursor-pointer text-left"
-                          title="Click to zoom portal proof screenshot"
-                        >
-                          <div className="flex items-center justify-between px-1.5 py-0.5 bg-slate-100 text-[9.5px] font-mono-num text-slate-600 border-b border-slate-200">
-                            <span className="font-sans font-semibold">Portal Proof</span>
-                            <span>{pTs ? formatIstTime(pTs) : ''}</span>
-                          </div>
-                          <img
-                            src={proofUrls[meta.key]}
-                            alt={`${meta.title} portal proof`}
-                            className="w-full h-auto max-h-24 object-contain bg-white block"
-                          />
-                        </button>
-                      );
-                    })()}
 
                   {/* Tight Next / Last / Date Checkboxes */}
                   <div className="pt-1.5 border-t border-slate-100 space-y-0.5 text-[10.5px]">
@@ -1719,6 +1684,91 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             );
           })}
         </div>
+
+        {/* Option A: Wide 3-column Portal Verification Proofs Strip (readable without zooming; click to zoom) */}
+        {(proofUrls.flex || proofUrls.df || proofUrls.flipkart) && (
+          <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+              <span className="text-[11px] font-bold text-slate-900 uppercase tracking-wide">
+                Portal Verification Proofs{' '}
+                <span className="font-normal normal-case text-slate-500">· click any shot to zoom</span>
+              </span>
+              {portalAudit?.updated_at && (
+                <span className="text-[10.5px] font-mono-num text-slate-500">
+                  Last audit {formatIstTime(portalAudit.updated_at)} IST
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-stretch">
+              {([
+                {
+                  ch: 'flex' as const,
+                  title: 'Flex · Your orders for today',
+                  badge: (portalAudit?.portals?.flex?.new_orders ?? 0) + (portalAudit?.portals?.flex?.assigned_picklist ?? 0) > 0
+                    ? `${portalAudit?.portals?.flex?.new_orders ?? 0} new · ${portalAudit?.portals?.flex?.assigned_picklist ?? 0} asg`
+                    : '0 due',
+                  alert: (portalAudit?.portals?.flex?.new_orders ?? 0) + (portalAudit?.portals?.flex?.assigned_picklist ?? 0) > 0,
+                  ts: portalAudit?.portals?.flex?.proof_updated_at || portalAudit?.updated_at || '',
+                },
+                {
+                  ch: 'df' as const,
+                  title: 'DF · Today filter bar',
+                  badge: `${portalAudit?.portals?.df?.due_today ?? 0} new today`,
+                  alert: (portalAudit?.portals?.df?.due_today ?? 0) > 0,
+                  ts: portalAudit?.portals?.df?.proof_updated_at || portalAudit?.updated_at || '',
+                },
+                {
+                  ch: 'flipkart' as const,
+                  title: 'Flipkart · Forward tiles',
+                  badge: `Acc ${portalAudit?.portals?.flipkart?.to_accept ?? 0} · Pack ${portalAudit?.portals?.flipkart?.to_pack ?? 0}`,
+                  alert: (portalAudit?.portals?.flipkart?.to_accept ?? 0) + (portalAudit?.portals?.flipkart?.to_pack ?? 0) > 0,
+                  ts: portalAudit?.portals?.flipkart?.proof_updated_at || portalAudit?.updated_at || '',
+                },
+              ]).map((card) => (
+                <button
+                  key={card.ch}
+                  type="button"
+                  disabled={!proofUrls[card.ch]}
+                  onClick={() =>
+                    proofUrls[card.ch] &&
+                    setProofModal({
+                      ch: card.ch,
+                      title: card.title,
+                      ts: card.ts,
+                      url: proofUrls[card.ch],
+                    })
+                  }
+                  className="rounded-lg border border-slate-200 bg-slate-50 overflow-hidden hover:opacity-95 transition-opacity cursor-pointer disabled:cursor-default text-left flex flex-col justify-between"
+                >
+                  <div className="flex items-center justify-between gap-1.5 px-2 py-1 border-b border-slate-200 bg-slate-50 text-[10.5px]">
+                    <span className="font-semibold text-slate-800 truncate">{card.title}</span>
+                    <span
+                      className={`font-mono-num font-bold shrink-0 ${
+                        card.alert ? 'text-rose-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      {card.badge}
+                    </span>
+                  </div>
+                  <div className="bg-white p-1 flex-1 flex items-center justify-center min-h-[96px]">
+                    {proofUrls[card.ch] ? (
+                      <img
+                        src={proofUrls[card.ch]}
+                        alt={card.title}
+                        className="w-full h-auto max-h-28 object-contain block"
+                      />
+                    ) : (
+                      <span className="text-[10.5px] text-slate-400">No screenshot yet</span>
+                    )}
+                  </div>
+                  <div className="px-2 py-0.5 text-[9.5px] font-mono-num text-slate-500 border-t border-slate-100 bg-slate-50/70 text-right">
+                    {card.ts ? `${formatIstTime(card.ts)} IST` : '—'}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
         </div>
         {/* RIGHT: ULTRA-COMPACT SYNC & WORKERS RAIL (responsive horizontal bar on mobile) */}
