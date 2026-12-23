@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+from urllib.parse import quote
 import sys
 from typing import Any
 
@@ -687,6 +688,34 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             proof_ts = _upload_proof_screenshot(sb, "flipkart", pg, clip_mode="flipkart", force=force_proof)
 
             # Build actual per-order channel status map (e.g. "To Accept", "To Pack", "Upcoming Orders")
+            # Uses the exact JSON-encoded activeShipmentTile query format from sync_flipkart.py.
+            def _on_fk_response_v2(resp: Any) -> None:
+                if not active_tab_label[0]:
+                    return
+                if "orchestrator/graphql" not in (resp.url or "") or resp.status != 200:
+                    return
+                try:
+                    data = resp.json()
+                    fsg = (data.get("data") or {}).get("filteredShipmentGroups") or {}
+                    for sg in fsg.get("shipmentGroups") or []:
+                        for sh in sg.get("shipments") or []:
+                            oid = str(sh.get("orderId") or "").strip().upper()
+                            if oid:
+                                fk_status_map[oid] = active_tab_label[0]
+                    # Also handle any alternate GraphQL payload returning OD... IDs directly
+                    if not fsg:
+                        raw_txt = json.dumps(data)
+                        for oid in _RE_FK_OID.findall(raw_txt):
+                            fk_status_map.setdefault(oid.upper(), active_tab_label[0])
+                except Exception:
+                    pass
+
+            try:
+                pg.remove_listener("response", _on_fk_response)
+            except Exception:
+                pass
+            pg.on("response", _on_fk_response_v2)
+
             tab_queries = [
                 ("pendingToAccept", "To Accept", to_acc),
                 ("pendingToPack", "To Pack", to_pack),
@@ -695,15 +724,28 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             for q_key, q_label, q_cnt in tab_queries:
                 if q_cnt <= 0:
                     continue
+                before_cnt = sum(1 for v in fk_status_map.values() if v == q_label)
                 try:
                     active_tab_label[0] = q_label
+                    q_enc = quote(f'{{"activeShipmentTile":"{q_key}"}}')
                     pg.goto(
-                        f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={q_key}",
+                        f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={q_enc}",
                         wait_until="domcontentloaded",
-                        timeout=25000,
+                        timeout=30000,
                     )
                     pg.wait_for_timeout(4500)
-                    # Fallback DOM scan in case Order ID view is active
+                    # Also click the tile/reload once if GraphQL didn't fire on hash navigation.
+                    now_cnt = sum(1 for v in fk_status_map.values() if v == q_label)
+                    if now_cnt == before_cnt:
+                        pg.reload(wait_until="domcontentloaded", timeout=30000)
+                        pg.wait_for_timeout(4500)
+                    # Also click "Order ID" toggle button if still unmapped.
+                    now_cnt = sum(1 for v in fk_status_map.values() if v == q_label)
+                    if now_cnt == before_cnt:
+                        oid_btn = pg.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID')").first
+                        if oid_btn.count() > 0 and oid_btn.is_visible():
+                            oid_btn.click(force=True, timeout=4000)
+                            pg.wait_for_timeout(2500)
                     tab_txt = pg.evaluate("() => (document.body?.innerText || '')")
                     for oid in _RE_FK_OID.findall(tab_txt):
                         fk_status_map.setdefault(oid.upper(), q_label)
