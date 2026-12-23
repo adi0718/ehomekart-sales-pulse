@@ -31,20 +31,20 @@ const SERVICE_CONFIG = {
   },
   amazon_df: {
     objectName: 'amazon_df_session_slim.json',
-    domainMatch: 'amazon.',
+    domainMatch: 'vendorcentral',
     accountName: 'Amazon DF',
     label: 'Phone Amazon DF Cookie Sync',
-    requiredCookies: ['at-acbin', 'sess-at-acbin', 'session-token'],
+    requiredCookies: [],
     errorMsg:
-      'Missing Amazon DF auth cookies (at-acbin / sess-at-acbin / session-token). Export while logged into your Amazon DF account.',
+      'Missing Amazon DF cookies. Export while logged into vendorcentral.in/hz/vendor/members/df/orders.',
   },
   firstcry: {
     objectName: 'firstcry_session_slim.json',
-    domainMatch: 'firstcry',
+    domainMatch: 'brainbees',
     accountName: 'FirstCry Vendor',
     label: 'Phone FirstCry Cookie Sync',
     requiredCookies: [],
-    errorMsg: 'Missing FirstCry cookies. Make sure you exported while logged into vendor.firstcry.com.',
+    errorMsg: 'Missing FirstCry cookies. Make sure you exported while logged into in-vcom.brainbees.com.',
   },
   flipkart: {
     objectName: 'flipkart_session_slim.json',

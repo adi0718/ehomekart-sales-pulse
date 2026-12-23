@@ -54,8 +54,8 @@ AUDIT_OBJECT_NAME = "portal_oms_audit.json"
 
 PORTAL_URLS = {
     "flex": "https://sellerflex.amazon.in/pick",
-    "df": "https://sellercentral.amazon.in/orders-v3/mfn/unshipped/easyship",
-    "fc": "https://vendor.firstcry.com/",
+    "df": "https://vendorcentral.in/hz/vendor/members/df/orders",
+    "fc": "https://in-vcom.brainbees.com/#/",
     "flipkart": "https://seller.flipkart.com/index.html#dashboard/active-orders",
 }
 
@@ -222,7 +222,7 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
         env_keys=("AMAZON_DF_SESSION_JSON",),
         local_fallbacks=[SCRAPER_DIR / "amazon_df_session.json"],
         tmp_out=SCRAPER_DIR / "_tmp_audit_df.json",
-        domain_filter="amazon.",
+        domain_filter="",
         headless=True,
         ephemeral=(os.name != "nt"),
     )
@@ -248,7 +248,7 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
             b,
             c,
             cloud_object_name=AMAZON_DF_OBJECT_NAME,
-            domain_filter="amazon.",
+            domain_filter="",
             profile_dir=pdir,
             persist_cloud=(out["status"] == "ok"),
         )
@@ -270,7 +270,7 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
         env_keys=("FIRSTCRY_SESSION_JSON",),
         local_fallbacks=[SCRAPER_DIR / "firstcry_session.json"],
         tmp_out=SCRAPER_DIR / "_tmp_audit_fc.json",
-        domain_filter="firstcry",
+        domain_filter="brainbees",
         headless=True,
         ephemeral=(os.name != "nt"),
     )
@@ -294,7 +294,7 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
             b,
             c,
             cloud_object_name=FIRSTCRY_OBJECT_NAME,
-            domain_filter="firstcry",
+            domain_filter="brainbees",
             profile_dir=pdir,
             persist_cloud=(out["status"] == "ok"),
         )

@@ -34,8 +34,8 @@ ADS_URL = "https://advertising.amazon.in/campaign-manager/all-campaigns?entityId
 SC_URL = "https://sellercentral.amazon.in/orders-v3/fba/pending?sort=order_date_desc&page=1"
 OMSGURU_URL = "https://client.omsguru.com/orders"
 SELLERFLEX_URL = "https://sellerflex.amazon.in/pick"
-AMAZON_DF_URL = "https://sellercentral.amazon.in/orders-v3/mfn/unshipped/easyship"
-FIRSTCRY_URL = "https://vendor.firstcry.com/"
+AMAZON_DF_URL = "https://vendorcentral.in/hz/vendor/members/df/orders"
+FIRSTCRY_URL = "https://in-vcom.brainbees.com/#/"
 FLIPKART_URL = "https://seller.flipkart.com/index.html#dashboard/active-orders"
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
@@ -193,9 +193,9 @@ def main() -> None:
     elif service == "sellerflex":
         start_url, obj_name, dom_filter = SELLERFLEX_URL, SELLERFLEX_OBJECT_NAME, "amazon."
     elif service == "amazon_df":
-        start_url, obj_name, dom_filter = AMAZON_DF_URL, AMAZON_DF_OBJECT_NAME, "amazon."
+        start_url, obj_name, dom_filter = AMAZON_DF_URL, AMAZON_DF_OBJECT_NAME, ""
     elif service == "firstcry":
-        start_url, obj_name, dom_filter = FIRSTCRY_URL, FIRSTCRY_OBJECT_NAME, "firstcry"
+        start_url, obj_name, dom_filter = FIRSTCRY_URL, FIRSTCRY_OBJECT_NAME, "brainbees"
     elif service == "flipkart":
         start_url, obj_name, dom_filter = FLIPKART_URL, FLIPKART_OBJECT_NAME, "flipkart"
     else:
@@ -251,7 +251,7 @@ def main() -> None:
                             break
                 elif service == "amazon_df":
                     if (
-                        ("sellercentral.amazon.in" in cur or "vendorcentral.amazon.in" in cur)
+                        ("vendorcentral.in" in cur or "sellercentral.amazon.in" in cur or "vendorcentral.amazon.in" in cur)
                         and not _is_signin_url(cur)
                         and page.locator("input[type='password']").count() == 0
                     ):
@@ -259,7 +259,7 @@ def main() -> None:
                         break
                 elif service == "firstcry":
                     if (
-                        "firstcry.com" in cur
+                        ("brainbees.com" in cur or "firstcry.com" in cur)
                         and not _is_signin_url(cur)
                         and "login" not in cur
                         and page.locator("input[type='password']").count() == 0
