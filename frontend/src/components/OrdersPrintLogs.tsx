@@ -55,6 +55,21 @@ interface OrdersPrintLogsProps {
   session: Session | null;
 }
 
+function shortHex(text: string): string {
+  // Deterministic 4-char uppercase hex digest (FNV-1a 32-bit) matching Python sla_monitor.py exactly.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).toUpperCase().padStart(8, '0').slice(0, 4);
+}
+
+function makePrintId(logId: string, tsIso: string, orderId: string): string {
+  const dPart = (tsIso || '').slice(0, 10).replace(/-/g, '').slice(2) || '000000';
+  return `EHK-PRN-${dPart}-${shortHex(`print|${logId}|${orderId.trim().toUpperCase()}`)}`;
+}
+
 export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => {
   const todayIst = getIstDateStr(new Date());
   const [logs, setLogs] = useState<PrintLogEntry[]>([]);
@@ -104,31 +119,41 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
   const orderPrintMatches = React.useMemo(() => {
     const q = orderLookup.trim().toLowerCase();
     if (!q) return null;
-    const labels: { ts: string; batch: string; files: string[]; action: string }[] = [];
-    const invoices: { ts: string; batch: string; files: string[]; action: string }[] = [];
+    const labels: { ts: string; batch: string; files: string[]; action: string; printId: string }[] = [];
+    const invoices: { ts: string; batch: string; files: string[]; action: string; printId: string }[] = [];
     const matchedEntries: PrintLogEntry[] = [];
+    const matchedPrintIds: string[] = [];
     for (const entry of logs) {
-      const oids = (entry.order_ids || []).map((id) => String(id).toLowerCase());
+      const oids = (entry.order_ids || []).map((id) => String(id).trim());
       const files = entry.files || [];
-      const hitOrder = oids.some((id) => id.includes(q));
+      const hitOid = oids.find((id) => id.toLowerCase().includes(q));
       const hitFile = files.some((f) => f.toLowerCase().includes(q));
-      if (!hitOrder && !hitFile) continue;
+      const hitPrn =
+        hitOid && entry.id
+          ? makePrintId(entry.id, entry.ts, hitOid)
+          : entry.id && oids.length === 1
+          ? makePrintId(entry.id, entry.ts, oids[0])
+          : '';
+      const hitByPrintId = hitPrn ? hitPrn.toLowerCase().includes(q) : false;
+      if (!hitOid && !hitFile && !hitByPrintId) continue;
       matchedEntries.push(entry);
+      const printId = entry.action === 'print' && hitPrn ? hitPrn : '';
+      if (printId && !matchedPrintIds.includes(printId)) matchedPrintIds.push(printId);
       const batchTxt = (entry.batch_ids || []).join(', ') || '—';
       // Group per print action (bulk prints bundle multiple batch PDFs into 1 log entry).
       const lblFiles = files.filter((f) => /label/i.test(f));
       const invFiles = files.filter((f) => /invoice|bill/i.test(f));
       if (lblFiles.length) {
-        labels.push({ ts: entry.ts, batch: batchTxt, files: lblFiles, action: entry.action });
+        labels.push({ ts: entry.ts, batch: batchTxt, files: lblFiles, action: entry.action, printId });
       }
       if (invFiles.length) {
-        invoices.push({ ts: entry.ts, batch: batchTxt, files: invFiles, action: entry.action });
+        invoices.push({ ts: entry.ts, batch: batchTxt, files: invFiles, action: entry.action, printId });
       }
       if (!lblFiles.length && !invFiles.length && files.length) {
-        labels.push({ ts: entry.ts, batch: batchTxt, files, action: entry.action });
+        labels.push({ ts: entry.ts, batch: batchTxt, files, action: entry.action, printId });
       }
     }
-    return { query: orderLookup.trim(), labels, invoices, matchedEntries };
+    return { query: orderLookup.trim(), labels, invoices, matchedEntries, matchedPrintIds };
   }, [orderLookup, logs]);
 
   const load = useCallback(async () => {
@@ -373,7 +398,23 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
               )}
             </div>
             {orderPrintMatches && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="font-semibold text-slate-600">Print Tab ID:</span>
+                  {orderPrintMatches.matchedPrintIds.length > 0 ? (
+                    orderPrintMatches.matchedPrintIds.map((pid) => (
+                      <span
+                        key={pid}
+                        className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-mono font-bold"
+                      >
+                        {pid}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-slate-500">Not printed via Print Tab</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
                 <div className={`rounded-md border p-2 ${orderPrintMatches.labels.length ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'}`}>
                   <div className="font-bold text-slate-800 mb-0.5">
                     Label: {orderPrintMatches.labels.length ? <span className="text-emerald-700">✓ Printed ({orderPrintMatches.labels.length} job{orderPrintMatches.labels.length === 1 ? '' : 's'})</span> : <span className="text-rose-600">✗ Not found in logs</span>}
@@ -402,6 +443,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                     </div>
                   ))}
                 </div>
+              </div>
               </div>
             )}
           </div>

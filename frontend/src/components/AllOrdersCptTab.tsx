@@ -50,6 +50,8 @@ export interface CptOrderItem {
   lines?: CptOrderLine[];
   oms_status: string;
   platform_status: string;
+  pulse_id?: string;
+  print_id?: string;
   picklist_id: string;
   invoice_number: string;
   order_date: string;
@@ -371,7 +373,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
       }
       if (gq) {
         const lineSkus = (o.lines || []).map((l) => `${l.sku} ${l.product_name || ''}`).join(' ');
-        const hay = `${o.order_id} ${o.invoice_number} ${o.picklist_id} ${o.sku} ${lineSkus} ${o.channel_name} ${o.buyer_city || ''} ${o.buyer_state || ''}`.toLowerCase();
+        const hay = `${o.order_id} ${o.invoice_number} ${o.picklist_id} ${o.pulse_id || ''} ${o.print_id || ''} ${o.sku} ${lineSkus} ${o.channel_name} ${o.buyer_city || ''} ${o.buyer_state || ''}`.toLowerCase();
         if (!hay.includes(gq)) return false;
       }
       return true;
@@ -753,6 +755,24 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           })()}
         </td>
         <td className="px-2.5 py-2 font-medium text-slate-900 whitespace-nowrap">{o.oms_status}</td>
+        <td className="px-2.5 py-2 whitespace-nowrap">
+          <div className="flex flex-col gap-0.5 text-[10px] font-mono">
+            {o.pulse_id ? (
+              <span className="inline-block w-fit px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold" title="Processed through Sales Pulse">
+                {o.pulse_id}
+              </span>
+            ) : o.is_completed ? (
+              <span className="text-slate-400 font-sans">Direct OMS/Ch</span>
+            ) : (
+              <span className="text-slate-300">—</span>
+            )}
+            {o.print_id && (
+              <span className="inline-block w-fit px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 border border-blue-200 font-bold" title="Printed through Print Tab">
+                {o.print_id}
+              </span>
+            )}
+          </div>
+        </td>
       </tr>
     );
   };
@@ -760,14 +780,15 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   const renderSharedColGroup = () => (
     <colgroup>
       <col style={{ width: '36px' }} />
-      <col style={{ width: '78px' }} />
-      <col style={{ width: '190px' }} />
-      <col style={{ width: '110px' }} />
-      <col style={{ width: '170px' }} />
-      <col style={{ width: '92px' }} />
-      <col style={{ width: '150px' }} />
+      <col style={{ width: '74px' }} />
+      <col style={{ width: '185px' }} />
+      <col style={{ width: '100px' }} />
+      <col style={{ width: '160px' }} />
+      <col style={{ width: '88px' }} />
+      <col style={{ width: '145px' }} />
       <col style={{ width: '125px' }} />
-      <col style={{ width: '105px' }} />
+      <col style={{ width: '100px' }} />
+      <col style={{ width: '138px' }} />
     </colgroup>
   );
 
@@ -808,6 +829,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
         <th className="px-2.5 py-2 cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('oms_status')}>
           OMS Status {renderSortIcon('oms_status')}
         </th>
+        <th className="px-2.5 py-2 whitespace-nowrap">App ID (Proc / Prn)</th>
       </tr>
       <tr className="border-t border-slate-200 bg-white/80 text-[10px]">
         <th className="px-2 py-1"></th>
@@ -898,6 +920,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             ))}
           </select>
         </th>
+        <th className="px-1.5 py-1"></th>
       </tr>
     </thead>
   );
@@ -1218,7 +1241,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <div className="space-y-2">
             {/* Global column-filter strip above waves */}
             <div className="border border-slate-200 rounded-lg overflow-x-auto">
-              <table className="w-full min-w-[1056px] table-fixed text-left text-xs">
+              <table className="w-full min-w-[1151px] table-fixed text-left text-xs">
                 {renderSharedColGroup()}
                 {renderTableHeaderWithFilters(true)}
               </table>
@@ -1304,7 +1327,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
                     {isOpen && (
                       <div className="overflow-x-auto border-t border-slate-200">
-                        <table className="w-full min-w-[1056px] table-fixed text-left text-xs">
+                        <table className="w-full min-w-[1151px] table-fixed text-left text-xs">
                           {renderSharedColGroup()}
                           <tbody className="divide-y divide-slate-100">
                             {w.orders.map(renderOrderRow)}
@@ -1319,13 +1342,13 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           </div>
         ) : (
           <div className="border border-slate-200 rounded-lg overflow-x-auto">
-            <table className="w-full min-w-[1056px] table-fixed text-left text-xs">
+            <table className="w-full min-w-[1151px] table-fixed text-left text-xs">
               {renderSharedColGroup()}
               {renderTableHeaderWithFilters(true)}
               <tbody className="divide-y divide-slate-100">
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="px-3 py-6 text-center text-slate-500">
+                    <td colSpan={10} className="px-3 py-6 text-center text-slate-500">
                       No active orders match these filters.
                     </td>
                   </tr>

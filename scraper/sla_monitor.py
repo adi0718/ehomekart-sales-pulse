@@ -32,6 +32,24 @@ def _now_ist() -> datetime:
     return datetime.now(IST)
 
 
+def _short_hex(text: str) -> str:
+    """Deterministic 4-char uppercase hex digest (FNV-1a 32-bit) matching frontend JS exactly."""
+    h = 0x811C9DC5
+    for ch in text.encode("utf-8"):
+        h ^= ch
+        h = (h * 0x01000193) & 0xFFFFFFFF
+    return f"{h:08X}"[:4]
+
+
+def make_pulse_id(run_id: int | str, order_id: str) -> str:
+    return f"EHK-P{run_id}-{_short_hex(f'proc|{run_id}|{order_id.strip().upper()}')}"
+
+
+def make_print_id(log_id: str, ts_iso: str, order_id: str) -> str:
+    d_part = (ts_iso or "")[:10].replace("-", "")[2:] or "000000"
+    return f"EHK-PRN-{d_part}-{_short_hex(f'print|{log_id}|{order_id.strip().upper()}')}"
+
+
 def _norm_channel(name: str) -> str:
     low = (name or "").lower()
     if "flex" in low:
@@ -142,26 +160,64 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
     except Exception:
         pass
 
-    # Build real picklist/batch map from recent ops_runs progress_json (order_ids -> batch_id)
+    # Build real picklist/batch map + EHK-PULSE processing ID map from recent ops_runs
     picklist_by_oid: dict[str, str] = {}
+    pulse_id_by_oid: dict[str, str] = {}
     try:
         pr_res = (
             sb.table("ops_runs")
-            .select("progress_json")
+            .select("id,job_type,status,progress_json")
             .in_("job_type", ["pick", "process"])
             .order("id", desc=True)
-            .limit(40)
+            .limit(120)
             .execute()
         )
         for pr in pr_res.data or []:
+            rid = pr.get("id")
+            jtype = str(pr.get("job_type") or "")
+            st = str(pr.get("status") or "").lower()
             pj = pr.get("progress_json") if isinstance(pr.get("progress_json"), dict) else {}
             bid = str(pj.get("batch_id") or pj.get("picklist_id") or "").strip()
-            if not bid:
-                continue
-            for oid_val in pj.get("order_ids") or []:
-                ok_oid = str(oid_val or "").strip()
-                if ok_oid and ok_oid not in picklist_by_oid:
+            oids_all: list[str] = []
+            for key_oids in ("order_ids", "expected_order_ids", "packed_order_ids"):
+                vals = pj.get(key_oids)
+                if isinstance(vals, list):
+                    oids_all.extend(str(v or "").strip() for v in vals if str(v or "").strip())
+            for ok_oid in oids_all:
+                if bid and ok_oid not in picklist_by_oid:
                     picklist_by_oid[ok_oid] = bid
+                if jtype == "process" and st in ("ok", "partial") and rid and ok_oid not in pulse_id_by_oid:
+                    pid = make_pulse_id(rid, ok_oid)
+                    pulse_id_by_oid[ok_oid] = pid
+                    pulse_id_by_oid[ok_oid.upper()] = pid
+    except Exception:
+        pass
+
+    # Build unique EHK-PRN print ID map from last 4 days of Print Tab logs (print_logs_<date>.json)
+    print_id_by_oid: dict[str, str] = {}
+    try:
+        for d_off in range(4):
+            d_str = (now - timedelta(days=d_off)).strftime("%Y-%m-%d")
+            try:
+                raw_pl = sb.storage.from_(BUCKET_NAME).download(f"print_logs_{d_str}.json")
+                pl_entries = json.loads(raw_pl.decode("utf-8"))
+                if not isinstance(pl_entries, list):
+                    continue
+                for entry in pl_entries:
+                    if not isinstance(entry, dict) or str(entry.get("action") or "").lower() != "print":
+                        continue
+                    lid = str(entry.get("id") or "")
+                    ts_s = str(entry.get("ts") or d_str)
+                    if not lid:
+                        continue
+                    for oid_val in entry.get("order_ids") or []:
+                        ok_oid = str(oid_val or "").strip()
+                        if ok_oid and ok_oid not in print_id_by_oid:
+                            prn_id = make_print_id(lid, ts_s, ok_oid)
+                            print_id_by_oid[ok_oid] = prn_id
+                            print_id_by_oid[ok_oid.upper()] = prn_id
+            except Exception:
+                continue
     except Exception:
         pass
 
@@ -273,6 +329,8 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
                 "lines": [line_entry],
                 "oms_status": status or "Processed",
                 "platform_status": plat_done,
+                "pulse_id": pulse_id_by_oid.get(oid) or pulse_id_by_oid.get(oid.upper()) or "",
+                "print_id": print_id_by_oid.get(oid) or print_id_by_oid.get(oid.upper()) or "",
                 "picklist_id": picklist_by_oid.get(oid, ""),
                 "invoice_number": str(r.get("invoice_number") or ""),
                 "order_date": odt.isoformat() if odt else "",
@@ -363,6 +421,8 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
             "lines": [line_entry],
             "oms_status": "Pending" if is_portal_row else (status or "New"),
             "platform_status": plat_status,
+            "pulse_id": pulse_id_by_oid.get(oid) or pulse_id_by_oid.get(oid.upper()) or "",
+            "print_id": print_id_by_oid.get(oid) or print_id_by_oid.get(oid.upper()) or "",
             "picklist_id": picklist_by_oid.get(oid, ""),
             "invoice_number": str(r.get("invoice_number") or ""),
             "order_date": odt.isoformat() if odt else "",
