@@ -677,19 +677,21 @@ def _try_fk_excel_download_ids(pg: Any) -> tuple[set[str], str]:
     if btn is None:
         for menu_sel in (
             "button:has-text('Other Actions')",
+            "[role='button']:has-text('Other Actions')",
+            "div:has-text('Other Actions')",
             "button:has-text('Actions')",
-            "[aria-label*='download' i]",
-            "[aria-label*='export' i]",
         ):
-            mloc = pg.locator(menu_sel).first
+            mloc = pg.locator(menu_sel).last
             try:
                 if mloc.count() > 0 and mloc.is_visible():
-                    if "download" in menu_sel or "export" in menu_sel:
-                        btn = mloc
-                        break
                     mloc.click(force=True, timeout=4000)
-                    pg.wait_for_timeout(800)
+                    pg.wait_for_timeout(900)
                     opened_menu = True
+                    # Exact menu item shown on Flipkart Forward Orders: "Download Order List(.csv)"
+                    dl_csv = pg.locator("text=/Download\\s+Order\\s+List/i").first
+                    if dl_csv.count() > 0 and dl_csv.is_visible():
+                        btn = dl_csv
+                        break
                     btn = _find_dl_locator()
                     if btn is not None:
                         break
@@ -914,60 +916,34 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                     cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
                     extra_note = ""
                     if cur_mapped < q_cnt:
-                        # 1) Click each "Dispatch by ..." / "2:00 PM" / "2:05 PM" filter chip (Flipkart splits 2:00 PM vs 2:05 PM Large orders!).
-                        # Also match divs/spans since Flipkart chips are often custom clickable pills, not <button>.
+                        # 1) Click EVERY visible "Dispatch by ..." chip BY INDEX (do NOT dedupe by text!
+                        # Flipkart renders two IDENTICAL chips: "Dispatch by 2 PM, Tomorrow (5)" and "Dispatch by 2 PM, Tomorrow (5)"!).
                         try:
-                            chip_texts = pg.evaluate(
-                                """() => {
-                                    const hits = [];
-                                    for (const el of document.querySelectorAll('button, [role="button"], div, span, label')) {
-                                        if (el.offsetParent === null) continue;
-                                        if (el.children.length > 2) continue;
-                                        const t = (el.innerText || '').trim();
-                                        if (!t || t.length > 55) continue;
-                                        if (/^dispatch\\s+by\\b/i.test(t) || /\\b\\d{1,2}:\\d{2}\\s*(am|pm)\\b/i.test(t) && /\\(\\d+\\)/.test(t)) {
-                                            hits.push(t);
-                                        }
-                                    }
-                                    return [...new Set(hits)].slice(0, 10);
-                                }"""
+                            chip_loc = pg.locator(
+                                "xpath=//*[not(self::script) and not(self::style) and count(*) <= 2 and contains(normalize-space(.), 'Dispatch by') and contains(normalize-space(.), '(')]"
                             )
-                            for ctxt in chip_texts or []:
-                                cl = pg.get_by_text(ctxt, exact=True).first
-                                if cl.count() > 0 and cl.is_visible():
-                                    cl.click(force=True, timeout=3000)
-                                    pg.wait_for_timeout(2000)
-                        except Exception:
-                            chip_texts = []
-                        # 2) Also try unchecking/toggling "Order ID" -> "Smart Groups" or "Flipkart" / "Large" filter chips
-                        cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
-                        if cur_mapped < q_cnt:
-                            try:
-                                # Check if the 5 missing orders live inside a second shipmentGroups response after scrolling
-                                pg.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
-                                pg.wait_for_timeout(1500)
-                            except Exception:
-                                pass
-                        # 3) Check "activeShipmentTile" with secondary query parameters (e.g. dispatchSlot / serviceProfile = NON_FBF / LARGE)
-                        if q_key == "pendingToAccept":
-                            for extra_q in (
-                                {"activeShipmentTile": "pendingToAccept", "orderTypes": ["LARGE"]},
-                                {"activeShipmentTile": "pendingToAccept", "marketplace": "FLIPKART"},
-                                {"activeShipmentTile": "pendingToAccept", "serviceProfiles": ["NON_FBF"]},
-                            ):
-                                cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
-                                if cur_mapped >= q_cnt:
-                                    break
+                            # Keep only distinct clickable leaf-ish chip boxes (dedupe overlapping parent/child by rounded x,y).
+                            n_raw = chip_loc.count()
+                            clicked_coords: list[tuple[int, int]] = []
+                            for ci in range(min(n_raw, 25)):
+                                cl = chip_loc.nth(ci)
                                 try:
-                                    enc2 = quote(json.dumps(extra_q, separators=(",", ":")))
-                                    pg.goto(
-                                        f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={enc2}",
-                                        wait_until="domcontentloaded",
-                                        timeout=20000,
-                                    )
-                                    pg.wait_for_timeout(3000)
+                                    if not cl.is_visible():
+                                        continue
+                                    box = cl.bounding_box(timeout=2000)
+                                    if not box or box["width"] < 60 or box["height"] < 16 or box["height"] > 64:
+                                        continue
+                                    cx = int(round((box["x"] + box["width"] / 2) / 25.0))
+                                    cy = int(round((box["y"] + box["height"] / 2) / 25.0))
+                                    if (cx, cy) in clicked_coords:
+                                        continue
+                                    clicked_coords.append((cx, cy))
+                                    cl.click(force=True, timeout=3000)
+                                    pg.wait_for_timeout(3200)
                                 except Exception:
                                     continue
+                        except Exception:
+                            pass
                     cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
                     if cur_mapped < q_cnt:
                         # 2) Excel/CSV download fallback from the active tile
