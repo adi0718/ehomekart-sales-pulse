@@ -1722,7 +1722,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       </section>
         </div>
         {/* RIGHT: ULTRA-COMPACT SYNC & WORKERS RAIL (responsive horizontal bar on mobile) */}
-        <aside className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-2xs space-y-2 text-xs xl:sticky xl:top-20">
+        <div className="space-y-2.5 min-w-0 xl:sticky xl:top-20">
+        <aside className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-2xs space-y-2 text-xs">
           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
             <span className="font-bold text-slate-900 text-[11.5px]">Sync &amp; Workers</span>
             {opsSnapshotStatus === 'loading' && opsWorkers.length === 0 ? (
@@ -1854,6 +1855,165 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             </button>
           </div>
         </aside>
+
+        {/* 3. STEP 1 — SELLER FLEX PICKLIST CARD (moved under Sync & Workers) */}
+        <section className="bg-white rounded-xl border border-slate-200 border-l-4 border-l-orange-500 p-2.5 shadow-2xs space-y-2 min-w-0">
+          <div className="flex items-start justify-between gap-1.5">
+            <div className="min-w-0">
+              <h2 className="text-[11px] font-bold text-slate-900 uppercase tracking-wide flex flex-wrap items-center gap-1">
+                <Truck className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                <span>Step 1 · Flex Picklist</span>
+                <span className="px-1.5 py-0.5 rounded-full bg-orange-50 text-orange-700 text-[9.5px] font-bold normal-case font-mono-num">
+                  {sfTotal} ready
+                </span>
+              </h2>
+              <p className="text-[10px] text-slate-500 mt-0.5 truncate">
+                {formatRelativeAge(sfUpdatedIso, nowTickMs)}
+                {sfUpdatedIso ? ` (${formatIstTime(sfUpdatedIso)})` : ''}
+              </p>
+            </div>
+            {activeSfJob && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[9.5px] font-semibold shrink-0">
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                {activeSfJob.status === 'running' ? 'Run' : 'Q'}
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer select-none text-[11px] font-semibold">
+              <span className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={config.sellerflex_dates.today}
+                  onChange={(e) => {
+                    const next = {
+                      ...config,
+                      sellerflex_dates: { ...config.sellerflex_dates, today: e.target.checked },
+                    };
+                    persistConfig(next, undefined, { datesOnly: true });
+                  }}
+                  className="w-3.5 h-3.5 accent-orange-600"
+                />
+                Today
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-mono-num">
+                {sfToday} ord
+              </span>
+            </label>
+
+            <label className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer select-none text-[11px] font-semibold">
+              <span className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={config.sellerflex_dates.tomorrow}
+                  onChange={(e) => {
+                    const next = {
+                      ...config,
+                      sellerflex_dates: { ...config.sellerflex_dates, tomorrow: e.target.checked },
+                    };
+                    persistConfig(next, undefined, { datesOnly: true });
+                  }}
+                  className="w-3.5 h-3.5 accent-orange-600"
+                />
+                Tomorrow
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[9.5px] font-mono-num">
+                {sfTomorrow} ord
+              </span>
+            </label>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 space-y-1">
+              <label className="flex items-center justify-between gap-1.5 cursor-pointer select-none text-[11px] font-semibold">
+                <span className="inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={config.sellerflex_dates.future}
+                    onChange={(e) => {
+                      const next = {
+                        ...config,
+                        sellerflex_dates: { ...config.sellerflex_dates, future: e.target.checked },
+                      };
+                      persistConfig(next, undefined, { datesOnly: true });
+                    }}
+                    className="w-3.5 h-3.5 accent-orange-600"
+                  />
+                  Future
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[9.5px] font-mono-num">
+                  {sfFuture} ord
+                </span>
+              </label>
+              <input
+                type="date"
+                value={config.sellerflex_dates.future_date || ''}
+                onChange={(e) => {
+                  const next = {
+                    ...config,
+                    sellerflex_dates: { ...config.sellerflex_dates, future_date: e.target.value },
+                  };
+                  persistConfig(next, undefined, { datesOnly: true });
+                }}
+                title="Optional specific future date (leave blank for all ready future dates)"
+                className="w-full text-[10.5px] font-mono-num rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-700"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5 pt-0.5">
+            <button
+              type="button"
+              disabled={busyAction !== null || !canDispatch || activeSfJob !== null}
+              onClick={triggerSyncFlexPanel}
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg border border-orange-300 bg-orange-50 hover:bg-orange-100 disabled:opacity-50 text-orange-900 text-[10.5px] font-bold cursor-pointer transition-colors"
+            >
+              <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'sellerflex_inspect' ? 'animate-spin' : ''}`} />
+              <span className="truncate">{busyAction === 'sellerflex_inspect' ? 'Syncing Flex...' : 'Dry Run (Counts)'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={
+                busyAction !== null ||
+                !canDispatch ||
+                activeSfJob !== null ||
+                (!config.sellerflex_dates.today &&
+                  !config.sellerflex_dates.tomorrow &&
+                  !config.sellerflex_dates.future)
+              }
+              onClick={() => setPendingConfirm({ kind: 'activate_sf' })}
+              className="w-full min-h-[36px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-[10.5px] font-bold shadow-xs cursor-pointer transition-colors"
+            >
+              <Play className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {busyAction === 'sellerflex_activate'
+                  ? 'Activating...'
+                  : `Activate${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ' Picklist'}`}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={
+                busyAction !== null ||
+                !canDispatch ||
+                activeSfJob !== null ||
+                (!config.sellerflex_dates.today &&
+                  !config.sellerflex_dates.tomorrow &&
+                  !config.sellerflex_dates.future)
+              }
+              onClick={() => setPendingConfirm({ kind: 'activate_chain' })}
+              className="w-full min-h-[36px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[10.5px] font-bold shadow-xs cursor-pointer transition-colors"
+              title="Runs Seller Flex Activate → waits for OMSGuru → processes & saves PDFs (auto-retries up to 90m)"
+            >
+              <Play className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {busyAction === 'flex_chain'
+                  ? 'Queueing...'
+                  : `Activate & Process${sfCheckedCount > 0 ? ` (${sfCheckedCount})` : ''}`}
+              </span>
+            </button>
+          </div>
+        </section>
+        </div>
       </div>
 
       <LiveRunnerBanner
@@ -1897,164 +2057,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         onAction={handleAttentionAction}
         onRelogin={(target) => onOpenPhoneLogin(target)}
       />
-
-      {/* 3. STEP 1 — SELLER FLEX PICKLIST CARD */}
-      <section className="bg-white rounded-xl border border-slate-200 border-l-4 border-l-orange-500 p-3.5 shadow-2xs space-y-3">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2 className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
-              <Truck className="w-4 h-4 text-orange-600" />
-              Step 1 · Seller Flex Picklist (QNMP)
-              <span className="ml-1 px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 text-[10px] font-bold normal-case font-mono-num">
-                {sfTotal} ready
-              </span>
-            </h2>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              as of {formatRelativeAge(sfUpdatedIso, nowTickMs)}
-              {sfUpdatedIso ? ` (${formatIstTime(sfUpdatedIso)})` : ''} · Select date tiles, preview with Dry Run, or Activate picklist before Step 2.
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5">
-            {activeSfJob && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-semibold">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                {activeSfJob.status === 'running' ? 'Running' : 'Queued'}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer select-none text-xs font-semibold min-h-[42px]">
-              <input
-                type="checkbox"
-                checked={config.sellerflex_dates.today}
-                onChange={(e) => {
-                  const next = {
-                    ...config,
-                    sellerflex_dates: { ...config.sellerflex_dates, today: e.target.checked },
-                  };
-                  persistConfig(next, undefined, { datesOnly: true });
-                }}
-                className="w-4 h-4 accent-orange-600"
-              />
-              <span>Today</span>
-              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-mono-num">
-                {sfToday} ord
-              </span>
-            </label>
-
-            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer select-none text-xs font-semibold min-h-[42px]">
-              <input
-                type="checkbox"
-                checked={config.sellerflex_dates.tomorrow}
-                onChange={(e) => {
-                  const next = {
-                    ...config,
-                    sellerflex_dates: { ...config.sellerflex_dates, tomorrow: e.target.checked },
-                  };
-                  persistConfig(next, undefined, { datesOnly: true });
-                }}
-                className="w-4 h-4 accent-orange-600"
-              />
-              <span>Tomorrow</span>
-              <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-mono-num">
-                {sfTomorrow} ord
-              </span>
-            </label>
-
-            <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-lg border border-slate-200 bg-slate-50 min-h-[42px]">
-              <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-semibold">
-                <input
-                  type="checkbox"
-                  checked={config.sellerflex_dates.future}
-                  onChange={(e) => {
-                    const next = {
-                      ...config,
-                      sellerflex_dates: { ...config.sellerflex_dates, future: e.target.checked },
-                    };
-                    persistConfig(next, undefined, { datesOnly: true });
-                  }}
-                  className="w-4 h-4 accent-orange-600"
-                />
-                <span>Future</span>
-                <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-mono-num">
-                  {sfFuture} ord
-                </span>
-              </label>
-              <input
-                type="date"
-                value={config.sellerflex_dates.future_date || ''}
-                onChange={(e) => {
-                  const next = {
-                    ...config,
-                    sellerflex_dates: { ...config.sellerflex_dates, future_date: e.target.value },
-                  };
-                  persistConfig(next, undefined, { datesOnly: true });
-                }}
-                title="Optional specific future date (leave blank for all ready future dates)"
-                className="text-[11px] font-mono-num rounded border border-slate-200 bg-white px-2 py-1 text-slate-700"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Low-friction default: Dry Run */}
-            <button
-              type="button"
-              disabled={busyAction !== null || !canDispatch || activeSfJob !== null}
-              onClick={triggerSyncFlexPanel}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl border border-orange-300 bg-orange-50 hover:bg-orange-100 disabled:opacity-50 text-orange-900 text-xs font-bold cursor-pointer transition-colors"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'sellerflex_inspect' ? 'animate-spin' : ''}`} />
-              <span>{busyAction === 'sellerflex_inspect' ? 'Syncing Flex...' : 'Dry Run (Sync Counts)'}</span>
-            </button>
-            {/* Confirmed Live Action: Activate Picklist */}
-            <button
-              type="button"
-              disabled={
-                busyAction !== null ||
-                !canDispatch ||
-                activeSfJob !== null ||
-                (!config.sellerflex_dates.today &&
-                  !config.sellerflex_dates.tomorrow &&
-                  !config.sellerflex_dates.future)
-              }
-              onClick={() => setPendingConfirm({ kind: 'activate_sf' })}
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>
-                {busyAction === 'sellerflex_activate'
-                  ? 'Activating...'
-                  : `Activate Picklist${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
-              </span>
-            </button>
-            <button
-              type="button"
-              disabled={
-                busyAction !== null ||
-                !canDispatch ||
-                activeSfJob !== null ||
-                (!config.sellerflex_dates.today &&
-                  !config.sellerflex_dates.tomorrow &&
-                  !config.sellerflex_dates.future)
-              }
-              onClick={() => setPendingConfirm({ kind: 'activate_chain' })}
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
-              title="Runs Seller Flex Activate → waits for OMSGuru → processes & saves PDFs (auto-retries up to 90m)"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>
-                {busyAction === 'flex_chain'
-                  ? 'Queueing...'
-                  : `Activate & Process${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ''}`}
-              </span>
-            </button>
-          </div>
-        </div>
-      </section>
 
       {(() => {
         const chainedPick = opsJobs.find(
