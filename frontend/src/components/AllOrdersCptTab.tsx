@@ -60,6 +60,7 @@ export interface CptOrderItem {
   sla_pending?: boolean;
   urgent: boolean;
   warning: boolean;
+  is_completed?: boolean;
 }
 
 export interface CptFeed {
@@ -68,6 +69,7 @@ export interface CptFeed {
   urgent_count: number;
   warning_count: number;
   orders: CptOrderItem[];
+  recent_orders?: CptOrderItem[];
 }
 
 interface AllOrdersCptTabProps {
@@ -192,7 +194,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Per-column filters + global search + sort
-  const [dayScope, setDayScope] = useState<'today' | 'tomorrow' | 'future' | 'all'>('today');
+  const [dayScope, setDayScope] = useState<'today' | 'tomorrow' | 'future' | 'all' | 'recent'>('today');
   const [readyOnly, setReadyOnly] = useState<boolean>(false);
   const [chFilter, setChFilter] = useState<string>('ALL');
   const [slotFilter, setSlotFilter] = useState<string>('ALL');
@@ -239,6 +241,14 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   }, []);
 
   const allOrders = useMemo(() => groupFeedOrders(feed?.orders || []), [feed?.orders]);
+  const recentProcessedOrders = useMemo(
+    () => groupFeedOrders(feed?.recent_orders || []),
+    [feed?.recent_orders]
+  );
+  const searchablePool = useMemo(() => {
+    const activeIds = new Set(allOrders.map((o) => o.order_id));
+    return [...allOrders, ...recentProcessedOrders.filter((o) => !activeIds.has(o.order_id))];
+  }, [allOrders, recentProcessedOrders]);
 
   const { todayIstStr, tomorrowIstStr } = useMemo(() => {
     const nowIst = Date.now() + 5.5 * 3600 * 1000;
@@ -268,17 +278,18 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   }, []);
 
   const dayCounts = useMemo(() => {
-    const c = { today: 0, tomorrow: 0, future: 0, all: allOrders.length };
+    const c = { today: 0, tomorrow: 0, future: 0, all: allOrders.length, recent: recentProcessedOrders.length };
     for (const o of allOrders) {
       c[getOrderDayBucket(o)] += 1;
     }
     return c;
-  }, [allOrders, getOrderDayBucket]);
+  }, [allOrders, recentProcessedOrders.length, getOrderDayBucket]);
 
   const scopedForFacets = useMemo(() => {
+    if (dayScope === 'recent') return recentProcessedOrders;
     if (dayScope === 'all') return allOrders;
     return allOrders.filter((o) => getOrderDayBucket(o) === dayScope);
-  }, [allOrders, dayScope, getOrderDayBucket]);
+  }, [allOrders, recentProcessedOrders, dayScope, getOrderDayBucket]);
 
   // Distinct dropdown values & CPT wave chips
   const facetOptions = useMemo(() => {
@@ -330,10 +341,16 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
     const oq = orderIdQuery.trim().toLowerCase();
     const sq = skuQuery.trim().toLowerCase();
     const isSearchingOrder = Boolean(gq || oq);
+    // Searching always scans active + last 3 days of processed orders so you can look up any recent order!
+    const sourceList = isSearchingOrder
+      ? searchablePool
+      : dayScope === 'recent'
+      ? recentProcessedOrders
+      : allOrders;
 
-    const list = allOrders.filter((o) => {
+    const list = sourceList.filter((o) => {
       // Searching an Order ID always searches across ALL dates so you can check any order's status.
-      if (!isSearchingOrder && dayScope !== 'all' && getOrderDayBucket(o) !== dayScope) return false;
+      if (!isSearchingOrder && dayScope !== 'all' && dayScope !== 'recent' && getOrderDayBucket(o) !== dayScope) return false;
       if (!isSearchingOrder && readyOnly && !isChannelReadyOrder(o)) return false;
       if (chFilter !== 'ALL' && String(o.channel || '').toUpperCase() !== chFilter) return false;
       if (selectedSlotKeys.length > 0 && !selectedSlotKeys.includes(getSlotKey(o))) return false;
@@ -378,7 +395,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
       return av.localeCompare(bv) * mult;
     });
     return list;
-  }, [allOrders, dayScope, readyOnly, getOrderDayBucket, isChannelReadyOrder, chFilter, slotFilter, selectedSlotKeys, picklistFilter, platformFilter, omsFilter, orderIdQuery, skuQuery, globalQuery, sortCol, sortDir]);
+  }, [allOrders, recentProcessedOrders, searchablePool, dayScope, readyOnly, getOrderDayBucket, isChannelReadyOrder, chFilter, slotFilter, selectedSlotKeys, picklistFilter, platformFilter, omsFilter, orderIdQuery, skuQuery, globalQuery, sortCol, sortDir]);
 
   // Grouped waves for Option B view
   const waves = useMemo(() => {
@@ -1014,7 +1031,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               ['today', `Today (${dayCounts.today})`],
               ['tomorrow', `Tomorrow (${dayCounts.tomorrow})`],
               ['future', `Future (${dayCounts.future})`],
-              ['all', `All (${dayCounts.all})`],
+              ['all', `All Active (${dayCounts.all})`],
+              ['recent', `Processed 3d (${dayCounts.recent})`],
             ] as const).map(([k, lbl]) => (
               <button
                 key={k}

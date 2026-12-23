@@ -172,8 +172,10 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
         "FK": "https://seller.flipkart.com/index.html#dashboard/active-orders",
     }
     items_by_oid: dict[str, dict[str, Any]] = {}
+    recent_by_oid: dict[str, dict[str, Any]] = {}
     urgent_10m: list[dict[str, Any]] = []
     warn_15m: list[dict[str, Any]] = []
+    recent_cutoff = now - timedelta(days=3)
 
     done_tokens = (
         "ship", "deliver", "cancel", "rto", "return", "complete", "dispatch",
@@ -198,10 +200,9 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
     for r in rows:
         status = str(r.get("order_status") or "").strip()
         st_low = status.lower()
-        if any(t in st_low for t in done_tokens):
-            continue
+        is_done = any(t in st_low for t in done_tokens)
         ch = _norm_channel(str(r.get("channel_name") or ""))
-        if st_low in ("new", "pending", "unfulfillable") and ch in latest_sync_by_ch:
+        if not is_done and st_low in ("new", "pending", "unfulfillable") and ch in latest_sync_by_ch:
             sy_raw = str(r.get("synced_at") or "").strip()
             sy_dt = parse_cpt_datetime(sy_raw) if sy_raw else None
             if sy_dt is None or (latest_sync_by_ch[ch] - sy_dt).total_seconds() > stale_cutoff_sec:
@@ -211,6 +212,80 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
             continue
         odt = parse_cpt_datetime(str(r.get("order_date") or ""))
         sla_dt = parse_cpt_datetime(str(r.get("sla_date") or ""))
+        sy_dt_any = parse_cpt_datetime(str(r.get("synced_at") or ""))
+        if is_done:
+            ref_dt = sla_dt or odt or sy_dt_any
+            if ref_dt is None or ref_dt < recent_cutoff:
+                continue
+            sub_id = str(r.get("channel_sub_order_id") or "")
+            is_portal_row = sub_id.startswith("AMZSC_") or sub_id.startswith("FKSC_")
+            plat_done = portal_status_by_oid.get(oid) or (
+                ("Waiting for Pickup" if any(k in st_low for k in ("ready to ship", "rts", "packed", "label")) else status)
+                if is_portal_row
+                else (
+                    "Waiting for Pickup"
+                    if any(k in st_low for k in ("ready to ship", "rts", "packed", "label", "manifest", "handover"))
+                    else ("OMS only" if ch == "FC" else (status or "Processed"))
+                )
+            )
+            sku_val = str(r.get("product_sku_code") or r.get("listing_sku_code") or r.get("channel_sku_raw") or "")
+            qty_val = int(r.get("qty") or 1)
+            line_total = float(r.get("total") or 0.0)
+            cpt_slot_key = sla_dt.strftime("%Y-%m-%dT%H:%M") if sla_dt else "done"
+            cpt_slot_label = sla_dt.strftime("%d %b · %I:%M %p").lstrip("0").replace(" 0", " ") if sla_dt else "Processed"
+            line_entry = {
+                "sub_order_id": sub_id,
+                "sku": sku_val,
+                "product_name": str(r.get("product_name") or "")[:120],
+                "qty": qty_val,
+                "unit_price": float(r.get("selling_price_per_item") or 0.0),
+                "total": line_total,
+                "status": status or "Processed",
+            }
+            if oid in recent_by_oid:
+                grp = recent_by_oid[oid]
+                if not any(ln["sub_order_id"] == sub_id for ln in grp["lines"]):
+                    grp["lines"].append(line_entry)
+                    grp["line_count"] = len(grp["lines"])
+                    grp["qty"] = sum(int(ln["qty"] or 0) for ln in grp["lines"])
+                    grp["order_total"] = round(sum(float(ln["total"] or 0.0) for ln in grp["lines"]), 2)
+                if portal_status_by_oid.get(oid):
+                    grp["platform_status"] = portal_status_by_oid[oid]
+                if not is_portal_row and status:
+                    grp["oms_status"] = status
+                if not grp.get("invoice_number") and r.get("invoice_number"):
+                    grp["invoice_number"] = str(r.get("invoice_number") or "")
+                continue
+            recent_by_oid[oid] = {
+                "order_id": oid,
+                "sub_order_id": sub_id,
+                "channel": ch,
+                "channel_name": str(r.get("channel_name") or ""),
+                "sku": sku_val,
+                "qty": qty_val,
+                "line_count": 1,
+                "order_total": round(line_total, 2),
+                "order_type": str(r.get("order_type") or ""),
+                "buyer_city": str(r.get("buyer_city") or ""),
+                "buyer_state": str(r.get("buyer_state") or ""),
+                "shipment_tracker": str(r.get("shipment_tracker") or ""),
+                "portal_url": portal_urls.get(ch, ""),
+                "lines": [line_entry],
+                "oms_status": status or "Processed",
+                "platform_status": plat_done,
+                "picklist_id": picklist_by_oid.get(oid, ""),
+                "invoice_number": str(r.get("invoice_number") or ""),
+                "order_date": odt.isoformat() if odt else "",
+                "cpt_at": sla_dt.isoformat() if sla_dt else "",
+                "cpt_slot_key": cpt_slot_key,
+                "cpt_slot_label": cpt_slot_label,
+                "mins_left": None,
+                "sla_pending": sla_dt is None,
+                "urgent": False,
+                "warning": False,
+                "is_completed": True,
+            }
+            continue
         sub_id = str(r.get("channel_sub_order_id") or "")
         is_portal_row = sub_id.startswith("AMZSC_") or sub_id.startswith("FKSC_")
         # Use ONLY real `sla_date` from OMSGuru / platform — never fabricate a fake CPT
@@ -310,6 +385,8 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
                 warn_15m.append(item)
 
     items.sort(key=lambda x: (x["mins_left"] is None, x["mins_left"] if x["mins_left"] is not None else 99999, x["channel"]))
+    recent_items = [v for k, v in recent_by_oid.items() if k not in items_by_oid]
+    recent_items.sort(key=lambda x: x.get("cpt_at") or x.get("order_date") or "", reverse=True)
 
     payload = {
         "updated_at": now.isoformat(),
@@ -317,6 +394,7 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
         "urgent_count": len(urgent_10m),
         "warning_count": len(warn_15m),
         "orders": items[:250],
+        "recent_orders": recent_items[:400],
     }
 
     try:
