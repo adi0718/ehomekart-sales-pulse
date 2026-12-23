@@ -388,5 +388,22 @@ class TestPortalOmsAudit(unittest.TestCase):
         self.assertEqual(res[0]["missing_order_ids"], ["402-1364107-5389161"])
 
 
+class TestWorkerAutoReload(unittest.TestCase):
+    def test_code_fingerprint_and_change_detection(self) -> None:
+        import ops_worker
+
+        fp = ops_worker._code_fingerprint()
+        self.assertIn("ops_worker.py", fp)
+        changed, files = ops_worker._check_code_updated(fp)
+        self.assertFalse(changed)
+        self.assertEqual(files, [])
+
+        stale_fp = dict(fp)
+        stale_fp["sla_monitor.py"] = int(fp["sla_monitor.py"]) - 10
+        changed2, files2 = ops_worker._check_code_updated(stale_fp)
+        self.assertTrue(changed2)
+        self.assertIn("sla_monitor.py", files2)
+
+
 if __name__ == "__main__":
     unittest.main()

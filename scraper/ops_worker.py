@@ -86,6 +86,8 @@ def _current_sync_cadences(ist_now: datetime) -> dict[str, int]:
     return NIGHTTIME_SYNC_CADENCE_SEC
 
 _STOP_REQUESTED = False
+_RELOAD_REQUESTED = False
+_RELOAD_REASON = ""
 _LOG_LOCK = threading.Lock()
 _CLAIM_LOCK = threading.Lock()
 _PROC_LOCK = threading.Lock()
@@ -93,6 +95,46 @@ _ACTIVE_LANE_JOBS: dict[str, int | None] = {"lane-a": None, "lane-b": None}
 _ACTIVE_PROCS: set[subprocess.Popen[str]] = set()
 LANE_A_PROFILES = ("omsguru", "sellerflex")
 LANE_B_PROFILES = ("amazon_ads_sc", "flipkart")
+WATCHED_RELOAD_FILES = (
+    "ops_worker.py",
+    "ops_journal.py",
+    "sla_monitor.py",
+    "portal_oms_audit.py",
+    "amazon_session_store.py",
+    "print_queue.py",
+    "platform_fallback.py",
+)
+
+
+def _code_fingerprint() -> dict[str, int]:
+    """Return {filename: mtime_ns} snapshot for core worker modules."""
+    fp: dict[str, int] = {}
+    for name in WATCHED_RELOAD_FILES:
+        p = SCRAPER_DIR / name
+        try:
+            if p.is_file():
+                fp[name] = p.stat().st_mtime_ns
+        except OSError:
+            pass
+    return fp
+
+
+def _check_code_updated(baseline_fp: dict[str, int]) -> tuple[bool, list[str]]:
+    """Return (changed, changed_files) when watched files have newer mtimes and pass py_compile."""
+    cur_fp = _code_fingerprint()
+    changed = [n for n, mt in cur_fp.items() if baseline_fp.get(n) != mt]
+    if not changed:
+        return False, []
+    import py_compile
+
+    for name in changed:
+        try:
+            py_compile.compile(str(SCRAPER_DIR / name), doraise=True)
+        except Exception as exc:
+            with _LOG_LOCK:
+                print(f"[ops_worker] Deferring auto-reload: {name} failed compile ({exc})", flush=True)
+            return False, []
+    return True, changed
 
 
 def _terminate_proc_tree(proc: subprocess.Popen[str]) -> None:
@@ -460,6 +502,33 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
     params_fast = job.get("params") if isinstance(job.get("params"), dict) else {}
 
     # Fast-path for local Print Queue filesystem actions & platform fallback (zero Chrome launch)
+    # Fast-path for remote zero-UAC worker self-reload (triggered from app or Supabase)
+    if jtype_fast == "scan" and jch_fast == "worker_reload":
+        global _RELOAD_REQUESTED, _RELOAD_REASON
+        now_done = _now_iso()
+        run_id = _create_run_row(client, job, host)
+        if run_id is not None:
+            _update_run_row(
+                client,
+                run_id,
+                {
+                    "status": "ok",
+                    "current_step": "reloading worker",
+                    "error_summary": "",
+                    "finished_at": now_done,
+                    "heartbeat_at": now_done,
+                },
+            )
+        try:
+            client.table("ops_jobs").update({"status": "ok", "finished_at": now_done}).eq("id", job_id).execute()
+        except Exception:
+            pass
+        _RELOAD_REASON = f"remote worker_reload job #{job_id}"
+        _RELOAD_REQUESTED = True
+        with _LOG_LOCK:
+            print(f"[ops_worker:{host}] Remote reload requested via job #{job_id}; restarting cleanly when idle.", flush=True)
+        return
+
     if jtype_fast == "scan" and jch_fast == "portal_audit":
         _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
         run_id = _create_run_row(client, job, host)
@@ -1709,11 +1778,15 @@ def _lane_worker_loop(
     client = _get_client()
     if client is None:
         return
+    global _RELOAD_REQUESTED, _RELOAD_REASON
     last_reap_ts = 0.0
     last_prune_ts = 0.0
     last_hb_ts = 0.0
+    last_reload_chk_ts = time.time()
+    baseline_fp = _code_fingerprint()
+    pending_reload_since: float = 0.0
 
-    while not _STOP_REQUESTED:
+    while not _STOP_REQUESTED and not _RELOAD_REQUESTED:
         now = time.time()
         busy = probe_busy_profiles()
         if is_primary_lane:
@@ -1728,6 +1801,25 @@ def _lane_worker_loop(
                     active_job_id=any_active,
                     busy_profiles=busy,
                 )
+            # Idle zero-UAC self-reload whenever watched scraper/*.py files update via Drive sync
+            if not once and not any_active and now - last_reload_chk_ts >= 30.0:
+                last_reload_chk_ts = now
+                changed, changed_files = _check_code_updated(baseline_fp)
+                if changed:
+                    if pending_reload_since <= 0.0:
+                        pending_reload_since = now
+                        with _LOG_LOCK:
+                            print(
+                                f"[ops_worker:{host}] Detected updated module(s) {changed_files}; "
+                                "waiting 10s debounce before self-reload...",
+                                flush=True,
+                            )
+                    elif now - pending_reload_since >= 10.0:
+                        _RELOAD_REASON = f"updated files: {', '.join(changed_files)}"
+                        _RELOAD_REQUESTED = True
+                        break
+                else:
+                    pending_reload_since = 0.0
             if enable_planner and once:
                 _planner_tick(client, host)
 
@@ -1876,6 +1968,7 @@ def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, ena
         )
         lane_b_thread.start()
 
+    reload_spawn_failed = False
     try:
         _lane_worker_loop(
             host=host,
@@ -1893,9 +1986,27 @@ def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, ena
             _terminate_proc_tree(p)
         if lane_b_thread is not None:
             lane_b_thread.join(timeout=5.0)
-        _upsert_heartbeat(client, host, status="offline", active_job_id=None, busy_profiles=[])
-        print(f"[ops_worker:{host}] Stopped cleanly.", flush=True)
-    return 0
+        if _RELOAD_REQUESTED and not _STOP_REQUESTED:
+            _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=[])
+            print(f"[ops_worker:{host}] Self-reloading ({_RELOAD_REASON})...", flush=True)
+            try:
+                creationflags = 0
+                if os.name == "nt":
+                    creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                subprocess.Popen(
+                    [sys.executable, *sys.argv],
+                    cwd=str(ROOT_DIR),
+                    close_fds=(os.name != "nt"),
+                    creationflags=creationflags,
+                )
+            except Exception as exc:
+                print(f"[ops_worker:{host}] Self-reload spawn failed ({exc})", flush=True)
+                _upsert_heartbeat(client, host, status="offline", active_job_id=None, busy_profiles=[])
+                reload_spawn_failed = True
+        else:
+            _upsert_heartbeat(client, host, status="offline", active_job_id=None, busy_profiles=[])
+            print(f"[ops_worker:{host}] Stopped cleanly.", flush=True)
+    return 1 if reload_spawn_failed else 0
 
 
 def main() -> None:
