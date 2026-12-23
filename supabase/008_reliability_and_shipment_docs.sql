@@ -33,3 +33,4 @@ CREATE TABLE IF NOT EXISTS public.shipment_docs (
 );
 ALTER TABLE public.shipment_docs ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.shipment_docs FROM anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.shipment_docs TO service_role;
