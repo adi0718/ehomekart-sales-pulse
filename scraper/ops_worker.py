@@ -538,7 +538,11 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         try:
             from portal_oms_audit import run_portal_oms_audit
             chs = params_fast.get("channels") if isinstance(params_fast.get("channels"), list) else None
-            aud_res = run_portal_oms_audit(channels=chs, notify=not bool(params_fast.get("no_notify", False)))
+            aud_res = run_portal_oms_audit(
+                channels=chs,
+                notify=not bool(params_fast.get("no_notify", False)),
+                force_proof=bool(params_fast.get("force_proof", False)),
+            )
             final_st = "ok"
             with _LOG_LOCK:
                 print(
@@ -1531,8 +1535,8 @@ def _planner_tick(client: Any, host: str) -> None:
         if "23505" not in str(exc):
             print(f"[planner:{host}] auto-retry check skipped ({exc})", flush=True)
 
-    # 8) Independent read-only Platform Truth vs. OMSGuru audit every 20m (08:00-22:00 IST, skipped when pick/process active)
-    if 8 <= now_ist_dt.hour < 22 and not active_dispatch_exists:
+    # 8) Independent read-only Platform Truth vs. OMSGuru audit every 20m (08:00-16:00 IST, paused after 4pm)
+    if 8 <= now_ist_dt.hour < 16 and not active_dispatch_exists:
         try:
             audit_bucket = int(now_utc.timestamp() // (20 * 60))
             audit_slot_key = f"portal_audit|{today_str}|{audit_bucket}"

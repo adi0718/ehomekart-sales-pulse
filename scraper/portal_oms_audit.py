@@ -168,9 +168,12 @@ def _upload_proof_screenshot(
     pg: Any,
     *,
     scroll_text: str | None = None,
+    force: bool = False,
 ) -> str:
     """Capture a compact JPEG proof screenshot and upsert to bot-sessions/portal_proof_<ch>.jpg."""
     if sb is None:
+        return ""
+    if not force and _now_ist().hour >= 16:
         return ""
     try:
         if scroll_text:
@@ -178,7 +181,7 @@ def _upload_proof_screenshot(
                 loc = pg.locator(f"text=/{scroll_text}/i").first
                 if loc.count() > 0:
                     loc.scroll_into_view_if_needed(timeout=4000)
-                    pg.wait_for_timeout(600)
+                    pg.wait_for_timeout(800)
             except Exception:
                 pass
         img_bytes = pg.screenshot(type="jpeg", quality=72, full_page=False, timeout=15000)
@@ -265,7 +268,22 @@ def _parse_flex_today_slots(pg: Any) -> list[dict[str, Any]]:
     return slots
 
 
-def _audit_sellerflex(p: Any, sb: Any = None) -> dict[str, Any]:
+def _wait_flex_ready(pg: Any, timeout_ms: int = 20000) -> bool:
+    """Wait for Seller Flex React SPA to replace loading spinner with actual dashboard/pick content."""
+    elapsed = 0
+    while elapsed < timeout_ms:
+        try:
+            txt = (pg.evaluate("() => (document.body?.innerText || '')") or "").lower()
+            if "your orders for today" in txt or "shipout time" in txt or "new orders" in txt:
+                return True
+        except Exception:
+            pass
+        pg.wait_for_timeout(1000)
+        elapsed += 1000
+    return False
+
+
+def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
         "unshipped_count": 0,
@@ -289,24 +307,23 @@ def _audit_sellerflex(p: Any, sb: Any = None) -> dict[str, Any]:
     try:
         pg = c.pages[0] if c.pages else c.new_page()
         pg.set_viewport_size({"width": 1366, "height": 820})
-        # Check Seller Flex /pick first, then dashboard home for 'Your orders for today' table.
-        pg.goto("https://sellerflex.amazon.in/pick", wait_until="domcontentloaded", timeout=35000)
-        pg.wait_for_timeout(4500)
-        if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
-            out["status"] = "session_expired"
-            return out
-        slots = _parse_flex_today_slots(pg)
-        if not slots:
-            for alt_url in ("https://sellerflex.amazon.in/", "https://sellerflex.amazon.in/home"):
-                try:
-                    pg.goto(alt_url, wait_until="domcontentloaded", timeout=35000)
-                    pg.wait_for_timeout(4500)
-                    if not (_is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0):
-                        slots = _parse_flex_today_slots(pg)
-                        if slots:
-                            break
-                except Exception:
-                    continue
+        # Load Seller Flex dashboard home first (hosts 'Your orders for today' table) and wait past SPA spinner.
+        slots: list[dict[str, Any]] = []
+        ready = False
+        for target_url in ("https://sellerflex.amazon.in/", "https://sellerflex.amazon.in/pick"):
+            try:
+                pg.goto(target_url, wait_until="domcontentloaded", timeout=35000)
+                if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
+                    out["status"] = "session_expired"
+                    return out
+                ready = _wait_flex_ready(pg, timeout_ms=20000)
+                if ready:
+                    pg.wait_for_timeout(1500)
+                    slots = _parse_flex_today_slots(pg)
+                    if slots:
+                        break
+            except Exception:
+                continue
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
         m_new = re.search(r"New\s+orders?\s*\n?\s*(\d+)", body_txt, re.I)
         m_asgn = re.search(r"Assigned\s+to\s+Picklist\s*\n?\s*(\d+)", body_txt, re.I)
@@ -318,7 +335,11 @@ def _audit_sellerflex(p: Any, sb: Any = None) -> dict[str, Any]:
             new_cnt = max(new_cnt, sum(s["new"] + s["pending"] for s in slots))
             asgn_cnt = max(asgn_cnt, sum(s["assigned"] for s in slots))
             missed_cnt = max(missed_cnt, sum(1 for s in slots if s["missed"]))
-        proof_ts = _upload_proof_screenshot(sb, "flex", pg, scroll_text="Your orders for today")
+        proof_ts = (
+            _upload_proof_screenshot(sb, "flex", pg, scroll_text="Your orders for today", force=force_proof)
+            if ready
+            else ""
+        )
         out["status"] = "ok"
         out["slots"] = slots
         out["unshipped_count"] = new_cnt + asgn_cnt
@@ -326,7 +347,7 @@ def _audit_sellerflex(p: Any, sb: Any = None) -> dict[str, Any]:
         out["assigned_picklist"] = asgn_cnt
         out["missed_count"] = missed_cnt
         out["proof_updated_at"] = proof_ts
-        out["note"] = f"New={new_cnt}, Assigned={asgn_cnt}" + (f", Missed={missed_cnt}" if missed_cnt else "")
+        out["note"] = f"New={new_cnt}, Assigned={asgn_cnt}" + (f", Missed={missed_cnt}" if missed_cnt else "") + ("" if ready else " (spa_timeout)")
     except Exception as exc:
         out["note"] = str(exc)[:200]
     finally:
@@ -571,7 +592,12 @@ def _audit_flipkart(p: Any, sb: Any = None) -> dict[str, Any]:
     return out
 
 
-def run_portal_oms_audit(*, channels: list[str] | None = None, notify: bool = True) -> dict[str, Any]:
+def run_portal_oms_audit(
+    *,
+    channels: list[str] | None = None,
+    notify: bool = True,
+    force_proof: bool = False,
+) -> dict[str, Any]:
     """Run independent read-only portal audit across configured channels and upload snapshot."""
     load_office_env()
     sb = _get_supabase_client()
@@ -613,7 +639,12 @@ def run_portal_oms_audit(*, channels: list[str] | None = None, notify: bool = Tr
                     "note": f"Upload session via Re-Login ({obj})",
                 }
                 continue
-            portal_results[ch] = fns[ch](p, sb) if ch in ("flex", "df", "flipkart") else fns[ch](p)
+            if ch == "flex":
+                portal_results[ch] = _audit_sellerflex(p, sb, force_proof=force_proof)
+            elif ch in ("df", "flipkart"):
+                portal_results[ch] = fns[ch](p, sb)
+            else:
+                portal_results[ch] = fns[ch](p)
 
     mismatches = compare_portal_vs_oms(portal_results, oms_new, emitted_pdf_text=pdf_txt)
     mismatch_chs = {m["channel"] for m in mismatches}
