@@ -369,6 +369,228 @@ def _wait_flex_ready(pg: Any, timeout_ms: int = 20000) -> bool:
     return False
 
 
+def _norm_portal_status(raw: str) -> str:
+    s = re.sub(r"[_-]+", " ", str(raw or "").strip())
+    low = s.lower()
+    if not low:
+        return ""
+    if "assign" in low or "picklist" in low or low in ("picking", "picked"):
+        return "Assigned to Picklist"
+    if "label" in low and "print" in low:
+        return "Label Printed"
+    if "handover" in low:
+        return "Scheduled Handover"
+    if "pack" in low:
+        return "Packed"
+    if "ship" in low:
+        return "Shipped"
+    if "cancel" in low:
+        return "Cancelled"
+    if "sidelin" in low:
+        return "Sidelined"
+    if "new" in low or low == "unshipped":
+        return "New"
+    if "plac" in low:
+        return "Placed"
+    if "pend" in low:
+        return "Pending"
+    return s.title()[:28]
+
+
+def _extract_flex_status_map_from_json(obj: Any, out_map: dict[str, str]) -> None:
+    """Recursively find orderId + status pairs in Seller Flex JSON responses."""
+    if isinstance(obj, dict):
+        oid = obj.get("amazonOrderId") or obj.get("orderId") or obj.get("customerOrderId")
+        st = (
+            obj.get("shipmentStatus")
+            or obj.get("orderStatus")
+            or obj.get("fulfillmentStatus")
+            or obj.get("status")
+        )
+        if isinstance(oid, str) and _RE_AMZ_OID.fullmatch(oid.strip()) and isinstance(st, str) and st.strip():
+            norm = _norm_portal_status(st)
+            if norm:
+                out_map[oid.strip()] = norm
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                _extract_flex_status_map_from_json(v, out_map)
+    elif isinstance(obj, list):
+        for it in obj:
+            if isinstance(it, (dict, list)):
+                _extract_flex_status_map_from_json(it, out_map)
+
+
+def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
+    """Read live per-order statuses from Seller Flex 'All orders' + active picklists API."""
+    smap: dict[str, str] = {}
+    api_hits = 0
+
+    def _on_flex_resp(resp: Any) -> None:
+        nonlocal api_hits
+        url = (resp.url or "").lower()
+        if resp.status != 200 or ("/api/" not in url and "/orders" not in url):
+            return
+        ctype = (resp.headers.get("content-type") or "").lower()
+        if "json" not in ctype:
+            return
+        try:
+            data = resp.json()
+            before = len(smap)
+            _extract_flex_status_map_from_json(data, smap)
+            if len(smap) > before:
+                api_hits += 1
+        except Exception:
+            pass
+
+    pg.on("response", _on_flex_resp)
+    try:
+        # 1) Check active picklists API first (marks assigned picklist orders accurately)
+        try:
+            pl_data = pg.evaluate(
+                """async () => {
+                    try {
+                        const r = await fetch('/api/pick/lists/active', { credentials: 'include' });
+                        return r.ok ? await r.json() : null;
+                    } catch { return null; }
+                }"""
+            )
+            if pl_data:
+                _extract_flex_status_map_from_json(pl_data, smap)
+        except Exception:
+            pass
+
+        # 2) Open Seller Flex 'All orders' view (intercepts JSON API + reads DOM table rows)
+        nav_ok = False
+        try:
+            link = pg.locator("a:has-text('All orders'), text=/^All orders$/i").first
+            if link.count() > 0 and link.is_visible():
+                link.click(timeout=5000)
+                nav_ok = True
+        except Exception:
+            pass
+        if not nav_ok:
+            for u in ("https://sellerflex.amazon.in/orders", "https://sellerflex.amazon.in/fulfillment/orders"):
+                try:
+                    pg.goto(u, wait_until="domcontentloaded", timeout=30000)
+                    break
+                except Exception:
+                    continue
+        pg.wait_for_timeout(4500)
+
+        def _scrape_dom_rows() -> int:
+            try:
+                pairs = pg.evaluate(
+                    """() => {
+                        const out = [];
+                        const reOid = /\\b(\\d{3}-\\d{7}-\\d{7})\\b/;
+                        const rows = [...document.querySelectorAll('table tbody tr, [role="row"]')];
+                        for (const tr of rows) {
+                            const txt = (tr.innerText || '').trim();
+                            const m = txt.match(reOid);
+                            if (!m) continue;
+                            out.push([m[1], txt.slice(0, 320)]);
+                        }
+                        return out;
+                    }"""
+                )
+            except Exception:
+                return 0
+            added = 0
+            for oid, row_txt in pairs or []:
+                low = row_txt.lower()
+                st = ""
+                for kw, lbl in (
+                    ("assigned to picklist", "Assigned to Picklist"),
+                    ("ready to ship", "Packed"),
+                    ("cancelled", "Cancelled"),
+                    ("canceled", "Cancelled"),
+                    ("sidelined", "Sidelined"),
+                    ("shipped", "Shipped"),
+                    ("packed", "Packed"),
+                    ("picked", "Assigned to Picklist"),
+                    ("placed", "New"),
+                    ("new", "New"),
+                    ("pending", "Pending"),
+                ):
+                    if kw in low:
+                        st = lbl
+                        break
+                if st and oid not in smap:
+                    smap[oid] = st
+                    added += 1
+            return added
+
+        _scrape_dom_rows()
+        # Paginate up to 3 additional pages to cover tomorrow/future orders
+        for _ in range(3):
+            next_btn = pg.locator(
+                "button[aria-label*='next' i], a[aria-label*='next' i], button:has-text('Next'), li.next a"
+            ).first
+            try:
+                if next_btn.count() == 0 or not next_btn.is_visible() or next_btn.is_disabled():
+                    break
+                before_n = len(smap)
+                next_btn.click(force=True, timeout=5000)
+                pg.wait_for_timeout(3000)
+                _scrape_dom_rows()
+                if len(smap) == before_n:
+                    break
+            except Exception:
+                break
+    except Exception as exc:
+        return smap, f"err:{type(exc).__name__}"
+    finally:
+        try:
+            pg.remove_listener("response", _on_flex_resp)
+        except Exception:
+            pass
+    return smap, f"api={api_hits},map={len(smap)}"
+
+
+def _scrape_df_order_status_map(pg: Any) -> dict[str, str]:
+    """Parse per-order statuses from Vendor Central Direct Fulfillment order cards (all visible dates)."""
+    try:
+        pairs = pg.evaluate(
+            """() => {
+                const reOid = /\\b(\\d{3}-\\d{7}-\\d{7})\\b/;
+                const seen = {};
+                const nodes = [...document.querySelectorAll('div, tr, section, article, li')];
+                for (const el of nodes) {
+                    const txt = (el.innerText || '').trim();
+                    if (!txt || txt.length > 900) continue;
+                    const m = txt.match(reOid);
+                    if (!m) continue;
+                    const oid = m[1];
+                    if (seen[oid] && seen[oid].length <= txt.length) continue;
+                    seen[oid] = txt;
+                }
+                return Object.entries(seen);
+            }"""
+        )
+    except Exception:
+        return {}
+    smap: dict[str, str] = {}
+    for oid, card_txt in pairs or []:
+        low = card_txt.lower()
+        st = ""
+        for kw, lbl in (
+            ("scheduled for handover", "Scheduled Handover"),
+            ("label printed", "Label Printed"),
+            ("cancelled", "Cancelled"),
+            ("canceled", "Cancelled"),
+            ("shipped", "Shipped"),
+            ("packed", "Packed"),
+            ("new", "New"),
+            ("unshipped", "New"),
+        ):
+            if re.search(rf"\b{re.escape(kw)}\b", low):
+                st = lbl
+                break
+        if st:
+            smap[oid] = st
+    return smap
+
+
 def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
@@ -433,14 +655,22 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
             if ready
             else ""
         )
+        # Fetch live per-order statuses from Seller Flex 'All orders' + active picklists API
+        flex_status_map, flex_map_note = _extract_flex_all_orders_status_map(pg) if ready else ({}, "skip")
         out["status"] = "ok"
         out["slots"] = slots
         out["unshipped_count"] = new_cnt + asgn_cnt
         out["new_orders"] = new_cnt
         out["assigned_picklist"] = asgn_cnt
         out["missed_count"] = missed_cnt
+        out["order_status_map"] = flex_status_map
         out["proof_updated_at"] = proof_ts
-        out["note"] = f"New={new_cnt}, Assigned={asgn_cnt}" + (f", Missed={missed_cnt}" if missed_cnt else "") + ("" if ready else " (spa_timeout)")
+        out["note"] = (
+            f"New={new_cnt}, Assigned={asgn_cnt}"
+            + (f", Missed={missed_cnt}" if missed_cnt else "")
+            + f", {flex_map_note}"
+            + ("" if ready else " (spa_timeout)")
+        )
     except Exception as exc:
         out["note"] = str(exc)[:200]
     finally:
@@ -485,6 +715,32 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
         m_unship = re.search(r"Unshipped\s*\(\s*(\d+)\s*\)", body_txt, re.I)
         total_unship = int(m_unship.group(1)) if m_unship else len(set(_RE_AMZ_OID.findall(body_txt)))
+
+        # Capture per-order statuses across ALL visible DF orders (including future dates like 26 Dec)
+        # BEFORE applying the "Shipments due by: Today" filter!
+        df_status_map = _scrape_df_order_status_map(pg)
+        for _ in range(2):
+            if len(df_status_map) >= total_unship and total_unship > 0:
+                break
+            try:
+                nxt = pg.locator("a:has-text('Next'), button:has-text('Next'), [aria-label*='next' i]").first
+                if nxt.count() == 0 or not nxt.is_visible() or nxt.is_disabled():
+                    break
+                before_df = len(df_status_map)
+                nxt.click(force=True, timeout=4000)
+                pg.wait_for_timeout(2500)
+                df_status_map.update(_scrape_df_order_status_map(pg))
+                if len(df_status_map) == before_df:
+                    break
+            except Exception:
+                break
+        # Return to page 1 / fresh URL before applying Today filter for the KPI counter & proof shot.
+        if len(df_status_map) > 0:
+            try:
+                pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=30000)
+                pg.wait_for_timeout(3000)
+            except Exception:
+                pass
 
         # Try selecting "Today" in the "Shipments due by" dropdown (first select under that label).
         filtered_today = False
@@ -533,7 +789,9 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
 
         # Only capture order IDs if NEW ORDERS due today > 0 (never flag future/all unshipped IDs).
         oids = sorted(set(_RE_AMZ_OID.findall(body_txt))) if due_today_cnt > 0 else []
-        order_status_map = {oid: "New Orders" for oid in oids[:50]}
+        order_status_map = dict(df_status_map)
+        for oid in oids[:50]:
+            order_status_map.setdefault(oid, "New")
 
         proof_ts = _upload_proof_screenshot(sb, "df", pg, clip_mode="df", force=force_proof)
         out["status"] = "ok"
@@ -544,7 +802,10 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         out["order_ids"] = oids[:50]
         out["order_status_map"] = order_status_map
         out["proof_updated_at"] = proof_ts
-        out["note"] = f"DueToday={due_today_cnt}, Unshipped={total_unship}" + ("" if filtered_today else " (filter=fallback)")
+        out["note"] = (
+            f"DueToday={due_today_cnt}, Unshipped={total_unship}, Mapped={len(order_status_map)}"
+            + ("" if filtered_today else " (filter=fallback)")
+        )
     except Exception as exc:
         out["note"] = str(exc)[:200]
     finally:
