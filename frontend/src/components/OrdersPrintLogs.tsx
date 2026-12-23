@@ -65,9 +65,21 @@ function shortHex(text: string): string {
   return h.toString(16).toUpperCase().padStart(8, '0').slice(0, 4);
 }
 
+function fmtIstCompactTs(tsIso: string): string {
+  // Format an ISO timestamp as YYMMDD_HHMMSS in IST (matching Python sla_monitor.py exactly).
+  const ms = Date.parse(tsIso || '');
+  if (Number.isNaN(ms)) return '000000_000000';
+  const ist = new Date(ms + 5.5 * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    `${String(ist.getUTCFullYear()).slice(2)}${pad(ist.getUTCMonth() + 1)}${pad(ist.getUTCDate())}_` +
+    `${pad(ist.getUTCHours())}${pad(ist.getUTCMinutes())}${pad(ist.getUTCSeconds())}`
+  );
+}
+
 function makePrintId(logId: string, tsIso: string, orderId: string): string {
-  const dPart = (tsIso || '').slice(0, 10).replace(/-/g, '').slice(2) || '000000';
-  return `EHK-PRN-${dPart}-${shortHex(`print|${logId}|${orderId.trim().toUpperCase()}`)}`;
+  const tPart = fmtIstCompactTs(tsIso);
+  return `EHK-PRN-${tPart}-${shortHex(`print|${logId}|${orderId.trim().toUpperCase()}`)}`;
 }
 
 export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => {

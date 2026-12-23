@@ -41,13 +41,22 @@ def _short_hex(text: str) -> str:
     return f"{h:08X}"[:4]
 
 
-def make_pulse_id(run_id: int | str, order_id: str) -> str:
-    return f"EHK-P{run_id}-{_short_hex(f'proc|{run_id}|{order_id.strip().upper()}')}"
+def _fmt_ist_compact_ts(ts_iso: str) -> str:
+    """Format an ISO timestamp as YYMMDD_HHMMSS in IST (matching frontend JS exactly)."""
+    dt = parse_cpt_datetime(ts_iso or "")
+    if dt is None:
+        return "000000_000000"
+    return dt.astimezone(IST).strftime("%y%m%d_%H%M%S")
+
+
+def make_pulse_id(run_id: int | str, ts_iso: str, order_id: str) -> str:
+    t_part = _fmt_ist_compact_ts(ts_iso)
+    return f"EHK-P-{t_part}-{_short_hex(f'proc|{run_id}|{order_id.strip().upper()}')}"
 
 
 def make_print_id(log_id: str, ts_iso: str, order_id: str) -> str:
-    d_part = (ts_iso or "")[:10].replace("-", "")[2:] or "000000"
-    return f"EHK-PRN-{d_part}-{_short_hex(f'print|{log_id}|{order_id.strip().upper()}')}"
+    t_part = _fmt_ist_compact_ts(ts_iso)
+    return f"EHK-PRN-{t_part}-{_short_hex(f'print|{log_id}|{order_id.strip().upper()}')}"
 
 
 def _norm_channel(name: str) -> str:
@@ -166,7 +175,7 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
     try:
         pr_res = (
             sb.table("ops_runs")
-            .select("id,job_type,status,progress_json")
+            .select("id,job_type,status,finished_at,started_at,progress_json")
             .in_("job_type", ["pick", "process"])
             .order("id", desc=True)
             .limit(120)
@@ -176,6 +185,7 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
             rid = pr.get("id")
             jtype = str(pr.get("job_type") or "")
             st = str(pr.get("status") or "").lower()
+            run_ts = str(pr.get("finished_at") or pr.get("started_at") or "")
             pj = pr.get("progress_json") if isinstance(pr.get("progress_json"), dict) else {}
             bid = str(pj.get("batch_id") or pj.get("picklist_id") or "").strip()
             oids_all: list[str] = []
@@ -187,7 +197,7 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
                 if bid and ok_oid not in picklist_by_oid:
                     picklist_by_oid[ok_oid] = bid
                 if jtype == "process" and st in ("ok", "partial") and rid and ok_oid not in pulse_id_by_oid:
-                    pid = make_pulse_id(rid, ok_oid)
+                    pid = make_pulse_id(rid, run_ts, ok_oid)
                     pulse_id_by_oid[ok_oid] = pid
                     pulse_id_by_oid[ok_oid.upper()] = pid
     except Exception:

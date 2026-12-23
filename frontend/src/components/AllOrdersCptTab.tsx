@@ -788,7 +788,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
       <col style={{ width: '145px' }} />
       <col style={{ width: '125px' }} />
       <col style={{ width: '100px' }} />
-      <col style={{ width: '138px' }} />
+      <col style={{ width: '185px' }} />
     </colgroup>
   );
 
@@ -1241,7 +1241,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <div className="space-y-2">
             {/* Global column-filter strip above waves */}
             <div className="border border-slate-200 rounded-lg overflow-x-auto">
-              <table className="w-full min-w-[1151px] table-fixed text-left text-xs">
+              <table className="w-full min-w-[1198px] table-fixed text-left text-xs">
                 {renderSharedColGroup()}
                 {renderTableHeaderWithFilters(true)}
               </table>
@@ -1327,7 +1327,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
                     {isOpen && (
                       <div className="overflow-x-auto border-t border-slate-200">
-                        <table className="w-full min-w-[1151px] table-fixed text-left text-xs">
+                        <table className="w-full min-w-[1198px] table-fixed text-left text-xs">
                           {renderSharedColGroup()}
                           <tbody className="divide-y divide-slate-100">
                             {w.orders.map(renderOrderRow)}
@@ -1342,7 +1342,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           </div>
         ) : (
           <div className="border border-slate-200 rounded-lg overflow-x-auto">
-            <table className="w-full min-w-[1151px] table-fixed text-left text-xs">
+            <table className="w-full min-w-[1198px] table-fixed text-left text-xs">
               {renderSharedColGroup()}
               {renderTableHeaderWithFilters(true)}
               <tbody className="divide-y divide-slate-100">
