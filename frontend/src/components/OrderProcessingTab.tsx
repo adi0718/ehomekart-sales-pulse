@@ -2016,21 +2016,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         </div>
       </div>
 
-      <LiveRunnerBanner
-        session={session}
-        isDemoMode={isDemoMode}
-        category="orders"
-        activeTrigger={activeTrigger}
-        latestLog={logs[0] || null}
-        opsRuns={opsRuns}
-        onSelectOpsRun={(r) => setSelectedOpsRunId(r.id)}
-        onRunSettled={() => {
-          onRefreshLogs();
-          loadConfig();
-        }}
-        onClearTrigger={() => setActiveTrigger(null)}
-      />
-
       {actionBanner && (
         <div
           className={`rounded-xl border px-4 py-2.5 text-xs flex items-center justify-between gap-2 ${
@@ -2058,32 +2043,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         onRelogin={(target) => onOpenPhoneLogin(target)}
       />
 
-      {(() => {
-        const chainedPick = opsJobs.find(
-          (j) => j.type === 'pick' && j.params?.chain_process && ['queued', 'running', 'ok', 'partial'].includes(j.status)
-        );
-        if (!chainedPick) return null;
-        const childFlex = opsJobs.find((j) => Number(j.params?.parent_job_id) === chainedPick.id);
-        const phaseLabel =
-          chainedPick.status === 'queued' || chainedPick.status === 'running'
-            ? 'Activating in Seller Flex'
-            : childFlex?.status === 'queued'
-            ? 'Waiting for OMSGuru'
-            : childFlex?.status === 'running'
-            ? 'Processing in OMSGuru'
-            : childFlex
-            ? `Flex ${childFlex.status}`
-            : 'Waiting to enqueue Flex';
-        return (
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2 text-xs text-indigo-950 flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold">
-              Activate &amp; Process #{chainedPick.id}{childFlex ? ` → #${childFlex.id}` : ''}:{' '}
-              <span className="font-normal">Activating → waiting for OMSGuru → processing ({phaseLabel})</span>
-            </span>
-          </div>
-        );
-      })()}
-
       {/* 5. COLLAPSED-BY-DEFAULT SCHEDULE EDITOR */}
       <OrdersScheduleEditor
         channels={config.channels}
@@ -2104,6 +2063,56 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           persistConfig(config, 'Saved channel schedules & date filters to Supabase.')
         }
       />
+
+      {/* 6. WORKER STATUS & JOB HISTORY (grouped neatly below Schedule Editor) */}
+      <LiveRunnerBanner
+        session={session}
+        isDemoMode={isDemoMode}
+        category="orders"
+        activeTrigger={activeTrigger}
+        latestLog={logs[0] || null}
+        opsRuns={opsRuns}
+        onSelectOpsRun={(r) => setSelectedOpsRunId(r.id)}
+        onRunSettled={() => {
+          onRefreshLogs();
+          loadConfig();
+        }}
+        onClearTrigger={() => setActiveTrigger(null)}
+      />
+
+      {(() => {
+        const chainedPick = opsJobs.find((j) => {
+          if (j.type !== 'pick' || !j.params?.chain_process) return false;
+          if (!['queued', 'running', 'ok', 'partial'].includes(j.status)) return false;
+          const child = opsJobs.find((c) => Number(c.params?.parent_job_id) === j.id);
+          // Hide stale finished chain bars >20 min old that had no child Flex job.
+          if (!child && (j.status === 'ok' || j.status === 'partial')) {
+            const ageMs = nowTickMs - Date.parse(j.finished_at || j.created_at || '');
+            if (!Number.isNaN(ageMs) && ageMs > 20 * 60 * 1000) return false;
+          }
+          return true;
+        });
+        if (!chainedPick) return null;
+        const childFlex = opsJobs.find((j) => Number(j.params?.parent_job_id) === chainedPick.id);
+        const phaseLabel =
+          chainedPick.status === 'queued' || chainedPick.status === 'running'
+            ? 'Activating in Seller Flex'
+            : childFlex?.status === 'queued'
+            ? 'Waiting for OMSGuru'
+            : childFlex?.status === 'running'
+            ? 'Processing in OMSGuru'
+            : childFlex
+            ? `Flex ${childFlex.status}`
+            : 'Completed (0 picklists queued)';
+        return (
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2 text-xs text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold">
+              Activate &amp; Process #{chainedPick.id}{childFlex ? ` → #${childFlex.id}` : ''}:{' '}
+              <span className="font-normal">{phaseLabel}</span>
+            </span>
+          </div>
+        );
+      })()}
 
       {/* 6. JOB HISTORY TABLE (REPLACES OLD RAW LOG TABLE) */}
       <OrdersJobHistory

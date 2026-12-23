@@ -716,6 +716,20 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
     );
   };
 
+  const renderSharedColGroup = () => (
+    <colgroup>
+      <col style={{ width: '36px' }} />
+      <col style={{ width: '78px' }} />
+      <col style={{ width: '190px' }} />
+      <col style={{ width: '110px' }} />
+      <col style={{ width: '170px' }} />
+      <col style={{ width: '92px' }} />
+      <col style={{ width: '150px' }} />
+      <col style={{ width: '125px' }} />
+      <col style={{ width: '105px' }} />
+    </colgroup>
+  );
+
   const renderTableHeaderWithFilters = (showMasterCheckbox: boolean) => (
     <thead className="bg-slate-50 text-[11px] text-slate-600 border-b border-slate-200">
       <tr>
@@ -775,14 +789,14 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             value={orderIdQuery}
             onChange={(e) => setOrderIdQuery(e.target.value)}
             placeholder="Order / Inv…"
-            className="w-28 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-800"
+            className="w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-800"
           />
         </th>
         <th className="px-1.5 py-1">
           <select
             value={picklistFilter}
             onChange={(e) => setPicklistFilter(e.target.value)}
-            className="w-24 rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+            className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
           >
             <option value="ALL">Any</option>
             <option value="NONE">None (—)</option>
@@ -797,7 +811,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             value={skuQuery}
             onChange={(e) => setSkuQuery(e.target.value)}
             placeholder="Filter SKU…"
-            className="w-24 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-800"
+            className="w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-800"
           />
         </th>
         <th className="px-1.5 py-1"></th>
@@ -808,7 +822,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               setSelectedSlotKeys([]);
               setSlotFilter(e.target.value);
             }}
-            className="w-36 rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+            className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
           >
             <option value="ALL">All CPTs</option>
             <option value="URGENT">≤10m Urgent</option>
@@ -823,7 +837,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <select
             value={platformFilter}
             onChange={(e) => setPlatformFilter(e.target.value)}
-            className="w-24 rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+            className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
           >
             <option value="ALL">All</option>
             {facetOptions.platforms.map((p) => (
@@ -835,7 +849,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <select
             value={omsFilter}
             onChange={(e) => setOmsFilter(e.target.value)}
-            className="w-24 rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+            className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
           >
             <option value="ALL">All</option>
             {facetOptions.omsStatuses.map((s) => (
@@ -1162,7 +1176,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <div className="space-y-2">
             {/* Global column-filter strip above waves */}
             <div className="border border-slate-200 rounded-lg overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[1056px] table-fixed text-left text-xs">
+                {renderSharedColGroup()}
                 {renderTableHeaderWithFilters(true)}
               </table>
             </div>
@@ -1247,7 +1262,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
                     {isOpen && (
                       <div className="overflow-x-auto border-t border-slate-200">
-                        <table className="w-full text-left text-xs">
+                        <table className="w-full min-w-[1056px] table-fixed text-left text-xs">
+                          {renderSharedColGroup()}
                           <tbody className="divide-y divide-slate-100">
                             {w.orders.map(renderOrderRow)}
                           </tbody>
@@ -1261,7 +1277,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           </div>
         ) : (
           <div className="border border-slate-200 rounded-lg overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full min-w-[1056px] table-fixed text-left text-xs">
+              {renderSharedColGroup()}
               {renderTableHeaderWithFilters(true)}
               <tbody className="divide-y divide-slate-100">
                 {filtered.length === 0 ? (

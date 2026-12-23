@@ -187,29 +187,30 @@ def _upload_proof_screenshot(
                 pass
         clip_box: dict[str, float] | None = None
         if clip_mode == "flex":
-            clip_box = pg.evaluate(
-                """() => {
-                    const tblEl = [...document.querySelectorAll('table')].find(t => /shipout\\s+time/i.test(t.innerText || ''));
-                    const allEls = [...document.querySelectorAll('div, section')];
-                    // Pick the smallest container holding New orders + Assigned to Picklist + Current SKUs.
-                    const kpiCands = allEls
-                        .filter(e => {
-                            const t = e.innerText || '';
-                            const r = e.getBoundingClientRect();
-                            return /New\\s+orders/i.test(t) && /Assigned\\s+to\\s+Picklist/i.test(t) && /Current\\s+SKUs/i.test(t) && r.height > 40 && r.height < 260 && r.width > 400;
-                        })
-                        .sort((a, b) => a.getBoundingClientRect().height - b.getBoundingClientRect().height);
-                    const kpiEl = kpiCands[0] || null;
-                    if (!kpiEl && !tblEl) return null;
-                    const rects = [kpiEl, tblEl].filter(Boolean).map(e => e.getBoundingClientRect());
-                    const x = Math.max(0, Math.min(...rects.map(r => r.left)) - 8);
-                    const y = Math.max(0, Math.min(...rects.map(r => r.top)) - 8);
-                    const right = Math.min(window.innerWidth, Math.max(...rects.map(r => r.right)) + 8);
-                    const bottom = Math.min(window.innerHeight, Math.max(...rects.map(r => r.bottom)) + 10);
-                    if (right - x < 300 || bottom - y < 120) return null;
-                    return { x, y, width: right - x, height: bottom - y };
-                }"""
-            )
+            try:
+                kpi_loc = pg.locator("text=/^New orders$/i").first
+                tbl_loc = pg.locator("table").filter(has_text=re.compile(r"shipout\s+time", re.I)).first
+                if kpi_loc.count() > 0:
+                    kpi_loc.scroll_into_view_if_needed(timeout=4000)
+                    pg.wait_for_timeout(400)
+                b_kpi = kpi_loc.bounding_box(timeout=4000) if kpi_loc.count() > 0 else None
+                b_tbl = tbl_loc.bounding_box(timeout=4000) if tbl_loc.count() > 0 else None
+                if b_kpi and b_tbl:
+                    x = max(0.0, min(b_kpi["x"], b_tbl["x"]) - 28.0)
+                    y = max(0.0, b_kpi["y"] - 22.0)
+                    right = min(1366.0, max(b_kpi["x"] + b_kpi["width"], b_tbl["x"] + b_tbl["width"]) + 28.0)
+                    bottom = min(820.0, b_tbl["y"] + b_tbl["height"] + 16.0)
+                    if right - x >= 400 and bottom - y >= 150:
+                        clip_box = {"x": x, "y": y, "width": right - x, "height": bottom - y}
+                elif b_tbl:
+                    x = max(0.0, b_tbl["x"] - 16.0)
+                    y = max(0.0, b_tbl["y"] - 90.0)
+                    right = min(1366.0, b_tbl["x"] + b_tbl["width"] + 16.0)
+                    bottom = min(820.0, b_tbl["y"] + b_tbl["height"] + 16.0)
+                    if right - x >= 400 and bottom - y >= 120:
+                        clip_box = {"x": x, "y": y, "width": right - x, "height": bottom - y}
+            except Exception:
+                clip_box = None
         elif clip_mode == "df":
             clip_box = pg.evaluate(
                 """() => {
