@@ -688,7 +688,9 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                     : 'text-slate-800'
                 }
               >
-                {formatCptDateTime(o.cpt_at)}
+                {String(o.channel || '').toUpperCase() === 'FK'
+                  ? getSlotLabel(o).replace(' · ', ', ').replace('AM', 'am').replace('PM', 'pm')
+                  : formatCptDateTime(o.cpt_at)}
               </span>
               {showMins && (
                 <span
@@ -710,7 +712,27 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             </span>
           )}
         </td>
-        <td className="px-2.5 py-2 text-slate-600 whitespace-nowrap">{o.platform_status}</td>
+        <td className="px-2.5 py-2 whitespace-nowrap">
+          {(() => {
+            const st = String(o.platform_status || 'OMS only');
+            const low = st.toLowerCase();
+            const cls =
+              low.includes('accept') || low.includes('new order')
+                ? 'bg-amber-50 text-amber-800 border-amber-200 font-semibold'
+                : low.includes('to pack') || low.includes('assigned')
+                ? 'bg-blue-50 text-blue-800 border-blue-200 font-semibold'
+                : low.includes('upcoming')
+                ? 'bg-purple-50 text-purple-800 border-purple-200 font-medium'
+                : low === 'oms only'
+                ? 'text-slate-400 border-transparent'
+                : 'bg-emerald-50 text-emerald-800 border-emerald-200 font-medium';
+            return low === 'oms only' ? (
+              <span className="text-slate-400">{st}</span>
+            ) : (
+              <span className={`inline-block px-1.5 py-0.5 rounded border text-[10.5px] ${cls}`}>{st}</span>
+            );
+          })()}
+        </td>
         <td className="px-2.5 py-2 font-medium text-slate-900 whitespace-nowrap">{o.oms_status}</td>
       </tr>
     );

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   ACCESS_REQUESTS_OBJECT,
   ALLOWED_EMAILS_OBJECT,
+  FULL_OPS_EMAILS,
   OWNER_EMAIL,
   getAllowedEmails,
   getSupabaseEnv,
@@ -181,12 +182,13 @@ export default async function handler(req, res) {
     const allowed = await getAllowedEmails(supabaseUrl, serviceKey);
     const isAllowed = allowed.includes(callerEmail);
     const isOwner = callerEmail === OWNER_EMAIL;
+    const hasFullOpsAccess = FULL_OPS_EMAILS.includes(callerEmail);
 
     if (req.query?.action === 'check') {
-      return res.status(200).json({ allowed: isAllowed, isOwner, email: callerEmail });
+      return res.status(200).json({ allowed: isAllowed, isOwner, hasFullOpsAccess, email: callerEmail });
     }
-    if (!isOwner) {
-      return res.status(403).json({ error: `Only ${OWNER_EMAIL} can view access requests.` });
+    if (!hasFullOpsAccess) {
+      return res.status(403).json({ error: `Restricted to owner and full-access ops.` });
     }
     const reqData = await readBucketJson(supabaseUrl, serviceKey, ACCESS_REQUESTS_OBJECT, { requests: [] });
     return res.status(200).json({
@@ -302,11 +304,12 @@ export default async function handler(req, res) {
     });
   }
 
-  // 4. Owner PATCH: Approve / Reject / Revoke
+  // 4. Owner or Full-Ops PATCH: Approve / Reject / Revoke (owner account remains immutable)
   if (req.method === 'PATCH') {
     const user = await verifySupabaseJwt(supabaseUrl, serviceKey, req.headers.authorization || '');
-    if (!user || !user.email_confirmed_at || String(user.email || '').trim().toLowerCase() !== OWNER_EMAIL) {
-      return res.status(403).json({ error: `Only ${OWNER_EMAIL} can approve or revoke access.` });
+    const callerEmail = String(user?.email || '').trim().toLowerCase();
+    if (!user || !user.email_confirmed_at || !FULL_OPS_EMAILS.includes(callerEmail)) {
+      return res.status(403).json({ error: 'Restricted to owner and full-access ops.' });
     }
 
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};

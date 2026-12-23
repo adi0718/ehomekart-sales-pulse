@@ -543,6 +543,13 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 notify=not bool(params_fast.get("no_notify", False)),
                 force_proof=bool(params_fast.get("force_proof", False)),
             )
+            # Immediately rebuild all_orders_cpt.json so CPT Channel Status reflects the fresh portal audit.
+            try:
+                from sla_monitor import sync_all_orders_cpt_feed
+                sync_all_orders_cpt_feed(fire_alarms=False)
+            except Exception as _sla_exc:
+                with _LOG_LOCK:
+                    print(f"[ops_worker:{host}] post-audit CPT refresh skipped ({_sla_exc})", flush=True)
             final_st = "ok"
             with _LOG_LOCK:
                 print(

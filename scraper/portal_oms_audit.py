@@ -644,6 +644,29 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
     try:
         pg = c.pages[0] if c.pages else c.new_page()
         pg.set_viewport_size({"width": 1366, "height": 1100})
+
+        # Intercept Flipkart orchestrator/graphql responses to map exact OD... Order IDs -> tile status
+        # (Smart Groups hides Order IDs from document.body.innerText!).
+        fk_status_map: dict[str, str] = {}
+        active_tab_label = [""]
+
+        def _on_fk_response(resp: Any) -> None:
+            if not active_tab_label[0]:
+                return
+            if "orchestrator/graphql" not in (resp.url or "") or resp.status != 200:
+                return
+            try:
+                data = resp.json()
+                fsg = (data.get("data") or {}).get("filteredShipmentGroups") or {}
+                for sg in fsg.get("shipmentGroups") or []:
+                    for sh in sg.get("shipments") or []:
+                        oid = str(sh.get("orderId") or "").strip().upper()
+                        if oid:
+                            fk_status_map[oid] = active_tab_label[0]
+            except Exception:
+                pass
+
+        pg.on("response", _on_fk_response)
         pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(4500)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
@@ -664,7 +687,6 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             proof_ts = _upload_proof_screenshot(sb, "flipkart", pg, clip_mode="flipkart", force=force_proof)
 
             # Build actual per-order channel status map (e.g. "To Accept", "To Pack", "Upcoming Orders")
-            fk_status_map: dict[str, str] = {}
             tab_queries = [
                 ("pendingToAccept", "To Accept", to_acc),
                 ("pendingToPack", "To Pack", to_pack),
@@ -674,17 +696,20 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 if q_cnt <= 0:
                     continue
                 try:
+                    active_tab_label[0] = q_label
                     pg.goto(
                         f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={q_key}",
                         wait_until="domcontentloaded",
                         timeout=25000,
                     )
-                    pg.wait_for_timeout(3000)
+                    pg.wait_for_timeout(4500)
+                    # Fallback DOM scan in case Order ID view is active
                     tab_txt = pg.evaluate("() => (document.body?.innerText || '')")
                     for oid in _RE_FK_OID.findall(tab_txt):
-                        fk_status_map[oid.upper()] = q_label
+                        fk_status_map.setdefault(oid.upper(), q_label)
                 except Exception:
                     continue
+            active_tab_label[0] = ""
 
             out["status"] = "ok"
             out["to_accept"] = to_acc
@@ -697,7 +722,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             )[:50]
             out["order_status_map"] = fk_status_map
             out["proof_updated_at"] = proof_ts
-            out["note"] = f"ToAccept={to_acc}, ToPack={to_pack}, ToDispatch={to_disp}, Upcoming={upcoming}"
+            out["note"] = f"ToAccept={to_acc}, ToPack={to_pack}, ToDispatch={to_disp}, Upcoming={upcoming}, Mapped={len(fk_status_map)}"
         else:
             oids = sorted({m.upper() for m in _RE_FK_OID.findall(body_txt)})
             m_pend = re.search(r"Pending\s+Labels?\s*\n?\s*(\d+)|To\s+Pack\s*\n?\s*(\d+)", body_txt, re.I)

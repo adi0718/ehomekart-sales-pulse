@@ -81,6 +81,7 @@ export function App() {
   const [accessModalOpen, setAccessModalOpen] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isOwner, setIsOwner] = useState(false);
+  const [hasFullOpsAccess, setHasFullOpsAccess] = useState(false);
   const [accessRequests, setAccessRequests] = useState<AccessRequestEntry[]>([]);
   const [allowedEmails, setAllowedEmails] = useState<string[]>([]);
   const [portalProfits, setPortalProfits] = useState<PortalProfitsData | null>(null);
@@ -504,8 +505,10 @@ export function App() {
         }
         setAuthError(null);
         const ownerFlag = Boolean(chkData.isOwner);
+        const fullOpsFlag = ownerFlag || Boolean(chkData.hasFullOpsAccess);
         setIsOwner(ownerFlag);
-        if (ownerFlag) {
+        setHasFullOpsAccess(fullOpsFlag);
+        if (fullOpsFlag) {
           fetch('/api/access-request', { headers })
             .then((r) => (r.ok ? r.json() : null))
             .then((d) => {
@@ -515,6 +518,9 @@ export function App() {
               }
             })
             .catch(() => {});
+        }
+        // Profit data stays STRICTLY owner-only (adi0723@gmail.com).
+        if (ownerFlag) {
           if (profitUnlocked) {
             fetch('/api/portal-profits', { headers })
               .then((r) => (r.ok ? r.json() : null))
@@ -692,7 +698,7 @@ export function App() {
             : undefined
         }
         pendingAccessCount={pendingAccessCount}
-        onOpenAccessModal={isOwner ? () => setAccessModalOpen(true) : undefined}
+        onOpenAccessModal={hasFullOpsAccess ? () => setAccessModalOpen(true) : undefined}
         isLoading={isLoading}
       />
 
@@ -834,7 +840,7 @@ export function App() {
         onSessionUpdated={refreshAdsLogsOnly}
       />
 
-      {isOwner && (
+      {hasFullOpsAccess && (
         <AccessRequestsModal
           open={accessModalOpen}
           onClose={() => setAccessModalOpen(false)}
