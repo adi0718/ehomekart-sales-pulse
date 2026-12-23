@@ -556,11 +556,12 @@ def resolve_attention(
             rk = str(r.get("kind") or "").strip().lower()
             rc = str(r.get("channel") or "").strip().lower()
             rb = str(r.get("batch_id") or "").strip().lower()
+            r_oms_bid = str((r.get("details_json") or {}).get("oms_batch_id") or "").strip().lower()
             if kind_set is not None and rk not in kind_set:
                 continue
             if ch_variants and rc not in ch_variants:
                 continue
-            if batch_norm and rb != batch_norm:
+            if batch_norm and batch_norm not in (rb, r_oms_bid):
                 continue
             if packed_set is not None:
                 details = r.get("details_json") or {}

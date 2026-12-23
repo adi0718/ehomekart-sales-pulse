@@ -125,5 +125,36 @@ class TestIdempotentDispatch(unittest.TestCase):
             )
 
 
+class TestAttentionAutoResolve(unittest.TestCase):
+    def test_matches_oms_batch_id_without_clearing_other_batches(self) -> None:
+        import ops_journal
+        from unittest.mock import MagicMock, patch
+
+        fake_rows = [
+            {"id": 36, "kind": "label_mismatch", "channel": "flipkart", "batch_id": "2026-12-23-1", "details_json": {"oms_batch_id": "24724472"}},
+            {"id": 99, "kind": "label_mismatch", "channel": "flipkart", "batch_id": "2026-12-23-9", "details_json": {"oms_batch_id": "99999999"}},
+            {"id": 100, "kind": "worker_error", "channel": "flipkart", "batch_id": "2026-12-23-1", "details_json": {"oms_batch_id": "24724472"}},
+        ]
+        captured_ids = []
+        mock_client = MagicMock()
+        mock_client.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = fake_rows
+        def fake_in(col, ids):
+            captured_ids.extend(ids)
+            m = MagicMock()
+            m.execute.return_value = MagicMock()
+            return m
+        mock_client.table.return_value.update.return_value.in_.side_effect = fake_in
+
+        with patch.object(ops_journal, "_get_client", return_value=mock_client):
+            resolved = ops_journal.resolve_attention(
+                channel="flipkart",
+                kinds=("label_mismatch", "dispatch_pending"),
+                batch_id="24724472",
+                resolved_by="auto_resolved:job_23854",
+            )
+        self.assertEqual(resolved, 1)
+        self.assertEqual(captured_ids, [36])
+
+
 if __name__ == "__main__":
     unittest.main()

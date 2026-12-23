@@ -1813,7 +1813,16 @@ def _process_channel_orders_impl(
                     pass
 
                 need_channel_audit = True
-                expected_unique = max(submitted_expected, batch_reported_cnt)
+                cancel_init_m = re.search(r"\bCancel Init\s*:\s*(\d+)", post_status, re.I)
+                cancel_init_cnt = int(cancel_init_m.group(1)) if cancel_init_m else 0
+                adj_submitted = max(batch_reported_cnt, submitted_expected - cancel_init_cnt) if cancel_init_cnt > 0 else submitted_expected
+                if cancel_init_cnt > 0 and adj_submitted < submitted_expected:
+                    print(
+                        f"[AUDIT] {channel_label} {batch_name}: excluding {cancel_init_cnt} 'Cancel Init' order(s) "
+                        f"from expected count ({submitted_expected} -> {adj_submitted}).",
+                        flush=True,
+                    )
+                expected_unique = max(adj_submitted, batch_reported_cnt)
                 ch_ready_ok = bool(re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I))
         finally:
             close_portal_context(
@@ -1856,11 +1865,13 @@ def _process_channel_orders_impl(
         ch_failed_cnt = _status_failed_count(post_status)
         has_ch_partial = bool(skipped_ch_orders) or ch_failed_cnt > 0
         ch_status = ("partial" if has_ch_partial else "ok") if ok_flag else "error"
-        packed_order_ids = [
-            str(r.get("orderCell") or "").split()[0].strip()
-            for r in matched_rows
-            if str(r.get("orderCell") or "").strip()
-        ][:50]
+        packed_order_ids = []
+        for r in matched_rows[:50]:
+            cell = str(r.get("orderCell") or "").strip()
+            if not cell:
+                continue
+            oid_m = re.search(r"\bOrderID\s+([A-Za-z0-9\-]+)", cell, re.I)
+            packed_order_ids.append(oid_m.group(1).strip() if oid_m else cell.split()[0].strip())
         step(
             jr,
             "audited",
@@ -1891,11 +1902,13 @@ def _process_channel_orders_impl(
             message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}.{skip_note} {audit['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
             dry_run=False,
         )
-        packed_order_ids = [
-            str(r.get("orderCell") or "").split()[0].strip()
-            for r in matched_rows
-            if str(r.get("orderCell") or "").strip()
-        ][:50]
+        packed_order_ids = []
+        for r in matched_rows[:50]:
+            cell = str(r.get("orderCell") or "").strip()
+            if not cell:
+                continue
+            oid_m = re.search(r"\bOrderID\s+([A-Za-z0-9\-]+)", cell, re.I)
+            packed_order_ids.append(oid_m.group(1).strip() if oid_m else cell.split()[0].strip())
         if ch_failed_cnt > 0:
             record_attention(
                 "pack_failed",
