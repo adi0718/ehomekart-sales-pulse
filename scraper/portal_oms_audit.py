@@ -1001,8 +1001,42 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
 
         proof_ts = _upload_proof_screenshot(sb, "df", pg, clip_mode="df", force=force_proof)
 
+        # Probe exact DF filter controls (checkboxes/radios/selects/tabs) so we click the real Shipped filter.
+        df_dom_dbg = ""
+        try:
+            df_dom_dbg = pg.evaluate(
+                """() => {
+                    const out = [];
+                    for (const el of document.querySelectorAll('select')) {
+                        const r = el.getBoundingClientRect();
+                        if (!r.width || !r.height) continue;
+                        const opts = [...el.options].map(o => o.text.trim()).filter(Boolean).slice(0, 6);
+                        out.push('SEL:' + opts.join('|'));
+                    }
+                    for (const el of document.querySelectorAll('input[type="checkbox"], input[type="radio"]')) {
+                        const r = el.getBoundingClientRect();
+                        if (!r.width || !r.height) continue;
+                        const lbl = (el.closest('label')?.innerText || el.parentElement?.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 35);
+                        if (lbl) out.push((el.type === 'checkbox' ? 'CHK:' : 'RAD:') + lbl + (el.checked ? '*' : ''));
+                    }
+                    for (const el of document.querySelectorAll('[role="tab"], a, button')) {
+                        const r = el.getBoundingClientRect();
+                        if (!r.width || !r.height) continue;
+                        const t = (el.innerText || '').trim().replace(/\\s+/g, ' ');
+                        if (t && t.length <= 30 && /(ship|handover|pickup|unship|await|cancel|view all)/i.test(t)) {
+                            const href = el.getAttribute('href') || '';
+                            out.push(el.tagName + ':' + t + (href ? '->' + href.slice(0, 45) : ''));
+                        }
+                    }
+                    return [...new Set(out)].slice(0, 18).join(' ; ');
+                }"""
+            ) or ""
+        except Exception:
+            pass
+
         # Scrape Shipped & Ready-for-pickup / Handover tabs AFTER proof screenshot
         # so real DF portal statuses (e.g. Shipped) populate order_status_map without altering the proof view.
+        unship_oids = set(order_status_map.keys())
         ship_map, ship_note = _scrape_df_tab_orders(
             pg,
             ("Shipped",),
@@ -1010,20 +1044,13 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
             max_pages=4,
             allow_shipped_fallback_url=True,
         )
+        # Only merge Shipped entries if we actually navigated off the Unshipped list (new OIDs or explicit Shipped).
+        ship_added = 0
         for oid_s, st_s in ship_map.items():
-            if order_status_map.get(oid_s) != "Cancelled":
-                order_status_map[oid_s] = st_s
-
-        hand_map, hand_note = _scrape_df_tab_orders(
-            pg,
-            ("Scheduled Handover", "Scheduled for handover", "Ready for pickup"),
-            default_status="Scheduled Handover",
-            max_pages=2,
-            allow_shipped_fallback_url=False,
-        )
-        for oid_h, st_h in hand_map.items():
-            if order_status_map.get(oid_h) not in ("Shipped", "In Transit", "Delivered", "Cancelled"):
-                order_status_map[oid_h] = st_h
+            if oid_s not in unship_oids or st_s in ("Shipped", "In Transit", "Delivered"):
+                if order_status_map.get(oid_s) != "Cancelled":
+                    order_status_map[oid_s] = st_s
+                    ship_added += 1
 
         out["status"] = "ok"
         out["unshipped_count"] = due_today_cnt
@@ -1035,8 +1062,9 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         out["proof_updated_at"] = proof_ts
         out["note"] = (
             f"DueToday={due_today_cnt}, Unshipped={total_unship}, Mapped={len(order_status_map)}, "
-            f"Raw={df_raw_oids}, Ship={ship_note}, Hand={hand_note}"
+            f"Raw={df_raw_oids}, Ship={ship_note} (+{ship_added})"
             + ("" if filtered_today else " (filter=fallback)")
+            + (f" | DOM={df_dom_dbg[:280]}" if df_dom_dbg else "")
         )
     except Exception as exc:
         out["note"] = str(exc)[:200]
