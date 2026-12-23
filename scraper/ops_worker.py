@@ -42,7 +42,12 @@ from profile_lock import LOCKS_DIR
 IST = timezone(timedelta(hours=5, minutes=30))
 KNOWN_PROFILES = ("omsguru", "sellerflex", "amazon_ads_sc", "flipkart")
 NATIVE_JOURNAL_SCRIPTS = {"oms_process_orders.py", "sellerflex_pick_bot.py", "ads_budget_bot.py"}
-PLANNER_INTERVAL_SEC = 15.0
+PLANNER_INTERVAL_SEC = 60.0
+HEARTBEAT_INTERVAL_SEC = 30.0
+SLA_FEED_INTERVAL_SEC = 180.0
+_SEEN_SLOT_KEYS: set[str] = set()
+_SEEN_SLOT_DAY: str = ""
+_SLOT_CACHE_LOCK = threading.Lock()
 DAYTIME_SYNC_CADENCE_SEC = {
     "oms": 30 * 60,
     "flipkart": 45 * 60,
@@ -990,13 +995,44 @@ def _dates_dict_to_arg(dates_dict: dict[str, Any] | None) -> tuple[str, str]:
 
 
 def _try_insert_slot_job(client: Any, payload: dict[str, Any]) -> bool:
-    """Insert a scheduled/missed job cleanly, returning True only if inserted (False on 23505 dedupe)."""
+    """Insert a scheduled/missed job cleanly, caching seen slot_keys to avoid 23505 WAL churn."""
+    slot_key = str(payload.get("slot_key") or "").strip()
+    today_tag = datetime.now(IST).strftime("%Y-%m-%d")
+    global _SEEN_SLOT_DAY
+    with _SLOT_CACHE_LOCK:
+        if _SEEN_SLOT_DAY != today_tag:
+            _SEEN_SLOT_KEYS.clear()
+            _SEEN_SLOT_DAY = today_tag
+            try:
+                cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+                ex = (
+                    client.table("ops_jobs")
+                    .select("slot_key")
+                    .gte("created_at", cutoff_iso)
+                    .not_.is_("slot_key", "null")
+                    .limit(1000)
+                    .execute()
+                )
+                for r in ex.data or []:
+                    sk = str(r.get("slot_key") or "").strip()
+                    if sk:
+                        _SEEN_SLOT_KEYS.add(sk)
+            except Exception:
+                pass
+        if slot_key and slot_key in _SEEN_SLOT_KEYS:
+            return False
     try:
         res = client.table("ops_jobs").insert(payload).execute()
+        if slot_key:
+            with _SLOT_CACHE_LOCK:
+                _SEEN_SLOT_KEYS.add(slot_key)
         return bool(res.data)
     except Exception as exc:
         msg = str(exc)
         if "23505" in msg or "duplicate key" in msg.lower():
+            if slot_key:
+                with _SLOT_CACHE_LOCK:
+                    _SEEN_SLOT_KEYS.add(slot_key)
             return False
         raise
 
@@ -1511,6 +1547,7 @@ def _planner_loop(host: str) -> None:
         return
     last_pq_sync = 0.0
     last_cpt_sync = 0.0
+    last_sla_feed = 0.0
     ran_print_audit_keys: set[str] = set()
     while not _STOP_REQUESTED:
         try:
@@ -1555,7 +1592,9 @@ def _planner_loop(host: str) -> None:
                 print(f"[planner:{host}] drive stall check skipped ({drv_exc})", flush=True)
             try:
                 from sla_monitor import sync_all_orders_cpt_feed, load_print_schedule
-                sync_all_orders_cpt_feed(fire_alarms=True)
+                if now_ep - last_sla_feed >= SLA_FEED_INTERVAL_SEC:
+                    last_sla_feed = now_ep
+                    sync_all_orders_cpt_feed(fire_alarms=True)
                 # 07:30 AM IST dry-run portal-selector canary (#14)
                 now_ist_can = datetime.now(IST)
                 if now_ist_can.strftime("%H:%M") == "07:30":
@@ -1672,6 +1711,7 @@ def _lane_worker_loop(
         return
     last_reap_ts = 0.0
     last_prune_ts = 0.0
+    last_hb_ts = 0.0
 
     while not _STOP_REQUESTED:
         now = time.time()
@@ -1679,13 +1719,15 @@ def _lane_worker_loop(
         if is_primary_lane:
             with _CLAIM_LOCK:
                 any_active = _ACTIVE_LANE_JOBS["lane-a"] or _ACTIVE_LANE_JOBS["lane-b"]
-            _upsert_heartbeat(
-                client,
-                host,
-                status="busy" if any_active else "idle",
-                active_job_id=any_active,
-                busy_profiles=busy,
-            )
+            if now - last_hb_ts >= HEARTBEAT_INTERVAL_SEC or once:
+                last_hb_ts = now
+                _upsert_heartbeat(
+                    client,
+                    host,
+                    status="busy" if any_active else "idle",
+                    active_job_id=any_active,
+                    busy_profiles=busy,
+                )
             if enable_planner and once:
                 _planner_tick(client, host)
 
@@ -1860,7 +1902,7 @@ def main() -> None:
     load_office_env(ROOT_DIR / ".env")
     parser = argparse.ArgumentParser(description="Local Windows Supabase queue worker for eHomeKart Sales Pulse.")
     parser.add_argument("--host", default="", help="Override worker hostname (default: RUNNER_NAME / COMPUTERNAME)")
-    parser.add_argument("--poll-interval", type=float, default=2.0, help="Poll interval in seconds (default: 2.0)")
+    parser.add_argument("--poll-interval", type=float, default=5.0, help="Poll interval in seconds (default: 5.0)")
     parser.add_argument("--once", action="store_true", help="Claim/run at most one iteration and exit")
     parser.add_argument("--no-planner", action="store_true", help="Disable scheduled slot planner ticks")
     args = parser.parse_args()
