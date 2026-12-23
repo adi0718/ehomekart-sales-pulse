@@ -224,7 +224,7 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
         tmp_out=SCRAPER_DIR / "_tmp_audit_df.json",
         domain_filter="amazon.",
         headless=True,
-        ephemeral=True,
+        ephemeral=(os.name != "nt"),
     )
     try:
         pg = c.pages[0] if c.pages else c.new_page()
@@ -244,7 +244,14 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
     except Exception as exc:
         out["note"] = str(exc)[:200]
     finally:
-        close_portal_context(b, c, profile_dir=pdir, persist_cloud=False)
+        close_portal_context(
+            b,
+            c,
+            cloud_object_name=AMAZON_DF_OBJECT_NAME,
+            domain_filter="amazon.",
+            profile_dir=pdir,
+            persist_cloud=(out["status"] == "ok"),
+        )
     return out
 
 
@@ -265,7 +272,7 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
         tmp_out=SCRAPER_DIR / "_tmp_audit_fc.json",
         domain_filter="firstcry",
         headless=True,
-        ephemeral=True,
+        ephemeral=(os.name != "nt"),
     )
     try:
         pg = c.pages[0] if c.pages else c.new_page()
@@ -283,7 +290,14 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
     except Exception as exc:
         out["note"] = str(exc)[:200]
     finally:
-        close_portal_context(b, c, profile_dir=pdir, persist_cloud=False)
+        close_portal_context(
+            b,
+            c,
+            cloud_object_name=FIRSTCRY_OBJECT_NAME,
+            domain_filter="firstcry",
+            profile_dir=pdir,
+            persist_cloud=(out["status"] == "ok"),
+        )
     return out
 
 
