@@ -519,14 +519,16 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
                 low = row_txt.lower()
                 st = ""
                 for kw, lbl in (
+                    ("ready to pick", "Ready to pick"),
+                    ("ready to pack", "Ready to pack"),
+                    ("ready to ship", "Ready to ship"),
+                    ("ready_to_ship", "Ready to ship"),
                     ("assigned to picklist", "Assigned to Picklist"),
                     ("assigned", "Assigned to Picklist"),
                     ("picklist", "Assigned to Picklist"),
                     ("picking", "Assigned to Picklist"),
                     ("picked", "Assigned to Picklist"),
                     ("in_progress", "Assigned to Picklist"),
-                    ("ready to ship", "Packed"),
-                    ("ready_to_ship", "Packed"),
                     ("waiting for pickup", "Waiting for Pickup"),
                     ("waiting_for_pickup", "Waiting for Pickup"),
                     ("cancelled", "Cancelled"),

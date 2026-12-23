@@ -734,11 +734,11 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             const st = String(o.platform_status || 'OMS only');
             const low = st.toLowerCase();
             const cls =
-              low.includes('accept') || low === 'new' || low.includes('new order')
+              low.includes('accept') || low === 'new' || low.includes('new order') || low.includes('ready to pick')
                 ? 'bg-amber-50 text-amber-800 border-amber-200 font-semibold'
-                : low.includes('to pack') || low.includes('assigned') || low.includes('label')
+                : low.includes('to pack') || low.includes('ready to pack') || low.includes('assigned') || low.includes('label')
                 ? 'bg-blue-50 text-blue-800 border-blue-200 font-semibold'
-                : low.includes('upcoming') || low.includes('handover') || low.includes('placed')
+                : low.includes('upcoming') || low.includes('handover') || low.includes('placed') || low.includes('waiting')
                 ? 'bg-purple-50 text-purple-800 border-purple-200 font-medium'
                 : low.includes('cancel') || low.includes('sidelin')
                 ? 'bg-rose-50 text-rose-800 border-rose-200 font-semibold'
