@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 from urllib.parse import quote
 import sys
 from typing import Any
@@ -623,6 +624,106 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
     return out
 
 
+def _extract_fk_ids_from_download(dl_path: Path) -> set[str]:
+    """Extract all Flipkart OD... Order IDs from a downloaded .xlsx/.xls/.csv export."""
+    found: set[str] = set()
+    ext = dl_path.suffix.lower()
+    if ext in (".xlsx", ".xlsm"):
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(dl_path, read_only=True, data_only=True)
+            for ws in wb.worksheets:
+                for row in ws.iter_rows(values_only=True):
+                    for cell in row:
+                        if cell is None:
+                            continue
+                        for m in _RE_FK_OID.findall(str(cell)):
+                            found.add(m.upper())
+            wb.close()
+            return found
+        except Exception:
+            pass
+    try:
+        raw_txt = dl_path.read_text(encoding="utf-8", errors="ignore")
+        for m in _RE_FK_OID.findall(raw_txt):
+            found.add(m.upper())
+    except Exception:
+        pass
+    return found
+
+
+def _try_fk_excel_download_ids(pg: Any) -> tuple[set[str], str]:
+    """Attempt to download Flipkart's Order export Excel/CSV for the active tile and extract OD... IDs."""
+    # First inspect visible action buttons (also open "Other Actions" if Download/Export is nested there).
+    def _find_dl_locator() -> Any:
+        for sel in (
+            "button:has-text('Download Orders'), button:has-text('Download Excel'), button:has-text('Download CSV')",
+            "button:has-text('Export Orders'), button:has-text('Export Excel'), button:has-text('Download')",
+            "[role='menuitem']:has-text('Download'), [role='menuitem']:has-text('Export'), li:has-text('Download')",
+            "button:has-text('Export'), a:has-text('Download')",
+        ):
+            loc = pg.locator(sel)
+            for i in range(loc.count()):
+                cand = loc.nth(i)
+                try:
+                    if cand.is_visible():
+                        return cand
+                except Exception:
+                    continue
+        return None
+
+    btn = _find_dl_locator()
+    opened_menu = False
+    if btn is None:
+        for menu_sel in (
+            "button:has-text('Other Actions')",
+            "button:has-text('Actions')",
+            "[aria-label*='download' i]",
+            "[aria-label*='export' i]",
+        ):
+            mloc = pg.locator(menu_sel).first
+            try:
+                if mloc.count() > 0 and mloc.is_visible():
+                    if "download" in menu_sel or "export" in menu_sel:
+                        btn = mloc
+                        break
+                    mloc.click(force=True, timeout=4000)
+                    pg.wait_for_timeout(800)
+                    opened_menu = True
+                    btn = _find_dl_locator()
+                    if btn is not None:
+                        break
+            except Exception:
+                continue
+
+    if btn is None:
+        try:
+            btns = pg.evaluate(
+                "() => [...document.querySelectorAll('button')].filter(b => b.offsetParent !== null).map(b => (b.innerText || '').trim().slice(0, 28)).filter(Boolean).slice(0, 12)"
+            )
+            return set(), f"no_btn:{'|'.join(btns)}"
+        except Exception:
+            return set(), "no_btn"
+
+    try:
+        with tempfile.TemporaryDirectory() as tmpd:
+            with pg.expect_download(timeout=15000) as dl_info:
+                btn.click(force=True, timeout=5000)
+            dl = dl_info.value
+            fname = dl.suggested_filename or "fk_orders.xlsx"
+            dest = Path(tmpd) / fname
+            dl.save_as(str(dest))
+            ids = _extract_fk_ids_from_download(dest)
+            return ids, f"ok:{len(ids)}({Path(fname).suffix})"
+    except Exception as exc:
+        if opened_menu:
+            try:
+                pg.keyboard.press("Escape")
+            except Exception:
+                pass
+        return set(), f"dl_err:{type(exc).__name__}"
+
+
 def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
@@ -788,13 +889,37 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                         after_mapped = sum(1 for v in fk_status_map.values() if v == q_label)
                         if after_mapped == prev_mapped:
                             break
+                    # If still fewer than q_cnt mapped after pagination, try clicking any extra date chips & Excel download fallback.
+                    cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
+                    extra_note = ""
+                    if cur_mapped < q_cnt:
+                        # 1) Click each "Dispatch by ..." pill to trigger GraphQL for any split date buckets
+                        try:
+                            chip_loc = pg.locator("button:has-text('Dispatch by'), [role='button']:has-text('Dispatch by')")
+                            for ci in range(chip_loc.count()):
+                                cl = chip_loc.nth(ci)
+                                if cl.is_visible():
+                                    cl.click(force=True, timeout=3000)
+                                    pg.wait_for_timeout(2000)
+                        except Exception:
+                            pass
+                    cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
+                    if cur_mapped < q_cnt:
+                        # 2) Excel/CSV download fallback from the active tile
+                        dl_ids, dl_status = _try_fk_excel_download_ids(pg)
+                        added_dl = 0
+                        for oid in dl_ids:
+                            if oid not in fk_status_map or fk_status_map[oid] == "Upcoming Orders":
+                                fk_status_map[oid] = q_label
+                                added_dl += 1
+                        extra_note = f" excel={dl_status},+{added_dl}"
                     tab_txt = pg.evaluate("() => (document.body?.innerText || '')")
                     for oid in _RE_FK_OID.findall(tab_txt):
                         fk_status_map.setdefault(oid.upper(), q_label)
                 except Exception:
-                    pass
+                    extra_note = ""
                 got = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
-                tile_counts[q_key] = f"{got}/{q_cnt}"
+                tile_counts[q_key] = f"{got}/{q_cnt}{extra_note}"
             active_tab_label[0] = ""
 
             out["status"] = "ok"
