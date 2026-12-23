@@ -440,6 +440,7 @@ def _audit_amazon_df(p: Any, sb: Any = None) -> dict[str, Any]:
 
         # Only capture order IDs if NEW ORDERS due today > 0 (never flag future/all unshipped IDs).
         oids = sorted(set(_RE_AMZ_OID.findall(body_txt))) if due_today_cnt > 0 else []
+        order_status_map = {oid: "New Orders" for oid in oids[:50]}
 
         proof_ts = _upload_proof_screenshot(sb, "df", pg)
         out["status"] = "ok"
@@ -448,6 +449,7 @@ def _audit_amazon_df(p: Any, sb: Any = None) -> dict[str, Any]:
         out["due_today"] = due_today_cnt
         out["filtered_today"] = filtered_today
         out["order_ids"] = oids[:50]
+        out["order_status_map"] = order_status_map
         out["proof_updated_at"] = proof_ts
         out["note"] = f"DueToday={due_today_cnt}, Unshipped={total_unship}" + ("" if filtered_today else " (filter=fallback)")
     except Exception as exc:
@@ -566,15 +568,45 @@ def _audit_flipkart(p: Any, sb: Any = None) -> dict[str, Any]:
             to_acc = int(m_acc.group(1)) if m_acc else 0
             to_pack = int(m_pack.group(1)) if m_pack else 0
             to_disp = int(m_disp.group(1)) if m_disp else 0
+            m_up = re.search(r"(\d+)\s*\n+\s*Upcoming\s+Orders\b", body_txt, re.I)
+            upcoming = int(m_up.group(1)) if m_up else 0
             proof_ts = _upload_proof_screenshot(sb, "flipkart", pg)
+
+            # Build actual per-order channel status map (e.g. "To Accept", "To Pack", "Upcoming Orders")
+            fk_status_map: dict[str, str] = {}
+            tab_queries = [
+                ("pendingToAccept", "To Accept", to_acc),
+                ("pendingToPack", "To Pack", to_pack),
+                ("upcoming", "Upcoming Orders", upcoming),
+            ]
+            for q_key, q_label, q_cnt in tab_queries:
+                if q_cnt <= 0:
+                    continue
+                try:
+                    pg.goto(
+                        f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={q_key}",
+                        wait_until="domcontentloaded",
+                        timeout=25000,
+                    )
+                    pg.wait_for_timeout(3000)
+                    tab_txt = pg.evaluate("() => (document.body?.innerText || '')")
+                    for oid in _RE_FK_OID.findall(tab_txt):
+                        fk_status_map[oid.upper()] = q_label
+                except Exception:
+                    continue
+
             out["status"] = "ok"
             out["to_accept"] = to_acc
             out["to_pack"] = to_pack
             out["to_dispatch"] = to_disp
+            out["upcoming"] = upcoming
             out["unshipped_count"] = to_acc + to_pack
-            out["order_ids"] = []
+            out["order_ids"] = sorted(
+                oid for oid, st in fk_status_map.items() if st in ("To Accept", "To Pack")
+            )[:50]
+            out["order_status_map"] = fk_status_map
             out["proof_updated_at"] = proof_ts
-            out["note"] = f"ToAccept={to_acc}, ToPack={to_pack}, ToDispatch={to_disp}"
+            out["note"] = f"ToAccept={to_acc}, ToPack={to_pack}, ToDispatch={to_disp}, Upcoming={upcoming}"
         else:
             oids = sorted({m.upper() for m in _RE_FK_OID.findall(body_txt)})
             m_pend = re.search(r"Pending\s+Labels?\s*\n?\s*(\d+)|To\s+Pack\s*\n?\s*(\d+)", body_txt, re.I)

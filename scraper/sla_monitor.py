@@ -125,6 +125,23 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
             prefix = "SC" if sub_id.startswith("AMZSC_") else "FK"
             portal_status_by_oid[oid_k] = f"{prefix}: {str(r.get('order_status') or 'Pending').strip()}"
 
+    # Overlay actual per-order portal statuses from portal_oms_audit.json (FK/DF/Flex; leaves FC as OMS only)
+    try:
+        raw_aud = sb.storage.from_("bot-sessions").download("portal_oms_audit.json")
+        aud_data = json.loads(raw_aud.decode("utf-8")) or {}
+        aud_portals = aud_data.get("portals") or {}
+        for ch_key in ("flipkart", "df", "flex"):
+            smap = (aud_portals.get(ch_key) or {}).get("order_status_map") or {}
+            if isinstance(smap, dict):
+                for oid_k, st_val in smap.items():
+                    ok_oid = str(oid_k or "").strip()
+                    st_str = str(st_val or "").strip()
+                    if ok_oid and st_str:
+                        portal_status_by_oid[ok_oid] = st_str
+                        portal_status_by_oid[ok_oid.upper()] = st_str
+    except Exception:
+        pass
+
     # Build real picklist/batch map from recent ops_runs progress_json (order_ids -> batch_id)
     picklist_by_oid: dict[str, str] = {}
     try:
