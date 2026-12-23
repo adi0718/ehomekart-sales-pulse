@@ -110,13 +110,27 @@ function formatInr(val: number): string {
   return `₹${Math.round(val).toLocaleString('en-IN')}`;
 }
 
+function getFlipkartIstDay(o: CptOrderItem): Date | null {
+  if (String(o.channel || '').toUpperCase() !== 'FK' || !o.cpt_at) return null;
+  const d = new Date(o.cpt_at);
+  if (Number.isNaN(d.getTime())) return null;
+  return new Date(d.getTime() + 5.5 * 3600 * 1000);
+}
+
 function getSlotKey(o: CptOrderItem): string {
+  const fkIst = getFlipkartIstDay(o);
+  if (fkIst) return `${fkIst.toISOString().slice(0, 10)}T14:00`;
   if (o.cpt_slot_key) return o.cpt_slot_key;
   if (!o.cpt_at) return 'pending';
   return o.cpt_at.slice(0, 16);
 }
 
 function getSlotLabel(o: CptOrderItem): string {
+  const fkIst = getFlipkartIstDay(o);
+  if (fkIst) {
+    const dLbl = fkIst.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+    return `${dLbl} · 2:00 PM`;
+  }
   if (o.cpt_slot_label) return o.cpt_slot_label;
   if (!o.cpt_at) return 'Pending SLA';
   return formatCptDateTime(o.cpt_at);

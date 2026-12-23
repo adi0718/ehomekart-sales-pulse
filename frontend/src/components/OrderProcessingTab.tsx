@@ -1191,6 +1191,11 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           label = 'After 6 PM';
           sortMin = 1439;
         }
+      } else if (ch === 'flipkart') {
+        // Flipkart has a single daily 2:00 PM CPT — merge any 2:00/2:05 PM jitter together.
+        key = '14:00';
+        label = '2:00 PM';
+        sortMin = 840;
       } else {
         const hh12 = hr % 12 === 0 ? 12 : hr % 12;
         const ampm = hr >= 12 ? 'PM' : 'AM';
