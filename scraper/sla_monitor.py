@@ -335,13 +335,7 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
             sub_id = str(r.get("channel_sub_order_id") or "")
             is_portal_row = sub_id.startswith("AMZSC_") or sub_id.startswith("FKSC_")
             plat_done = portal_status_by_oid.get(oid) or (
-                ("Waiting for Pickup" if any(k in st_low for k in ("ready to ship", "rts", "packed", "label")) else status)
-                if is_portal_row
-                else (
-                    "Waiting for Pickup"
-                    if any(k in st_low for k in ("ready to ship", "rts", "packed", "label", "manifest", "handover"))
-                    else ("OMS only" if ch == "FC" else (status or "Processed"))
-                )
+                status if is_portal_row else "OMS only"
             )
             sku_val = str(r.get("product_sku_code") or r.get("listing_sku_code") or r.get("channel_sku_raw") or "")
             qty_val = int(r.get("qty") or 1)
