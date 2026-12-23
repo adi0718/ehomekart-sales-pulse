@@ -1349,7 +1349,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-stretch">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-start">
           {CHANNEL_META.map((meta) => {
             const chCfg = config.channels[meta.key];
             const snap = omsSnap[meta.key] || {};
@@ -1598,7 +1598,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                           <img
                             src={proofUrls[meta.key]}
                             alt={`${meta.title} portal proof`}
-                            className="w-full h-16 object-cover object-top block"
+                            className="w-full h-auto max-h-24 object-contain bg-white block"
                           />
                         </button>
                       );
@@ -2081,16 +2081,13 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       />
 
       {(() => {
+        // Only show active in-flight Activate & Process chains; completed ones belong in Job History.
         const chainedPick = opsJobs.find((j) => {
           if (j.type !== 'pick' || !j.params?.chain_process) return false;
           if (!['queued', 'running', 'ok', 'partial'].includes(j.status)) return false;
           const child = opsJobs.find((c) => Number(c.params?.parent_job_id) === j.id);
-          // Hide stale finished chain bars >20 min old that had no child Flex job.
-          if (!child && (j.status === 'ok' || j.status === 'partial')) {
-            const ageMs = nowTickMs - Date.parse(j.finished_at || j.created_at || '');
-            if (!Number.isNaN(ageMs) && ageMs > 20 * 60 * 1000) return false;
-          }
-          return true;
+          if (child) return child.status === 'queued' || child.status === 'running';
+          return j.status === 'queued' || j.status === 'running';
         });
         if (!chainedPick) return null;
         const childFlex = opsJobs.find((j) => Number(j.params?.parent_job_id) === chainedPick.id);
@@ -2099,11 +2096,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             ? 'Activating in Seller Flex'
             : childFlex?.status === 'queued'
             ? 'Waiting for OMSGuru'
-            : childFlex?.status === 'running'
-            ? 'Processing in OMSGuru'
-            : childFlex
-            ? `Flex ${childFlex.status}`
-            : 'Completed (0 picklists queued)';
+            : 'Processing in OMSGuru';
         return (
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2 text-xs text-indigo-950 flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold">

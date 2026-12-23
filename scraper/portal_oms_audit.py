@@ -188,26 +188,26 @@ def _upload_proof_screenshot(
         clip_box: dict[str, float] | None = None
         if clip_mode == "flex":
             try:
-                kpi_loc = pg.locator("text=/^New orders$/i").first
+                hdr_loc = pg.locator("text=/Your orders for today/i").first
                 tbl_loc = pg.locator("table").filter(has_text=re.compile(r"shipout\s+time", re.I)).first
-                if kpi_loc.count() > 0:
-                    kpi_loc.scroll_into_view_if_needed(timeout=4000)
-                    pg.wait_for_timeout(400)
-                b_kpi = kpi_loc.bounding_box(timeout=4000) if kpi_loc.count() > 0 else None
+                if hdr_loc.count() > 0:
+                    hdr_loc.scroll_into_view_if_needed(timeout=4000)
+                    pg.wait_for_timeout(500)
+                b_hdr = hdr_loc.bounding_box(timeout=4000) if hdr_loc.count() > 0 else None
                 b_tbl = tbl_loc.bounding_box(timeout=4000) if tbl_loc.count() > 0 else None
-                if b_kpi and b_tbl:
-                    x = max(0.0, min(b_kpi["x"], b_tbl["x"]) - 28.0)
-                    y = max(0.0, b_kpi["y"] - 22.0)
-                    right = min(1366.0, max(b_kpi["x"] + b_kpi["width"], b_tbl["x"] + b_tbl["width"]) + 28.0)
-                    bottom = min(820.0, b_tbl["y"] + b_tbl["height"] + 16.0)
-                    if right - x >= 400 and bottom - y >= 150:
+                if b_hdr and b_tbl:
+                    x = max(0.0, min(b_hdr["x"], b_tbl["x"]) - 14.0)
+                    y = max(0.0, b_hdr["y"] - 14.0)
+                    right = min(1366.0, max(b_hdr["x"] + b_hdr["width"], b_tbl["x"] + b_tbl["width"]) + 14.0)
+                    bottom = min(820.0, b_tbl["y"] + b_tbl["height"] + 12.0)
+                    if right - x >= 350 and bottom - y >= 100:
                         clip_box = {"x": x, "y": y, "width": right - x, "height": bottom - y}
                 elif b_tbl:
-                    x = max(0.0, b_tbl["x"] - 16.0)
-                    y = max(0.0, b_tbl["y"] - 90.0)
-                    right = min(1366.0, b_tbl["x"] + b_tbl["width"] + 16.0)
-                    bottom = min(820.0, b_tbl["y"] + b_tbl["height"] + 16.0)
-                    if right - x >= 400 and bottom - y >= 120:
+                    x = max(0.0, b_tbl["x"] - 14.0)
+                    y = max(0.0, b_tbl["y"] - 64.0)
+                    right = min(1366.0, b_tbl["x"] + b_tbl["width"] + 14.0)
+                    bottom = min(820.0, b_tbl["y"] + b_tbl["height"] + 12.0)
+                    if right - x >= 350 and bottom - y >= 100:
                         clip_box = {"x": x, "y": y, "width": right - x, "height": bottom - y}
             except Exception:
                 clip_box = None
@@ -400,7 +400,7 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
                 sb,
                 "flex",
                 pg,
-                scroll_text="New orders",
+                scroll_text="Your orders for today",
                 clip_mode="flex",
                 force=force_proof,
             )
