@@ -459,70 +459,30 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
         except Exception:
             pass
 
-        # 2) Expand 'Orders' sidebar menu if collapsed, then click 'All orders' (matches exact UI).
-        nav_ok = False
-        all_orders_href = ""
-        try:
-            # Seller Flex left sidebar renders 'Orders' as a collapsible accordion; check hrefs after opening.
-            orders_toggle = pg.locator("text=/^Orders$/i").first
-            all_orders_link = pg.locator("a:has-text('All orders'), [role='menuitem']:has-text('All orders')").first
-            if not (all_orders_link.count() > 0 and all_orders_link.is_visible()):
-                if orders_toggle.count() > 0 and orders_toggle.is_visible():
-                    orders_toggle.click(force=True, timeout=4000)
-                    pg.wait_for_timeout(1200)
-            all_orders_link = pg.locator("a:has-text('All orders'), [role='menuitem']:has-text('All orders')").first
-            if all_orders_link.count() > 0:
-                try:
-                    all_orders_href = all_orders_link.get_attribute("href") or ""
-                except Exception:
-                    pass
-                if all_orders_link.is_visible():
-                    all_orders_link.click(force=True, timeout=5000)
-                    nav_ok = True
-        except Exception:
-            pass
-        if not nav_ok:
-            # Try known Seller Flex SPA URLs for All orders (dashboard link is not always /orders).
-            cand_urls = []
-            if all_orders_href:
-                cand_urls.append(
-                    all_orders_href
-                    if all_orders_href.startswith("http")
-                    else f"https://sellerflex.amazon.in{all_orders_href if all_orders_href.startswith('/') else '/' + all_orders_href}"
-                )
-            cand_urls.extend(
-                [
-                    "https://sellerflex.amazon.in/orders/all",
-                    "https://sellerflex.amazon.in/orders/summary",
-                    "https://sellerflex.amazon.in/fulfillment/orders",
-                    "https://sellerflex.amazon.in/orders",
-                ]
-            )
-            for u in cand_urls:
-                try:
-                    pg.goto(u, wait_until="domcontentloaded", timeout=25000)
-                    pg.wait_for_timeout(3500)
-                    if re.search(r"\b\d{3}-\d{7}-\d{7}\b", pg.evaluate("() => (document.body?.innerText || '')")):
-                        break
-                except Exception:
-                    continue
-        # Wait up to 12s for any Amazon order ID (xxx-xxxxxxx-xxxxxxx) to appear on the SPA.
-        for _ in range(12):
-            pg.wait_for_timeout(1000)
+        # 2) Go directly to Seller Flex 'All orders' page (/orders/all — confirmed live from sidebar href).
+        # Wait up to 16s for the SPA table/order IDs to finish loading (never fall through to /orders).
+        raw_oid_cnt = 0
+        for u in ("https://sellerflex.amazon.in/orders/all",):
             try:
-                if re.search(r"\b\d{3}-\d{7}-\d{7}\b", pg.evaluate("() => (document.body?.innerText || '')")):
-                    break
+                pg.goto(u, wait_until="domcontentloaded", timeout=35000)
+                for _ in range(16):
+                    pg.wait_for_timeout(1000)
+                    try:
+                        btxt = pg.evaluate("() => (document.body?.innerText || '')")
+                        if _RE_AMZ_OID.search(btxt):
+                            raw_oid_cnt = len(set(_RE_AMZ_OID.findall(btxt)))
+                            break
+                    except Exception:
+                        pass
             except Exception:
                 pass
         cur_url_dbg = (pg.url or "").replace("https://sellerflex.amazon.in", "")[:40]
-        raw_oid_cnt = 0
-        try:
-            body_flex = pg.evaluate("() => (document.body?.innerText || '')")
-            raw_oid_cnt = len(set(_RE_AMZ_OID.findall(body_flex)))
-            if raw_oid_cnt == 0 and all_orders_href:
-                cur_url_dbg += f"|h={all_orders_href[:24]}"
-        except Exception:
-            pass
+        if raw_oid_cnt == 0:
+            try:
+                body_flex = pg.evaluate("() => (document.body?.innerText || '')")
+                raw_oid_cnt = len(set(_RE_AMZ_OID.findall(body_flex)))
+            except Exception:
+                pass
 
         def _scrape_dom_rows() -> int:
             try:
@@ -807,7 +767,9 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
             if len(df_status_map) >= total_unship and total_unship > 0:
                 break
             try:
-                nxt = pg.locator("a:has-text('Next'), button:has-text('Next'), [aria-label*='next' i]").first
+                nxt = pg.locator(
+                    "a:has-text('Next'), button:has-text('Next'), li.a-last a, [data-testid*='next' i], [aria-label*='next' i]"
+                ).first
                 if nxt.count() == 0 or not nxt.is_visible() or nxt.is_disabled():
                     break
                 before_df = len(df_status_map)
