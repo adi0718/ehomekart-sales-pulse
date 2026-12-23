@@ -1001,56 +1001,67 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
 
         proof_ts = _upload_proof_screenshot(sb, "df", pg, clip_mode="df", force=force_proof)
 
-        # Probe exact DF filter controls (checkboxes/radios/selects/tabs) so we click the real Shipped filter.
-        df_dom_dbg = ""
+        # Scrape Shipped orders AFTER proof screenshot using Vendor Central DF's real filter checkboxes:
+        # uncheck "Unshipped", check "Shipped", and set page size to 100 so today's shipped orders fit on 1 page.
+        unship_oids = set(order_status_map.keys())
+        ship_added = 0
+        ship_note = "skip"
         try:
-            df_dom_dbg = pg.evaluate(
+            switched = pg.evaluate(
                 """() => {
-                    const out = [];
-                    for (const el of document.querySelectorAll('select')) {
-                        const r = el.getBoundingClientRect();
-                        if (!r.width || !r.height) continue;
-                        const opts = [...el.options].map(o => o.text.trim()).filter(Boolean).slice(0, 6);
-                        out.push('SEL:' + opts.join('|'));
-                    }
-                    for (const el of document.querySelectorAll('input[type="checkbox"], input[type="radio"]')) {
-                        const r = el.getBoundingClientRect();
-                        if (!r.width || !r.height) continue;
-                        const lbl = (el.closest('label')?.innerText || el.parentElement?.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 35);
-                        if (lbl) out.push((el.type === 'checkbox' ? 'CHK:' : 'RAD:') + lbl + (el.checked ? '*' : ''));
-                    }
-                    for (const el of document.querySelectorAll('[role="tab"], a, button')) {
-                        const r = el.getBoundingClientRect();
-                        if (!r.width || !r.height) continue;
-                        const t = (el.innerText || '').trim().replace(/\\s+/g, ' ');
-                        if (t && t.length <= 30 && /(ship|handover|pickup|unship|await|cancel|view all)/i.test(t)) {
-                            const href = el.getAttribute('href') || '';
-                            out.push(el.tagName + ':' + t + (href ? '->' + href.slice(0, 45) : ''));
+                    let unchecked = false;
+                    let checked = false;
+                    for (const el of document.querySelectorAll('input[type="checkbox"]')) {
+                        const lbl = (el.closest('label')?.innerText || el.parentElement?.innerText || '').trim();
+                        if (/^unshipped\\b/i.test(lbl)) {
+                            if (el.checked) el.click();
+                            unchecked = true;
+                        } else if (/^shipped\\b/i.test(lbl)) {
+                            if (!el.checked) el.click();
+                            checked = true;
                         }
                     }
-                    return [...new Set(out)].slice(0, 18).join(' ; ');
+                    return { unchecked, checked };
                 }"""
-            ) or ""
-        except Exception:
-            pass
-
-        # Scrape Shipped & Ready-for-pickup / Handover tabs AFTER proof screenshot
-        # so real DF portal statuses (e.g. Shipped) populate order_status_map without altering the proof view.
-        unship_oids = set(order_status_map.keys())
-        ship_map, ship_note = _scrape_df_tab_orders(
-            pg,
-            ("Shipped",),
-            default_status="Shipped",
-            max_pages=4,
-            allow_shipped_fallback_url=True,
-        )
-        # Only merge Shipped entries if we actually navigated off the Unshipped list (new OIDs or explicit Shipped).
-        ship_added = 0
-        for oid_s, st_s in ship_map.items():
-            if oid_s not in unship_oids or st_s in ("Shipped", "In Transit", "Delivered"):
-                if order_status_map.get(oid_s) != "Cancelled":
-                    order_status_map[oid_s] = st_s
-                    ship_added += 1
+            ) or {}
+            if switched.get("checked"):
+                pg.wait_for_timeout(3500)
+                # Bump per-page dropdown (10|25|50|75|100) -> 100 so all of today's shipped orders load together.
+                try:
+                    sels = pg.locator("select")
+                    for si in range(sels.count()):
+                        el = sels.nth(si)
+                        if not el.is_visible():
+                            continue
+                        opts = [o.strip() for o in el.locator("option").all_inner_texts()]
+                        if "100" in opts and "10" in opts:
+                            el.select_option(label="100", timeout=4000)
+                            pg.wait_for_timeout(3500)
+                            break
+                except Exception:
+                    pass
+                # Wait up to 8s for Shipped order IDs to render.
+                ship_body = ""
+                for _ in range(8):
+                    ship_body = pg.evaluate("() => (document.body?.innerText || '')")
+                    if _RE_AMZ_OID.search(ship_body):
+                        break
+                    pg.wait_for_timeout(1000)
+                ship_oids = set(_RE_AMZ_OID.findall(ship_body))
+                # If Today had 0 shipped orders or very few, don't overwrite unshipped; mark real shipped IDs.
+                ship_map = _scrape_df_order_status_map(pg, default_status="Shipped")
+                for oid_s in ship_oids:
+                    st_raw = ship_map.get(oid_s, "Shipped")
+                    # Because only the Shipped checkbox is active, override bogus "New" header leakage.
+                    st_final = st_raw if st_raw in ("Shipped", "In Transit", "Delivered", "Cancelled") else "Shipped"
+                    if oid_s not in unship_oids or st_final == "Shipped":
+                        order_status_map[oid_s] = st_final
+                        ship_added += 1
+                ship_note = f"checked:{len(ship_oids)}+{ship_added}"
+            else:
+                ship_note = "chk_not_found"
+        except Exception as exc:
+            ship_note = f"err:{str(exc)[:40]}"
 
         out["status"] = "ok"
         out["unshipped_count"] = due_today_cnt
@@ -1062,9 +1073,8 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         out["proof_updated_at"] = proof_ts
         out["note"] = (
             f"DueToday={due_today_cnt}, Unshipped={total_unship}, Mapped={len(order_status_map)}, "
-            f"Raw={df_raw_oids}, Ship={ship_note} (+{ship_added})"
+            f"Raw={df_raw_oids}, Ship={ship_note}"
             + ("" if filtered_today else " (filter=fallback)")
-            + (f" | DOM={df_dom_dbg[:280]}" if df_dom_dbg else "")
         )
     except Exception as exc:
         out["note"] = str(exc)[:200]
