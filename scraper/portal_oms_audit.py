@@ -187,29 +187,53 @@ def _upload_proof_screenshot(
                 pass
         clip_box: dict[str, float] | None = None
         if clip_mode == "flex":
+            # Direct element screenshot of the 'Your orders for today' card (all 4 rows, zero sidebar/header/KPI).
             try:
-                hdr_loc = pg.locator("text=/Your orders for today/i").first
-                tbl_loc = pg.locator("table").filter(has_text=re.compile(r"shipout\s+time", re.I)).first
-                if hdr_loc.count() > 0:
-                    hdr_loc.scroll_into_view_if_needed(timeout=4000)
-                    pg.wait_for_timeout(500)
-                b_hdr = hdr_loc.bounding_box(timeout=4000) if hdr_loc.count() > 0 else None
-                b_tbl = tbl_loc.bounding_box(timeout=4000) if tbl_loc.count() > 0 else None
-                if b_hdr and b_tbl:
-                    x = max(0.0, min(b_hdr["x"], b_tbl["x"]) - 14.0)
-                    y = max(0.0, b_hdr["y"] - 14.0)
-                    right = min(1366.0, max(b_hdr["x"] + b_hdr["width"], b_tbl["x"] + b_tbl["width"]) + 14.0)
-                    bottom = min(820.0, b_tbl["y"] + b_tbl["height"] + 12.0)
-                    if right - x >= 350 and bottom - y >= 100:
-                        clip_box = {"x": x, "y": y, "width": right - x, "height": bottom - y}
-                elif b_tbl:
-                    x = max(0.0, b_tbl["x"] - 14.0)
-                    y = max(0.0, b_tbl["y"] - 64.0)
-                    right = min(1366.0, b_tbl["x"] + b_tbl["width"] + 14.0)
-                    bottom = min(820.0, b_tbl["y"] + b_tbl["height"] + 12.0)
-                    if right - x >= 350 and bottom - y >= 100:
-                        clip_box = {"x": x, "y": y, "width": right - x, "height": bottom - y}
-            except Exception:
+                card_handle = pg.evaluate_handle(
+                    """() => {
+                        const tbl = [...document.querySelectorAll('table')].find(t => /shipout\\s+time/i.test(t.innerText || ''));
+                        if (!tbl) return null;
+                        let cur = tbl;
+                        for (let i = 0; i < 6 && cur.parentElement; i++) {
+                            const p = cur.parentElement;
+                            const t = p.innerText || '';
+                            if (/your\\s+orders\\s+for\\s+today/i.test(t)) {
+                                if (/new\\s+orders/i.test(t) || /dashboard/i.test(t)) return cur;
+                                return p;
+                            }
+                            cur = p;
+                        }
+                        return tbl;
+                    }"""
+                )
+                el = card_handle.as_element() if card_handle else None
+                if el is not None:
+                    # Hide floating feedback/chat widgets during capture so they don't cover row cells.
+                    try:
+                        pg.evaluate(
+                            """() => {
+                                [...document.querySelectorAll('button, div')].forEach(e => {
+                                    const t = (e.innerText || '').trim();
+                                    if ((t === 'FEEDBACK' || t.startsWith('FEEDBACK') || t.includes('How can I help you')) && getComputedStyle(e).position === 'fixed') {
+                                        e.style.visibility = 'hidden';
+                                    }
+                                });
+                            }"""
+                        )
+                    except Exception:
+                        pass
+                    el.scroll_into_view_if_needed(timeout=4000)
+                    pg.wait_for_timeout(300)
+                    img_bytes = el.screenshot(type="jpeg", quality=85, timeout=15000)
+                    obj_name = f"portal_proof_{channel}.jpg"
+                    sb.storage.from_(BUCKET_NAME).upload(
+                        obj_name,
+                        img_bytes,
+                        {"content-type": "image/jpeg", "x-upsert": "true"},
+                    )
+                    return _now_ist().isoformat()
+            except Exception as exc:
+                print(f"[portal_oms_audit] flex element screenshot failed ({exc})", flush=True)
                 clip_box = None
         elif clip_mode == "df":
             clip_box = pg.evaluate(
@@ -366,7 +390,7 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
     )
     try:
         pg = c.pages[0] if c.pages else c.new_page()
-        pg.set_viewport_size({"width": 1366, "height": 820})
+        pg.set_viewport_size({"width": 1366, "height": 1100})
         # Load Seller Flex dashboard home first (hosts 'Your orders for today' table) and wait past SPA spinner.
         slots: list[dict[str, Any]] = []
         ready = False
@@ -445,7 +469,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
     )
     try:
         pg = c.pages[0] if c.pages else c.new_page()
-        pg.set_viewport_size({"width": 1366, "height": 820})
+        pg.set_viewport_size({"width": 1366, "height": 1100})
         pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(4000)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
@@ -619,7 +643,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
     )
     try:
         pg = c.pages[0] if c.pages else c.new_page()
-        pg.set_viewport_size({"width": 1366, "height": 820})
+        pg.set_viewport_size({"width": 1366, "height": 1100})
         pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(4500)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
