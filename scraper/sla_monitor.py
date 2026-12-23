@@ -169,16 +169,18 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
     except Exception:
         pass
 
-    # Build real picklist/batch map + EHK-PULSE processing ID map from recent ops_runs
+    # Build real picklist/batch map + EHK-PULSE processing ID map from recent ops_runs + shipment_docs
     picklist_by_oid: dict[str, str] = {}
     pulse_id_by_oid: dict[str, str] = {}
+    pulse_id_by_sid: dict[str, str] = {}
+    _re_any_oid = re.compile(r"\b(\d{3}-\d{7}-\d{7}|OD\d{14,22})\b", re.I)
     try:
         pr_res = (
             sb.table("ops_runs")
-            .select("id,job_type,status,finished_at,started_at,progress_json")
+            .select("id,job_type,status,finished_at,started_at,progress_json,log_tail")
             .in_("job_type", ["pick", "process"])
             .order("id", desc=True)
-            .limit(120)
+            .limit(150)
             .execute()
         )
         for pr in pr_res.data or []:
@@ -193,21 +195,28 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
                 vals = pj.get(key_oids)
                 if isinstance(vals, list):
                     oids_all.extend(str(v or "").strip() for v in vals if str(v or "").strip())
-            # Also extract order_ids nested inside multi-batch Flex runs (progress_json.batches[]).
-            for b_item in pj.get("batches") or []:
-                if not isinstance(b_item, dict):
-                    continue
-                b_bid = str(b_item.get("batch_id") or b_item.get("picklist_id") or bid).strip()
-                for key_oids in ("order_ids", "expected_order_ids", "packed_order_ids"):
-                    vals = b_item.get(key_oids)
-                    if isinstance(vals, list):
-                        for v in vals:
-                            ok_v = str(v or "").strip()
-                            if not ok_v:
-                                continue
-                            oids_all.append(ok_v)
-                            if b_bid and ok_v not in picklist_by_oid:
-                                picklist_by_oid[ok_v] = b_bid
+            # Note: in multi-batch Flex runs, progress_json.batches is an int count, not always a list.
+            raw_batches = pj.get("batches")
+            if isinstance(raw_batches, list):
+                for b_item in raw_batches:
+                    if not isinstance(b_item, dict):
+                        continue
+                    b_bid = str(b_item.get("batch_id") or b_item.get("picklist_id") or bid).strip()
+                    for key_oids in ("order_ids", "expected_order_ids", "packed_order_ids"):
+                        vals = b_item.get(key_oids)
+                        if isinstance(vals, list):
+                            for v in vals:
+                                ok_v = str(v or "").strip()
+                                if not ok_v:
+                                    continue
+                                oids_all.append(ok_v)
+                                if b_bid and ok_v not in picklist_by_oid:
+                                    picklist_by_oid[ok_v] = b_bid
+            # Also extract any Order IDs printed in ops_runs.log_tail (covers multi-batch Flex runs!)
+            lt = str(pr.get("log_tail") or "")
+            if lt:
+                for m_oid in _re_any_oid.findall(lt):
+                    oids_all.append(m_oid)
             for ok_oid in oids_all:
                 if bid and ok_oid not in picklist_by_oid:
                     picklist_by_oid[ok_oid] = bid
@@ -215,6 +224,31 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
                     pid = make_pulse_id(rid, run_ts, ok_oid)
                     pulse_id_by_oid[ok_oid] = pid
                     pulse_id_by_oid[ok_oid.upper()] = pid
+    except Exception:
+        pass
+
+    # Overlay public.shipment_docs (every Flex/DF/FK shipment processed by oms_process_orders.py)
+    try:
+        sd_res = (
+            sb.table("shipment_docs")
+            .select("shipment_id,batch_id,source,status,updated_at")
+            .eq("status", "saved")
+            .order("updated_at", desc=True)
+            .limit(800)
+            .execute()
+        )
+        for sd in sd_res.data or []:
+            sid = str(sd.get("shipment_id") or "").strip()
+            bid = str(sd.get("batch_id") or "").strip()
+            upd = str(sd.get("updated_at") or "")
+            if not sid:
+                continue
+            if sid not in pulse_id_by_sid:
+                pulse_id_by_sid[sid] = make_pulse_id(bid or "doc", upd, sid)
+            if sid.upper() not in pulse_id_by_sid:
+                pulse_id_by_sid[sid.upper()] = pulse_id_by_sid[sid]
+            if bid and sid not in picklist_by_oid:
+                picklist_by_oid[sid] = bid
     except Exception:
         pass
 
@@ -354,7 +388,13 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
                 "lines": [line_entry],
                 "oms_status": status or "Processed",
                 "platform_status": plat_done,
-                "pulse_id": pulse_id_by_oid.get(oid) or pulse_id_by_oid.get(oid.upper()) or "",
+                "pulse_id": (
+                    pulse_id_by_oid.get(oid)
+                    or pulse_id_by_oid.get(oid.upper())
+                    or pulse_id_by_sid.get(sub_id.split("_")[-1].strip())
+                    or pulse_id_by_sid.get(sub_id.split("_")[-1].strip().upper())
+                    or ""
+                ),
                 "print_id": print_id_by_oid.get(oid) or print_id_by_oid.get(oid.upper()) or "",
                 "picklist_id": picklist_by_oid.get(oid, ""),
                 "invoice_number": str(r.get("invoice_number") or ""),
@@ -446,7 +486,13 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
             "lines": [line_entry],
             "oms_status": "Pending" if is_portal_row else (status or "New"),
             "platform_status": plat_status,
-            "pulse_id": pulse_id_by_oid.get(oid) or pulse_id_by_oid.get(oid.upper()) or "",
+            "pulse_id": (
+                pulse_id_by_oid.get(oid)
+                or pulse_id_by_oid.get(oid.upper())
+                or pulse_id_by_sid.get(sub_id.split("_")[-1].strip())
+                or pulse_id_by_sid.get(sub_id.split("_")[-1].strip().upper())
+                or ""
+            ),
             "print_id": print_id_by_oid.get(oid) or print_id_by_oid.get(oid.upper()) or "",
             "picklist_id": picklist_by_oid.get(oid, ""),
             "invoice_number": str(r.get("invoice_number") or ""),
