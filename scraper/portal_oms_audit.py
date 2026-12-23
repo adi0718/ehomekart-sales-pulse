@@ -596,7 +596,7 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
     return smap, f"api={api_hits},map={len(smap)},oids={raw_oid_cnt},u={cur_url_dbg}" + (f",row={sample_row_dbg[:90]!r}" if sample_row_dbg and len(smap) < 5 else "")
 
 
-def _scrape_df_order_status_map(pg: Any) -> dict[str, str]:
+def _scrape_df_order_status_map(pg: Any, default_status: str = "New") -> dict[str, str]:
     """Parse per-order statuses from Vendor Central Direct Fulfillment order cards (all visible dates)."""
     try:
         pairs = pg.evaluate(
@@ -611,7 +611,7 @@ def _scrape_df_order_status_map(pg: Any) -> dict[str, str]:
                     const m = txt.match(reOid);
                     if (!m) continue;
                     const oid = m[1];
-                    const hasSt = /(scheduled for handover|label printed|cancelled|canceled|shipped|packed|\\bnew\\b|unshipped|awaiting)/i.test(txt);
+                    const hasSt = /(scheduled for handover|ready for pickup|label printed|in transit|delivered|cancelled|canceled|shipped|packed|\\bnew\\b|unshipped|awaiting)/i.test(txt);
                     if (seen[oid]) {
                         const prevHasSt = seen[oid].hasSt;
                         if (hasSt && !prevHasSt) seen[oid] = { txt, hasSt };
@@ -631,7 +631,10 @@ def _scrape_df_order_status_map(pg: Any) -> dict[str, str]:
         st = ""
         for kw, lbl in (
             ("scheduled for handover", "Scheduled Handover"),
+            ("ready for pickup", "Waiting for Pickup"),
             ("label printed", "Label Printed"),
+            ("in transit", "In Transit"),
+            ("delivered", "Delivered"),
             ("cancelled", "Cancelled"),
             ("canceled", "Cancelled"),
             ("shipped", "Shipped"),
@@ -643,9 +646,124 @@ def _scrape_df_order_status_map(pg: Any) -> dict[str, str]:
             if re.search(rf"\b{re.escape(kw)}\b", low):
                 st = lbl
                 break
-        # Vendor Central DF defaults to the "Unshipped" checkbox; any card with an order ID & no later status is "New".
-        smap[oid] = st or "New"
+        smap[oid] = st or default_status
     return smap
+
+
+def _scrape_df_tab_orders(
+    pg: Any,
+    tab_patterns: tuple[str, ...],
+    default_status: str,
+    *,
+    max_pages: int = 3,
+    allow_shipped_fallback_url: bool = False,
+) -> tuple[dict[str, str], str]:
+    """Click a DF status tab/KPI (e.g. Shipped, Scheduled Handover) and scrape up to max_pages of order IDs."""
+    clicked = ""
+    try:
+        for pat in tab_patterns:
+            loc = pg.locator(
+                f"[role='tab']:has-text('{pat}'), button:has-text('{pat}'), a:has-text('{pat}'), label:has-text('{pat}')"
+            )
+            cnt = min(loc.count(), 8)
+            for i in range(cnt):
+                el = loc.nth(i)
+                try:
+                    if not el.is_visible():
+                        continue
+                    txt = (el.inner_text() or "").strip()
+                    if len(txt) > 60 or re.search(r"late\s+ship", txt, re.I):
+                        continue
+                    # Avoid clicking "Unshipped" when looking for "Shipped".
+                    if pat.lower() == "shipped" and "unshipped" in txt.lower():
+                        continue
+                    el.click(force=True, timeout=4000)
+                    clicked = txt.splitlines()[0][:30]
+                    break
+                except Exception:
+                    continue
+            if clicked:
+                break
+        if not clicked:
+            # Try clicking the Vendor Central DF KPI card directly via JS (exact heading match).
+            res_js = pg.evaluate(
+                """(pats) => {
+                    const reList = pats.map(p => new RegExp('^\\\\s*' + p + '(\\\\s*\\\\(\\\\d+\\\\)|\\\\s+\\\\d+)?\\\\s*$', 'i'));
+                    const els = [...document.querySelectorAll('div, span, p, h1, h2, h3, h4, button, a')];
+                    for (const el of els) {
+                        const t = (el.innerText || '').trim();
+                        if (!t || t.length > 40) continue;
+                        if (/unshipped|late\\s+ship/i.test(t)) continue;
+                        if (reList.some(r => r.test(t))) {
+                            el.click();
+                            return t.replace(/\\s+/g, ' ').slice(0, 30);
+                        }
+                    }
+                    return '';
+                }""",
+                list(tab_patterns),
+            )
+            clicked = str(res_js or "")
+        if not clicked and allow_shipped_fallback_url:
+            for alt_url in (
+                "https://www.vendorcentral.in/hz/vendor/members/df/orders?orderStatus=SHIPPED",
+                "https://www.vendorcentral.in/hz/vendor/members/df/shipments",
+            ):
+                try:
+                    pg.goto(alt_url, wait_until="domcontentloaded", timeout=25000)
+                    pg.wait_for_timeout(3000)
+                    body_check = pg.evaluate("() => (document.body?.innerText || '')")
+                    if _RE_AMZ_OID.search(body_check):
+                        clicked = "url"
+                        break
+                except Exception:
+                    continue
+        if not clicked:
+            return {}, "not_found"
+    except Exception as exc:
+        return {}, f"err:{str(exc)[:40]}"
+
+    pg.wait_for_timeout(3000)
+    for _ in range(6):
+        try:
+            body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+            if _RE_AMZ_OID.search(body_txt):
+                break
+        except Exception:
+            break
+        pg.wait_for_timeout(800)
+
+    collected = _scrape_df_order_status_map(pg, default_status=default_status)
+    if not collected:
+        try:
+            body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+            for oid in set(_RE_AMZ_OID.findall(body_txt)):
+                collected[oid] = default_status
+        except Exception:
+            pass
+    for _ in range(max_pages - 1):
+        if not collected:
+            break
+        try:
+            nxt = pg.locator(
+                "a:has-text('Next'), button:has-text('Next'), li.a-last a, [data-testid*='next' i], [aria-label*='next' i]"
+            ).first
+            if nxt.count() == 0 or not nxt.is_visible() or nxt.is_disabled():
+                break
+            before_n = len(collected)
+            nxt.click(force=True, timeout=4000)
+            pg.wait_for_timeout(2500)
+            page_map = _scrape_df_order_status_map(pg, default_status=default_status)
+            if not page_map:
+                body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+                for oid in set(_RE_AMZ_OID.findall(body_txt)):
+                    page_map[oid] = default_status
+            collected.update(page_map)
+            if len(collected) == before_n:
+                break
+        except Exception:
+            break
+    return collected, f"{clicked}:{len(collected)}"
 
 
 def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> dict[str, Any]:
@@ -882,6 +1000,31 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
             order_status_map.setdefault(oid, "New")
 
         proof_ts = _upload_proof_screenshot(sb, "df", pg, clip_mode="df", force=force_proof)
+
+        # Scrape Shipped & Ready-for-pickup / Handover tabs AFTER proof screenshot
+        # so real DF portal statuses (e.g. Shipped) populate order_status_map without altering the proof view.
+        ship_map, ship_note = _scrape_df_tab_orders(
+            pg,
+            ("Shipped",),
+            default_status="Shipped",
+            max_pages=4,
+            allow_shipped_fallback_url=True,
+        )
+        for oid_s, st_s in ship_map.items():
+            if order_status_map.get(oid_s) != "Cancelled":
+                order_status_map[oid_s] = st_s
+
+        hand_map, hand_note = _scrape_df_tab_orders(
+            pg,
+            ("Scheduled Handover", "Scheduled for handover", "Ready for pickup"),
+            default_status="Scheduled Handover",
+            max_pages=2,
+            allow_shipped_fallback_url=False,
+        )
+        for oid_h, st_h in hand_map.items():
+            if order_status_map.get(oid_h) not in ("Shipped", "In Transit", "Delivered", "Cancelled"):
+                order_status_map[oid_h] = st_h
+
         out["status"] = "ok"
         out["unshipped_count"] = due_today_cnt
         out["total_unshipped"] = total_unship
@@ -891,7 +1034,8 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         out["order_status_map"] = order_status_map
         out["proof_updated_at"] = proof_ts
         out["note"] = (
-            f"DueToday={due_today_cnt}, Unshipped={total_unship}, Mapped={len(order_status_map)}, Raw={df_raw_oids}"
+            f"DueToday={due_today_cnt}, Unshipped={total_unship}, Mapped={len(order_status_map)}, "
+            f"Raw={df_raw_oids}, Ship={ship_note}, Hand={hand_note}"
             + ("" if filtered_today else " (filter=fallback)")
         )
     except Exception as exc:
