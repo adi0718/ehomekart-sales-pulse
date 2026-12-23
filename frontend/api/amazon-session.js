@@ -29,6 +29,31 @@ const SERVICE_CONFIG = {
     errorMsg:
       'Missing Seller Flex auth cookies (at-acbin / sess-at-acbin / session-token). Export while logged into sellerflex.amazon.in.',
   },
+  amazon_df: {
+    objectName: 'amazon_df_session_slim.json',
+    domainMatch: 'amazon.',
+    accountName: 'Amazon DF',
+    label: 'Phone Amazon DF Cookie Sync',
+    requiredCookies: ['at-acbin', 'sess-at-acbin', 'session-token'],
+    errorMsg:
+      'Missing Amazon DF auth cookies (at-acbin / sess-at-acbin / session-token). Export while logged into your Amazon DF account.',
+  },
+  firstcry: {
+    objectName: 'firstcry_session_slim.json',
+    domainMatch: 'firstcry',
+    accountName: 'FirstCry Vendor',
+    label: 'Phone FirstCry Cookie Sync',
+    requiredCookies: [],
+    errorMsg: 'Missing FirstCry cookies. Make sure you exported while logged into vendor.firstcry.com.',
+  },
+  flipkart: {
+    objectName: 'flipkart_session_slim.json',
+    domainMatch: 'flipkart',
+    accountName: 'Flipkart Seller',
+    label: 'Phone Flipkart Cookie Sync',
+    requiredCookies: [],
+    errorMsg: 'Missing Flipkart cookies. Make sure you exported while logged into seller.flipkart.com.',
+  },
 };
 
 function normalizeSameSite(val) {
@@ -110,12 +135,7 @@ export default async function handler(req, res) {
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
   const action = body.action;
-  const service =
-    body.service === 'omsguru'
-      ? 'omsguru'
-      : body.service === 'sellerflex'
-      ? 'sellerflex'
-      : 'amazon';
+  const service = SERVICE_CONFIG[body.service] ? body.service : 'amazon';
   const cfg = SERVICE_CONFIG[service];
 
   if (action === 'capabilities') {
@@ -168,9 +188,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       service,
-      message: `Cloud ${
-        service === 'omsguru' ? 'OMSGuru' : service === 'sellerflex' ? 'Seller Flex' : 'Amazon'
-      } browser starting (~45–60s). Auto-checking every 2.5s...`,
+      message: `Cloud ${cfg.accountName} browser starting (~45–60s). Auto-checking every 2.5s...`,
     });
   }
 

@@ -24,6 +24,7 @@ const KIND_META: Record<string, { label: string; cls: string }> = {
   session_expired: { label: 'Session Expired', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
   missed_slot: { label: 'Missed Slot', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
   label_mismatch: { label: 'Label Mismatch', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
+  portal_oms_mismatch: { label: 'Portal Truth Mismatch', cls: 'bg-fuchsia-100 text-fuchsia-900 border-fuchsia-300' },
   dispatch_pending: { label: 'Dispatch Pending', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
   pack_failed: { label: 'Pack Failed', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
   worker_error: { label: 'Worker Timeout / Error', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
@@ -53,6 +54,9 @@ function isPartialItem(item: OpsAttentionItem): boolean {
 function mapChannelToRelogin(ch: string, summary: string): PortalReloginTarget {
   const s = `${ch} ${summary}`.toLowerCase();
   if (s.includes('sellerflex') || s.includes('seller flex')) return 'sellerflex';
+  if (s.includes('amazon df') || s === 'df ' || s.startsWith('df ') || s.includes('direct fulfillment')) return 'amazon_df';
+  if (s.includes('firstcry') || s.startsWith('fc ')) return 'firstcry';
+  if (s.includes('flipkart') || s.startsWith('fk ')) return 'flipkart';
   if (s.includes('oms')) return 'omsguru';
   return 'amazon';
 }

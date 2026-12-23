@@ -369,5 +369,24 @@ class TestSilentRetryAndRecovery(unittest.TestCase):
         self.assertNotIn("Invoice", got)
 
 
+class TestPortalOmsAudit(unittest.TestCase):
+    def test_compare_portal_vs_oms_truth(self) -> None:
+        import portal_oms_audit as poa
+
+        res = poa.compare_portal_vs_oms(
+            {
+                "df": {"status": "ok", "unshipped_count": 1, "order_ids": ["402-1364107-5389161"], "portal_url": "https://sc"},
+                "flex": {"status": "ok", "unshipped_count": 1, "order_ids": ["402-2025498-9780326"], "portal_url": "https://sf"},
+                "flipkart": {"status": "ok", "unshipped_count": 0, "order_ids": [], "portal_url": "https://fk"},
+            },
+            {"df": 0, "flex": 0, "flipkart": 5, "fc": 0},
+            emitted_pdf_text="Printed invoice for 402-2025498-9780326 already done",
+        )
+        # DF order missing from OMS & Drive -> flagged; Flex already in PRINTED -> skipped; FK stale ghost in OMS -> skipped
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["channel"], "df")
+        self.assertEqual(res[0]["missing_order_ids"], ["402-1364107-5389161"])
+
+
 if __name__ == "__main__":
     unittest.main()

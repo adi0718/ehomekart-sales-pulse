@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       service:
-        description: 'Service to sign into (amazon, omsguru, or sellerflex)'
+        description: 'Service to sign into (amazon, omsguru, sellerflex, amazon_df, firstcry, or flipkart)'
         required: false
         default: 'amazon'
         type: choice
@@ -12,6 +12,9 @@ on:
           - amazon
           - omsguru
           - sellerflex
+          - amazon_df
+          - firstcry
+          - flipkart
 
 concurrency:
   group: amazon-relogin

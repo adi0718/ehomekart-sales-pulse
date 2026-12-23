@@ -19,19 +19,33 @@ from pathlib import Path
 from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
 
-from amazon_session_store import OBJECT_NAME, OMS_OBJECT_NAME, SELLERFLEX_OBJECT_NAME, save_cloud_session
+from amazon_session_store import (
+    AMAZON_DF_OBJECT_NAME,
+    FIRSTCRY_OBJECT_NAME,
+    FLIPKART_OBJECT_NAME,
+    OBJECT_NAME,
+    OMS_OBJECT_NAME,
+    SELLERFLEX_OBJECT_NAME,
+    save_cloud_session,
+)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ADS_URL = "https://advertising.amazon.in/campaign-manager/all-campaigns?entityId=ENTITY24TMYB3OTLG91"
 SC_URL = "https://sellercentral.amazon.in/orders-v3/fba/pending?sort=order_date_desc&page=1"
 OMSGURU_URL = "https://client.omsguru.com/orders"
 SELLERFLEX_URL = "https://sellerflex.amazon.in/pick"
+AMAZON_DF_URL = "https://sellercentral.amazon.in/orders-v3/mfn/unshipped/easyship"
+FIRSTCRY_URL = "https://vendor.firstcry.com/"
+FLIPKART_URL = "https://seller.flipkart.com/index.html#dashboard/active-orders"
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 SERVICE_META = {
     "amazon": ("ehomekart AMS", "Phone Amazon Login", "Amazon"),
     "omsguru": ("OMSGuru", "Phone OMSGuru Login", "OMSGuru"),
     "sellerflex": ("Seller Flex QNMP", "Phone Seller Flex Login", "Seller Flex"),
+    "amazon_df": ("Amazon DF", "Phone Amazon DF Login", "Amazon DF"),
+    "firstcry": ("FirstCry Vendor", "Phone FirstCry Login", "FirstCry"),
+    "flipkart": ("Flipkart Seller", "Phone Flipkart Login", "Flipkart"),
 }
 
 
@@ -139,7 +153,11 @@ def _is_signin_url(url: str) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--service", choices=["amazon", "omsguru", "sellerflex"], default="amazon")
+    parser.add_argument(
+        "--service",
+        choices=["amazon", "omsguru", "sellerflex", "amazon_df", "firstcry", "flipkart"],
+        default="amazon",
+    )
     args = parser.parse_args()
     service = args.service
 
@@ -174,6 +192,12 @@ def main() -> None:
         start_url, obj_name, dom_filter = OMSGURU_URL, OMS_OBJECT_NAME, "omsguru"
     elif service == "sellerflex":
         start_url, obj_name, dom_filter = SELLERFLEX_URL, SELLERFLEX_OBJECT_NAME, "amazon."
+    elif service == "amazon_df":
+        start_url, obj_name, dom_filter = AMAZON_DF_URL, AMAZON_DF_OBJECT_NAME, "amazon."
+    elif service == "firstcry":
+        start_url, obj_name, dom_filter = FIRSTCRY_URL, FIRSTCRY_OBJECT_NAME, "firstcry"
+    elif service == "flipkart":
+        start_url, obj_name, dom_filter = FLIPKART_URL, FLIPKART_OBJECT_NAME, "flipkart"
     else:
         start_url, obj_name, dom_filter = ADS_URL, OBJECT_NAME, "amazon."
 
@@ -225,6 +249,32 @@ def main() -> None:
                         if has_pick_ui:
                             page.wait_for_timeout(2000)
                             break
+                elif service == "amazon_df":
+                    if (
+                        ("sellercentral.amazon.in" in cur or "vendorcentral.amazon.in" in cur)
+                        and not _is_signin_url(cur)
+                        and page.locator("input[type='password']").count() == 0
+                    ):
+                        page.wait_for_timeout(2000)
+                        break
+                elif service == "firstcry":
+                    if (
+                        "firstcry.com" in cur
+                        and not _is_signin_url(cur)
+                        and "login" not in cur
+                        and page.locator("input[type='password']").count() == 0
+                    ):
+                        page.wait_for_timeout(2000)
+                        break
+                elif service == "flipkart":
+                    if (
+                        "seller.flipkart.com" in cur
+                        and not _is_signin_url(cur)
+                        and "login" not in cur
+                        and page.locator("input[type='password']").count() == 0
+                    ):
+                        page.wait_for_timeout(2000)
+                        break
                 else:
                     if "advertising.amazon.in/campaign-manager" in cur and not _is_signin_url(cur):
                         if page.locator('button:has-text("Filter by")').count() > 0:

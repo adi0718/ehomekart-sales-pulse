@@ -1,0 +1,458 @@
+"""
+portal_oms_audit.py - Independent read-only Platform Truth vs. OMSGuru audit.
+
+Principle:
+  "Platforms showing an order unprocessed is the real truth > OMS showing whatever."
+
+Checks live unprocessed/unshipped orders directly on each marketplace portal
+whose session exists in Supabase Storage (`bot-sessions/*.json`):
+  - Seller Flex (`sellerflex_session_slim.json`)
+  - Amazon DF (`amazon_df_session_slim.json`)
+  - FirstCry (`firstcry_session_slim.json`)
+  - Flipkart (`flipkart_session_slim.json`)
+
+Strictly read-only (zero pack/dispatch/accept clicks). Compares live portal truth
+against OMSGuru `kpi_oms_new.json` + today's `TO_PRINT/` & `PRINTED/` PDFs, saves
+`bot-sessions/portal_oms_audit.json`, and raises a single clear `portal_oms_mismatch`
+alert (+ ntfy) ONLY when a real unshipped portal order is missing from OMSGuru/Drive.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from typing import Any
+
+from playwright.sync_api import sync_playwright
+
+SCRAPER_DIR = Path(__file__).resolve().parent
+if str(SCRAPER_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRAPER_DIR))
+
+from amazon_session_store import (
+    AMAZON_DF_OBJECT_NAME,
+    BUCKET_NAME,
+    FIRSTCRY_OBJECT_NAME,
+    FLIPKART_OBJECT_NAME,
+    KPI_OMS_OBJECT,
+    SELLERFLEX_OBJECT_NAME,
+    _get_supabase_client,
+    close_portal_context,
+    load_office_env,
+    open_portal_context,
+)
+from notify_ntfy import send_ntfy_card
+from ops_journal import record_attention, resolve_attention
+
+IST = timezone(timedelta(hours=5, minutes=30))
+AUDIT_OBJECT_NAME = "portal_oms_audit.json"
+
+PORTAL_URLS = {
+    "flex": "https://sellerflex.amazon.in/pick",
+    "df": "https://sellercentral.amazon.in/orders-v3/mfn/unshipped/easyship",
+    "fc": "https://vendor.firstcry.com/",
+    "flipkart": "https://seller.flipkart.com/index.html#dashboard/active-orders",
+}
+
+_RE_AMZ_OID = re.compile(r"\b(\d{3}-\d{7}-\d{7})\b")
+_RE_FK_OID = re.compile(r"\b(OD\d{14,22})\b", re.I)
+
+
+def _now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def _is_signin_url(url: str) -> bool:
+    u = (url or "").lower()
+    return any(tok in u for tok in ("/ap/signin", "/ap/mfa", "/ap/cvf", "/ap/challenge", "signin", "/login"))
+
+
+def _cloud_session_exists(client: Any, object_name: str) -> bool:
+    if client is None:
+        return False
+    try:
+        items = client.storage.from_(BUCKET_NAME).list(options={"search": object_name}) or []
+        return any(str(it.get("name") or "") == object_name for it in items)
+    except Exception:
+        return False
+
+
+def _read_oms_kpi_new(client: Any) -> dict[str, int]:
+    out = {"flex": 0, "df": 0, "fc": 0, "flipkart": 0}
+    if client is None:
+        return out
+    try:
+        raw = client.storage.from_(BUCKET_NAME).download(KPI_OMS_OBJECT)
+        data = (json.loads(raw.decode("utf-8")) or {}).get("data") or {}
+        for k in out:
+            out[k] = int(((data.get(k) or {}).get("total")) or 0)
+    except Exception:
+        pass
+    return out
+
+
+def _collect_printed_and_to_print_text(date_str: str) -> str:
+    """Concatenate PDF text from today's TO_PRINT and PRINTED folders so packed orders aren't flagged."""
+    from print_queue import DAILY_SLIPS_ROOT
+
+    day_dir = DAILY_SLIPS_ROOT / date_str
+    chunks: list[str] = []
+    try:
+        try:
+            import pymupdf as fitz  # type: ignore
+        except Exception:
+            import fitz  # type: ignore
+    except Exception:
+        return ""
+    for sub in ("TO_PRINT", "PRINTED"):
+        d = day_dir / sub
+        if not d.exists():
+            continue
+        for p in d.glob("*.pdf"):
+            try:
+                doc = fitz.open(str(p))
+                try:
+                    for pg in doc:
+                        chunks.append(pg.get_text("text") or "")
+                finally:
+                    doc.close()
+            except Exception:
+                continue
+    return "\n".join(chunks)
+
+
+def compare_portal_vs_oms(
+    portal_results: dict[str, dict[str, Any]],
+    oms_new_counts: dict[str, int],
+    *,
+    emitted_pdf_text: str = "",
+) -> list[dict[str, Any]]:
+    """Pure comparison helper: returns mismatch entries where Platform Truth shows unprocessed orders missing from OMS/Drive."""
+    mismatches: list[dict[str, Any]] = []
+    pdf_upper = (emitted_pdf_text or "").upper()
+    for ch in ("flex", "df", "fc", "flipkart"):
+        pr = portal_results.get(ch) or {}
+        if pr.get("status") != "ok":
+            continue
+        plat_cnt = int(pr.get("unshipped_count") or 0)
+        plat_oids = [str(x).strip() for x in (pr.get("order_ids") or []) if str(x).strip()]
+        oms_cnt = int(oms_new_counts.get(ch) or 0)
+        missing_oids = [oid for oid in plat_oids if oid.upper() not in pdf_upper]
+
+        if plat_cnt <= 0:
+            continue
+        # If platform shows specific unprinted orders and OMS shows fewer/0, flag mismatch!
+        if (plat_oids and missing_oids and oms_cnt < len(missing_oids)) or (not plat_oids and oms_cnt == 0):
+            mismatches.append(
+                {
+                    "channel": ch,
+                    "platform_unshipped": plat_cnt,
+                    "oms_new": oms_cnt,
+                    "missing_order_ids": missing_oids[:25],
+                    "portal_url": pr.get("portal_url") or PORTAL_URLS.get(ch, ""),
+                    "note": pr.get("note") or "",
+                }
+            )
+    return mismatches
+
+
+def _audit_sellerflex(p: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "status": "error",
+        "unshipped_count": 0,
+        "order_ids": [],
+        "portal_url": PORTAL_URLS["flex"],
+        "note": "",
+    }
+    b, c, _, pdir = open_portal_context(
+        p,
+        profile_name="sellerflex",
+        cloud_object_name=SELLERFLEX_OBJECT_NAME,
+        env_keys=("SELLERFLEX_SESSION_JSON",),
+        local_fallbacks=[SCRAPER_DIR / "sellerflex_session.json"],
+        tmp_out=SCRAPER_DIR / "_tmp_audit_sf.json",
+        domain_filter="amazon.",
+        headless=True,
+        ephemeral=(os.name != "nt"),
+    )
+    try:
+        pg = c.pages[0] if c.pages else c.new_page()
+        pg.goto("https://sellerflex.amazon.in/pick", wait_until="domcontentloaded", timeout=35000)
+        pg.wait_for_timeout(3000)
+        if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
+            out["status"] = "session_expired"
+            return out
+        body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+        m_new = re.search(r"New\s+orders?\s*\n?\s*(\d+)", body_txt, re.I)
+        m_asgn = re.search(r"Assigned\s+to\s+Picklist\s*\n?\s*(\d+)", body_txt, re.I)
+        m_miss = re.search(r"(\d+)\s+Missed", body_txt, re.I)
+        new_cnt = int(m_new.group(1)) if m_new else 0
+        asgn_cnt = int(m_asgn.group(1)) if m_asgn else 0
+        missed_cnt = int(m_miss.group(1)) if m_miss else 0
+        out["status"] = "ok"
+        out["unshipped_count"] = new_cnt + asgn_cnt
+        out["new_orders"] = new_cnt
+        out["assigned_picklist"] = asgn_cnt
+        out["missed_count"] = missed_cnt
+        out["note"] = f"New={new_cnt}, Assigned={asgn_cnt}" + (f", Missed={missed_cnt}" if missed_cnt else "")
+    except Exception as exc:
+        out["note"] = str(exc)[:200]
+    finally:
+        close_portal_context(b, c, profile_dir=pdir, persist_cloud=False)
+    return out
+
+
+def _audit_amazon_df(p: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "status": "error",
+        "unshipped_count": 0,
+        "order_ids": [],
+        "portal_url": PORTAL_URLS["df"],
+        "note": "",
+    }
+    b, c, _, pdir = open_portal_context(
+        p,
+        profile_name="amazon_df",
+        cloud_object_name=AMAZON_DF_OBJECT_NAME,
+        env_keys=("AMAZON_DF_SESSION_JSON",),
+        local_fallbacks=[SCRAPER_DIR / "amazon_df_session.json"],
+        tmp_out=SCRAPER_DIR / "_tmp_audit_df.json",
+        domain_filter="amazon.",
+        headless=True,
+        ephemeral=True,
+    )
+    try:
+        pg = c.pages[0] if c.pages else c.new_page()
+        pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=35000)
+        pg.wait_for_timeout(4000)
+        if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
+            out["status"] = "session_expired"
+            return out
+        body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+        oids = sorted(set(_RE_AMZ_OID.findall(body_txt)))
+        m_unship = re.search(r"Unshipped\s*\(\s*(\d+)\s*\)", body_txt, re.I)
+        unship_cnt = int(m_unship.group(1)) if m_unship else len(oids)
+        out["status"] = "ok"
+        out["unshipped_count"] = max(unship_cnt, len(oids))
+        out["order_ids"] = oids[:50]
+        out["note"] = f"Unshipped={out['unshipped_count']}"
+    except Exception as exc:
+        out["note"] = str(exc)[:200]
+    finally:
+        close_portal_context(b, c, profile_dir=pdir, persist_cloud=False)
+    return out
+
+
+def _audit_firstcry(p: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "status": "error",
+        "unshipped_count": 0,
+        "order_ids": [],
+        "portal_url": PORTAL_URLS["fc"],
+        "note": "",
+    }
+    b, c, _, pdir = open_portal_context(
+        p,
+        profile_name="firstcry",
+        cloud_object_name=FIRSTCRY_OBJECT_NAME,
+        env_keys=("FIRSTCRY_SESSION_JSON",),
+        local_fallbacks=[SCRAPER_DIR / "firstcry_session.json"],
+        tmp_out=SCRAPER_DIR / "_tmp_audit_fc.json",
+        domain_filter="firstcry",
+        headless=True,
+        ephemeral=True,
+    )
+    try:
+        pg = c.pages[0] if c.pages else c.new_page()
+        pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
+        pg.wait_for_timeout(3500)
+        if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
+            out["status"] = "session_expired"
+            return out
+        body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+        m_pend = re.search(r"(?:Pending|New)\s+Orders?\s*[:\-]?\s*(\d+)", body_txt, re.I)
+        cnt = int(m_pend.group(1)) if m_pend else 0
+        out["status"] = "ok"
+        out["unshipped_count"] = cnt
+        out["note"] = f"Pending={cnt}"
+    except Exception as exc:
+        out["note"] = str(exc)[:200]
+    finally:
+        close_portal_context(b, c, profile_dir=pdir, persist_cloud=False)
+    return out
+
+
+def _audit_flipkart(p: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "status": "error",
+        "unshipped_count": 0,
+        "order_ids": [],
+        "portal_url": PORTAL_URLS["flipkart"],
+        "note": "",
+    }
+    b, c, _, pdir = open_portal_context(
+        p,
+        profile_name="flipkart",
+        cloud_object_name=FLIPKART_OBJECT_NAME,
+        env_keys=("FLIPKART_SESSION_JSON",),
+        local_fallbacks=[SCRAPER_DIR / "flipkart_session.json"],
+        tmp_out=SCRAPER_DIR / "_tmp_audit_fk.json",
+        domain_filter="flipkart",
+        headless=True,
+        ephemeral=(os.name != "nt"),
+    )
+    try:
+        pg = c.pages[0] if c.pages else c.new_page()
+        pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
+        pg.wait_for_timeout(4500)
+        if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
+            out["status"] = "session_expired"
+            return out
+        body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+        oids = sorted({m.upper() for m in _RE_FK_OID.findall(body_txt)})
+        m_pend = re.search(r"Pending\s+Labels?\s*\n?\s*(\d+)|To\s+Pack\s*\n?\s*(\d+)", body_txt, re.I)
+        cnt = int((m_pend.group(1) or m_pend.group(2)) if m_pend else len(oids))
+        out["status"] = "ok"
+        out["unshipped_count"] = cnt
+        out["order_ids"] = oids[:50]
+        out["note"] = f"Pending={cnt}"
+    except Exception as exc:
+        out["note"] = str(exc)[:200]
+    finally:
+        close_portal_context(b, c, profile_dir=pdir, persist_cloud=False)
+    return out
+
+
+def run_portal_oms_audit(*, channels: list[str] | None = None, notify: bool = True) -> dict[str, Any]:
+    """Run independent read-only portal audit across configured channels and upload snapshot."""
+    load_office_env()
+    sb = _get_supabase_client()
+    now_dt = _now_ist()
+    date_str = now_dt.strftime("%Y-%m-%d")
+    wanted = [c.strip().lower() for c in (channels or ["flex", "df", "fc", "flipkart"]) if c.strip()]
+    oms_new = _read_oms_kpi_new(sb)
+    pdf_txt = _collect_printed_and_to_print_text(date_str)
+
+    session_objs = {
+        "flex": SELLERFLEX_OBJECT_NAME,
+        "df": AMAZON_DF_OBJECT_NAME,
+        "fc": FIRSTCRY_OBJECT_NAME,
+        "flipkart": FLIPKART_OBJECT_NAME,
+    }
+    fns = {
+        "flex": _audit_sellerflex,
+        "df": _audit_amazon_df,
+        "fc": _audit_firstcry,
+        "flipkart": _audit_flipkart,
+    }
+
+    portal_results: dict[str, dict[str, Any]] = {}
+    with sync_playwright() as p:
+        for ch in wanted:
+            if ch not in fns:
+                continue
+            obj = session_objs[ch]
+            has_local_prof = (ch in ("flex", "flipkart")) and os.name == "nt"
+            if not has_local_prof and not _cloud_session_exists(sb, obj):
+                portal_results[ch] = {
+                    "status": "not_configured",
+                    "unshipped_count": 0,
+                    "order_ids": [],
+                    "portal_url": PORTAL_URLS.get(ch, ""),
+                    "note": f"Upload session via Re-Login ({obj})",
+                }
+                continue
+            portal_results[ch] = fns[ch](p)
+
+    mismatches = compare_portal_vs_oms(portal_results, oms_new, emitted_pdf_text=pdf_txt)
+    mismatch_chs = {m["channel"] for m in mismatches}
+
+    # Auto-resolve cleared portal_oms_mismatch cards; record open card on active mismatches
+    for ch in wanted:
+        pr = portal_results.get(ch) or {}
+        if pr.get("status") == "ok" and ch not in mismatch_chs:
+            resolve_attention(channel=ch, kinds=("portal_oms_mismatch",), resolved_by="auto_resolved:portal_audit")
+        elif pr.get("status") == "session_expired":
+            record_attention(
+                "session_expired",
+                channel=ch,
+                summary=f"{ch.upper()} portal session expired during independent audit. Re-login to resume checks.",
+                status="open",
+            )
+
+    for mm in mismatches:
+        ch = mm["channel"]
+        oid_txt = ", ".join(mm["missing_order_ids"][:5])
+        summary = (
+            f"PORTAL TRUTH: {ch.upper()} shows {mm['platform_unshipped']} unprocessed order(s) "
+            f"while OMSGuru New={mm['oms_new']}"
+            + (f" ({oid_txt})" if oid_txt else "")
+        )
+        record_attention(
+            "portal_oms_mismatch",
+            channel=ch,
+            summary=summary[:450],
+            details={
+                "platform_unshipped": mm["platform_unshipped"],
+                "oms_new": mm["oms_new"],
+                "order_ids": mm["missing_order_ids"],
+                "portal_url": mm["portal_url"],
+            },
+            status="open",
+        )
+        if notify:
+            try:
+                send_ntfy_card(
+                    title=f"Portal Audit Mismatch: {ch.upper()}",
+                    subtitle=summary[:220],
+                    status="error",
+                    level="alert",
+                    priority="high",
+                    metrics=[
+                        ("Portal", str(mm["platform_unshipped"])),
+                        ("OMS New", str(mm["oms_new"])),
+                    ],
+                    rows=[("Action", "Check Portal", oid_txt or "Click Fetch New Orders in OMSGuru")],
+                    click_url=mm["portal_url"] or "https://ehomekart-sales-pulse.vercel.app/",
+                    dedupe_key=f"portal_audit|{ch}|{','.join(mm['missing_order_ids'][:3]) or mm['platform_unshipped']}",
+                    dedupe_sec=1800,
+                )
+            except Exception:
+                pass
+
+    report = {
+        "updated_at": now_dt.isoformat(),
+        "date_ist": date_str,
+        "portals": portal_results,
+        "oms_new": oms_new,
+        "mismatches": mismatches,
+    }
+    if sb is not None:
+        try:
+            sb.storage.from_(BUCKET_NAME).upload(
+                AUDIT_OBJECT_NAME,
+                json.dumps(report, indent=2).encode("utf-8"),
+                {"content-type": "application/json", "x-upsert": "true"},
+            )
+        except Exception as exc:
+            print(f"[portal_oms_audit] upload skipped ({exc})", flush=True)
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Independent read-only Platform Truth vs. OMSGuru audit.")
+    parser.add_argument("--channels", default="flex,df,fc,flipkart", help="Comma-separated channels to audit")
+    parser.add_argument("--no-notify", action="store_true", help="Suppress ntfy notifications")
+    args = parser.parse_args()
+    chs = [c.strip().lower() for c in args.channels.split(",") if c.strip()]
+    rep = run_portal_oms_audit(channels=chs, notify=not args.no_notify)
+    print(json.dumps(rep, indent=2))
+
+
+if __name__ == "__main__":
+    main()

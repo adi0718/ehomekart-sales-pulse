@@ -455,6 +455,46 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
     params_fast = job.get("params") if isinstance(job.get("params"), dict) else {}
 
     # Fast-path for local Print Queue filesystem actions & platform fallback (zero Chrome launch)
+    if jtype_fast == "scan" and jch_fast == "portal_audit":
+        _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+        run_id = _create_run_row(client, job, host)
+        final_st = "error"
+        err_msg = ""
+        aud_res: dict[str, Any] = {}
+        try:
+            from portal_oms_audit import run_portal_oms_audit
+            chs = params_fast.get("channels") if isinstance(params_fast.get("channels"), list) else None
+            aud_res = run_portal_oms_audit(channels=chs, notify=not bool(params_fast.get("no_notify", False)))
+            final_st = "ok"
+            with _LOG_LOCK:
+                print(
+                    f"[ops_worker:{host}] portal_audit #{job_id} OK: mismatches={len(aud_res.get('mismatches') or [])}",
+                    flush=True,
+                )
+        except Exception as exc:
+            err_msg = str(exc)[:400]
+            with _LOG_LOCK:
+                print(f"[ops_worker:{host}] portal_audit #{job_id} ERROR: {err_msg}", flush=True)
+        now_done = _now_iso()
+        if run_id is not None:
+            _update_run_row(
+                client,
+                run_id,
+                {
+                    "status": final_st,
+                    "current_step": f"audited ({len(aud_res.get('mismatches') or [])} mismatch)",
+                    "error_summary": err_msg,
+                    "progress_json": aud_res,
+                    "finished_at": now_done,
+                    "heartbeat_at": now_done,
+                },
+            )
+        try:
+            client.table("ops_jobs").update({"status": final_st, "finished_at": now_done}).eq("id", job_id).execute()
+        except Exception:
+            pass
+        return
+
     if jtype_fast == "scan" and jch_fast == "platform_fallback":
         _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
         run_id = _create_run_row(client, job, host)
@@ -1385,6 +1425,30 @@ def _planner_tick(client: Any, host: str) -> None:
     except Exception as exc:
         if "23505" not in str(exc):
             print(f"[planner:{host}] auto-retry check skipped ({exc})", flush=True)
+
+    # 8) Independent read-only Platform Truth vs. OMSGuru audit every 20m (08:00-22:00 IST, skipped when pick/process active)
+    if 8 <= now_ist_dt.hour < 22 and not active_dispatch_exists:
+        try:
+            audit_bucket = int(now_utc.timestamp() // (20 * 60))
+            audit_slot_key = f"portal_audit|{today_str}|{audit_bucket}"
+            inserted_aud = _try_insert_slot_job(
+                client,
+                {
+                    "type": "scan",
+                    "channel": "portal_audit",
+                    "params": {},
+                    "source": "schedule",
+                    "priority": 18,
+                    "status": "queued",
+                    "slot_key": audit_slot_key,
+                    "requested_by": f"planner:{host}",
+                },
+            )
+            if inserted_aud:
+                print(f"[planner:{host}] Enqueued independent portal audit {audit_slot_key}", flush=True)
+        except Exception as exc:
+            if "23505" not in str(exc):
+                print(f"[planner:{host}] portal audit enqueue skipped ({exc})", flush=True)
 
     # 7) Scheduled Amazon Ads: 00:01 IST reset + 30-min boost/portfolio (:17 and :47 IST, skipping 00:17)
     try:

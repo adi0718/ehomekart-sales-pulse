@@ -13,7 +13,13 @@ import {
 import { supabase } from '../lib/supabase';
 import type { AdsBudgetLog } from '../types';
 
-export type PortalReloginTarget = 'amazon' | 'sellerflex' | 'omsguru';
+export type PortalReloginTarget =
+  | 'amazon'
+  | 'sellerflex'
+  | 'amazon_df'
+  | 'firstcry'
+  | 'flipkart'
+  | 'omsguru';
 
 interface AmazonSessionModalProps {
   open: boolean;
@@ -241,7 +247,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
             <div>
               <h3 className="text-sm font-bold text-slate-900">Remote Re-Login (Phone &amp; Web)</h3>
               <p className="text-[11px] text-slate-500">
-                Refresh Amazon, Seller Flex or OMSGuru from phone or desktop browser
+                Save or refresh credentials for all channels (separate DF &amp; FirstCry logins)
               </p>
             </div>
           </div>
@@ -273,6 +279,33 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               }`}
             >
               Seller Flex
+            </button>
+            <button
+              type="button"
+              onClick={() => setService('amazon_df')}
+              className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
+                service === 'amazon_df' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-700'
+              }`}
+            >
+              Amazon DF
+            </button>
+            <button
+              type="button"
+              onClick={() => setService('firstcry')}
+              className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
+                service === 'firstcry' ? 'bg-pink-600 text-white shadow-2xs' : 'text-slate-700'
+              }`}
+            >
+              FirstCry
+            </button>
+            <button
+              type="button"
+              onClick={() => setService('flipkart')}
+              className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
+                service === 'flipkart' ? 'bg-amber-600 text-white shadow-2xs' : 'text-slate-700'
+              }`}
+            >
+              Flipkart
             </button>
             <button
               type="button"
