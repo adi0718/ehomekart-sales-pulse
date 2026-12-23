@@ -79,20 +79,40 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
 
     now = _now_ist()
     since_iso = (now - timedelta(days=3)).astimezone(timezone.utc).isoformat()
+    sla_since_iso = (now - timedelta(days=2)).astimezone(timezone.utc).isoformat()
     try:
-        res = (
+        cols = (
+            "channel_order_id,channel_sub_order_id,channel_name,listing_sku_code,product_sku_code,"
+            "channel_sku_raw,product_name,qty,selling_price_per_item,order_type,order_status,"
+            "order_date,sla_date,total,invoice_number,shipment_tracker,buyer_city,buyer_state"
+        )
+        # Fetch both recent orders (last 3 days) AND older open orders whose CPT/SLA is still active
+        res_recent = (
             sb.table("oms_orders")
-            .select(
-                "channel_order_id,channel_sub_order_id,channel_name,listing_sku_code,product_sku_code,"
-                "channel_sku_raw,product_name,qty,selling_price_per_item,order_type,order_status,"
-                "order_date,sla_date,total,invoice_number,shipment_tracker,buyer_city,buyer_state"
-            )
+            .select(cols)
             .gte("order_date", since_iso)
             .order("order_date", desc=True)
-            .limit(400)
+            .limit(1000)
             .execute()
         )
-        rows = res.data or []
+        res_sla = (
+            sb.table("oms_orders")
+            .select(cols)
+            .gte("sla_date", sla_since_iso)
+            .lt("order_date", since_iso)
+            .order("sla_date", desc=False)
+            .limit(500)
+            .execute()
+        )
+        seen_sub: set[str] = set()
+        rows = []
+        for r in (res_sla.data or []) + (res_recent.data or []):
+            sid = str(r.get("channel_sub_order_id") or r.get("channel_order_id") or "")
+            if sid and sid in seen_sub:
+                continue
+            if sid:
+                seen_sub.add(sid)
+            rows.append(r)
     except Exception as exc:
         return {"ok": False, "reason": str(exc)[:200], "orders": []}
 
