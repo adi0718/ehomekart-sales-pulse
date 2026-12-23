@@ -284,13 +284,16 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
         pg = c.pages[0] if c.pages else c.new_page()
         pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(3500)
+        relogin_note = ""
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
-            relogin_ok, _ = try_auto_relogin(pg, "firstcry")
+            relogin_ok, relogin_reason = try_auto_relogin(pg, "firstcry")
+            relogin_note = f"relogin={relogin_reason}"
             if relogin_ok:
                 pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
                 pg.wait_for_timeout(3500)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             out["status"] = "session_expired"
+            out["note"] = f"url={pg.url[:100]} {relogin_note}".strip()
             return out
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
         m_pend = re.search(r"(?:Pending|New)\s+Orders?\s*[:\-]?\s*(\d+)", body_txt, re.I)
