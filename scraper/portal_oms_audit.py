@@ -162,13 +162,75 @@ def compare_portal_vs_oms(
     return mismatches
 
 
+def _parse_flex_today_slots(pg: Any) -> list[dict[str, Any]]:
+    """Parse Seller Flex 'Your orders for today' table rows into structured slot dicts."""
+    try:
+        rows = pg.evaluate(
+            """() => {
+                const tables = [...document.querySelectorAll('table')];
+                for (const t of tables) {
+                    const hdr = (t.querySelector('thead')?.innerText || t.innerText || '').toLowerCase();
+                    if (!hdr.includes('shipout time') || !hdr.includes('assigned to picklist')) continue;
+                    const bodyRows = [...t.querySelectorAll('tbody tr')];
+                    return bodyRows.map(tr => [...tr.querySelectorAll('td')].map(td => (td.innerText || '').trim()));
+                }
+                return [];
+            }"""
+        )
+    except Exception:
+        return []
+
+    def _first_int(cell: str) -> int:
+        m = re.search(r"(\d+)", cell or "")
+        return int(m.group(1)) if m else 0
+
+    slots: list[dict[str, Any]] = []
+    for cols in rows or []:
+        if not isinstance(cols, list) or len(cols) < 8:
+            continue
+        raw_slot = cols[0].replace("\r", " ")
+        m_time = re.search(r"(\d{1,2}:\d{2}\s*(?:AM|PM))", raw_slot, re.I)
+        if not m_time:
+            continue
+        slot_label = re.sub(r"\s+", " ", m_time.group(1).upper()).strip()
+        is_missed = bool(re.search(r"\bmissed\b", raw_slot, re.I))
+        m_cd = re.search(r"(\d+\s*hr\s*\d+\s*m|\d+\s*m)", raw_slot, re.I)
+        countdown = m_cd.group(1).strip() if m_cd else ("Missed" if is_missed else "")
+        pending = _first_int(cols[1])
+        new_cnt = _first_int(cols[2])
+        assigned = _first_int(cols[3])
+        sidelined = _first_int(cols[4])
+        packed = _first_int(cols[5])
+        shipped = _first_int(cols[6])
+        cancelled = _first_int(cols[7])
+        total = _first_int(cols[8]) if len(cols) >= 9 else (pending + new_cnt + assigned + sidelined + packed + shipped + cancelled)
+        slots.append(
+            {
+                "slot": slot_label,
+                "countdown": countdown,
+                "missed": is_missed,
+                "pending": pending,
+                "new": new_cnt,
+                "assigned": assigned,
+                "sidelined": sidelined,
+                "packed": packed,
+                "shipped": shipped,
+                "cancelled": cancelled,
+                "total": total,
+            }
+        )
+    return slots
+
+
 def _audit_sellerflex(p: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
         "unshipped_count": 0,
         "order_ids": [],
+        "slots": [],
         "portal_url": PORTAL_URLS["flex"],
         "note": "",
+        "updated_at": _now_ist().isoformat(),
     }
     b, c, _, pdir = open_portal_context(
         p,
@@ -188,6 +250,13 @@ def _audit_sellerflex(p: Any) -> dict[str, Any]:
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             out["status"] = "session_expired"
             return out
+        slots = _parse_flex_today_slots(pg)
+        if not slots:
+            # Dashboard home page always hosts 'Your orders for today' table on Seller Flex.
+            pg.goto("https://sellerflex.amazon.in/", wait_until="domcontentloaded", timeout=35000)
+            pg.wait_for_timeout(3000)
+            if not (_is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0):
+                slots = _parse_flex_today_slots(pg)
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
         m_new = re.search(r"New\s+orders?\s*\n?\s*(\d+)", body_txt, re.I)
         m_asgn = re.search(r"Assigned\s+to\s+Picklist\s*\n?\s*(\d+)", body_txt, re.I)
@@ -195,7 +264,12 @@ def _audit_sellerflex(p: Any) -> dict[str, Any]:
         new_cnt = int(m_new.group(1)) if m_new else 0
         asgn_cnt = int(m_asgn.group(1)) if m_asgn else 0
         missed_cnt = int(m_miss.group(1)) if m_miss else 0
+        if slots:
+            new_cnt = max(new_cnt, sum(s["new"] + s["pending"] for s in slots))
+            asgn_cnt = max(asgn_cnt, sum(s["assigned"] for s in slots))
+            missed_cnt = max(missed_cnt, sum(1 for s in slots if s["missed"]))
         out["status"] = "ok"
+        out["slots"] = slots
         out["unshipped_count"] = new_cnt + asgn_cnt
         out["new_orders"] = new_cnt
         out["assigned_picklist"] = asgn_cnt
@@ -212,9 +286,11 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
         "unshipped_count": 0,
+        "due_today": 0,
         "order_ids": [],
         "portal_url": PORTAL_URLS["df"],
         "note": "",
+        "updated_at": _now_ist().isoformat(),
     }
     b, c, _, pdir = open_portal_context(
         p,
@@ -240,13 +316,61 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
             out["status"] = "session_expired"
             return out
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
-        oids = sorted(set(_RE_AMZ_OID.findall(body_txt)))
         m_unship = re.search(r"Unshipped\s*\(\s*(\d+)\s*\)", body_txt, re.I)
-        unship_cnt = int(m_unship.group(1)) if m_unship else len(oids)
+        total_unship = int(m_unship.group(1)) if m_unship else len(set(_RE_AMZ_OID.findall(body_txt)))
+
+        # Try filtering "Shipments due by" -> "Today" to read New Orders due today.
+        filtered_today = False
+        try:
+            # Case 1: native <select> labeled or containing "Today"
+            sels = pg.locator("select")
+            for i in range(sels.count()):
+                el = sels.nth(i)
+                if not el.is_visible():
+                    continue
+                opts = el.locator("option").all_inner_texts()
+                for idx, txt in enumerate(opts):
+                    if re.search(r"^\s*today\s*$", txt, re.I):
+                        el.select_option(index=idx, timeout=4000)
+                        filtered_today = True
+                        break
+                if filtered_today:
+                    break
+            # Case 2: custom dropdown near "Shipments due by"
+            if not filtered_today:
+                due_btn = pg.locator("text=/Shipments\\s+due\\s+by/i").first
+                if due_btn.count() > 0 and due_btn.is_visible():
+                    dd = pg.locator(
+                        "button:has-text('All'), button:has-text('Select'), [role='button']:has-text('All')"
+                    ).first
+                    if dd.count() > 0 and dd.is_visible():
+                        dd.click(timeout=4000)
+                        pg.wait_for_timeout(500)
+                        opt_today = pg.locator("[role='option']:has-text('Today'), li:has-text('Today'), a:has-text('Today')").first
+                        if opt_today.count() > 0 and opt_today.is_visible():
+                            opt_today.click(timeout=4000)
+                            filtered_today = True
+            if filtered_today:
+                pg.wait_for_timeout(2500)
+                body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+        except Exception:
+            pass
+
+        oids = sorted(set(_RE_AMZ_OID.findall(body_txt)))
+        m_unship_after = re.search(r"Unshipped\s*\(\s*(\d+)\s*\)", body_txt, re.I)
+        due_today_cnt = int(m_unship_after.group(1)) if m_unship_after else len(oids)
+        if not filtered_today:
+            # Conservative fallback: only count orders visibly labeled with today's date/NEW if filter wasn't matched.
+            m_new_today = re.search(r"(\d+)\s+NEW\s+ORDERS?\s+are\s+pending", body_txt, re.I)
+            due_today_cnt = int(m_new_today.group(1)) if m_new_today else 0
+
         out["status"] = "ok"
-        out["unshipped_count"] = max(unship_cnt, len(oids))
+        out["unshipped_count"] = due_today_cnt if filtered_today else total_unship
+        out["total_unshipped"] = total_unship
+        out["due_today"] = due_today_cnt
+        out["filtered_today"] = filtered_today
         out["order_ids"] = oids[:50]
-        out["note"] = f"Unshipped={out['unshipped_count']}"
+        out["note"] = f"DueToday={due_today_cnt}, Unshipped={total_unship}" + ("" if filtered_today else " (filter=fallback)")
     except Exception as exc:
         out["note"] = str(exc)[:200]
     finally:
@@ -357,11 +481,15 @@ def _audit_flipkart(p: Any) -> dict[str, Any]:
         m_acc = re.search(r"(\d+)\s*\n+\s*To\s+Accept\b", body_txt, re.I)
         m_pack = re.search(r"(\d+)\s*\n+\s*To\s+Pack\b", body_txt, re.I)
         m_disp = re.search(r"(\d+)\s*\n+\s*To\s+Dispatch\b", body_txt, re.I)
+        out["updated_at"] = _now_ist().isoformat()
         if m_acc or m_pack:
             to_acc = int(m_acc.group(1)) if m_acc else 0
             to_pack = int(m_pack.group(1)) if m_pack else 0
             to_disp = int(m_disp.group(1)) if m_disp else 0
             out["status"] = "ok"
+            out["to_accept"] = to_acc
+            out["to_pack"] = to_pack
+            out["to_dispatch"] = to_disp
             out["unshipped_count"] = to_acc + to_pack
             out["order_ids"] = []
             out["note"] = f"ToAccept={to_acc}, ToPack={to_pack}, ToDispatch={to_disp}"

@@ -278,6 +278,47 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [opsSchedules, setOpsSchedules] = useState<OpsScheduleRow[]>([]);
   const [lastOrderSyncAt, setLastOrderSyncAt] = useState<string | null>(null);
   const [syncOkByChannel, setSyncOkByChannel] = useState<Record<string, string | null>>({});
+  const [portalAudit, setPortalAudit] = useState<{
+    updated_at?: string | null;
+    portals?: {
+      flex?: {
+        status?: string;
+        updated_at?: string;
+        note?: string;
+        slots?: Array<{
+          slot: string;
+          countdown?: string;
+          missed?: boolean;
+          pending?: number;
+          new?: number;
+          assigned?: number;
+          sidelined?: number;
+          packed?: number;
+          shipped?: number;
+          cancelled?: number;
+          total?: number;
+        }>;
+      };
+      df?: {
+        status?: string;
+        updated_at?: string;
+        due_today?: number;
+        total_unshipped?: number;
+        unshipped_count?: number;
+        filtered_today?: boolean;
+        note?: string;
+      };
+      flipkart?: {
+        status?: string;
+        updated_at?: string;
+        to_accept?: number;
+        to_pack?: number;
+        to_dispatch?: number;
+        unshipped_count?: number;
+        note?: string;
+      };
+    };
+  } | null>(null);
   const [realtimeStatus, setRealtimeStatus] = useState<string>('SUBSCRIBED');
   const [opsSnapshotStatus, setOpsSnapshotStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [opsSnapshotError, setOpsSnapshotError] = useState<string | null>(null);
@@ -316,9 +357,24 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     }
   }, [isDemoMode, session]);
 
+  const loadPortalAudit = useCallback(async () => {
+    if (isDemoMode || !session?.access_token) return;
+    try {
+      const resp = await fetch('/api/order-actions?portal_audit=1', {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data?.audit) setPortalAudit(data.audit);
+    } catch {
+      // ignore blip
+    }
+  }, [isDemoMode, session]);
+
   useEffect(() => {
     loadConfig();
-  }, [loadConfig]);
+    loadPortalAudit();
+  }, [loadConfig, loadPortalAudit]);
 
   useEffect(() => {
     const id = setInterval(() => setNowTickMs(Date.now()), 15000);
@@ -387,6 +443,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           );
           if (row.status === 'ok' || row.status === 'partial' || row.status === 'error') {
             if (saveInFlightRef.current === 0) loadConfig();
+            if (row.channel === 'portal_audit' || row.job_type === 'sync') loadPortalAudit();
             onRefreshLogs();
             if (row.job_type === 'sync') {
               fetchLatestOrderSyncTime().then((ts) => {
@@ -489,7 +546,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       document.removeEventListener('visibilitychange', onVisChange);
       supabase?.removeChannel(channel);
     };
-  }, [isDemoMode, session, loadConfig, onRefreshLogs]);
+  }, [isDemoMode, session, loadConfig, loadPortalAudit, onRefreshLogs]);
 
   const latestLogId = logs[0]?.id || 0;
   useEffect(() => {
@@ -1372,6 +1429,105 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                       </div>
                     </div>
                   )}
+
+                  {/* Flex Portal Truth table (live from sellerflex.amazon.in) */}
+                  {meta.key === 'flex' && Array.isArray(portalAudit?.portals?.flex?.slots) && portalAudit.portals.flex.slots.length > 0 && (
+                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 overflow-hidden text-[10px] font-mono-num">
+                      <div className="flex items-center justify-between px-1.5 py-0.5 bg-indigo-100/70 border-b border-indigo-200 font-sans">
+                        <span className="text-[9.5px] font-bold text-indigo-950 uppercase tracking-wide">
+                          Flex Portal Truth
+                        </span>
+                        <span className="text-[9.5px] text-indigo-700 font-mono-num">
+                          {formatIstTime(portalAudit.portals.flex.updated_at || portalAudit.updated_at || '')}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-[minmax(0,1.4fr)_repeat(4,minmax(0,0.68fr))] px-1.5 py-0.5 bg-white/70 text-[9px] font-sans font-semibold text-slate-500 border-b border-indigo-100">
+                        <span>CPT</span>
+                        <span className="text-right">New</span>
+                        <span className="text-right">Asg</span>
+                        <span className="text-right">P/S</span>
+                        <span className="text-right">Tot</span>
+                      </div>
+                      <div className="divide-y divide-indigo-100/80 bg-white/60">
+                        {portalAudit.portals.flex.slots.map((sl) => {
+                          const newCnt = (sl.new || 0) + (sl.pending || 0);
+                          const asgCnt = sl.assigned || 0;
+                          const doneCnt = (sl.packed || 0) + (sl.shipped || 0);
+                          const isRed = Boolean(sl.missed) || newCnt > 0;
+                          const isAmber = !isRed && asgCnt > 0;
+                          return (
+                            <div
+                              key={sl.slot}
+                              className={`grid grid-cols-[minmax(0,1.4fr)_repeat(4,minmax(0,0.68fr))] px-1.5 py-0.5 items-center ${
+                                isRed
+                                  ? 'bg-rose-50 text-rose-800 font-bold'
+                                  : isAmber
+                                  ? 'bg-amber-50 text-amber-800 font-bold'
+                                  : 'text-slate-700'
+                              }`}
+                            >
+                              <span className="font-sans truncate pr-1">
+                                {sl.slot}
+                                {sl.missed ? ' · Missed' : ''}
+                              </span>
+                              <span className="text-right">{newCnt}</span>
+                              <span className="text-right">{asgCnt}</span>
+                              <span className="text-right text-emerald-700 font-normal">{doneCnt}</span>
+                              <span className="text-right font-semibold">{sl.total || 0}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* DF & Flipkart Portal Truth compact summary */}
+                  {meta.key === 'df' && portalAudit?.portals?.df?.status === 'ok' && (() => {
+                    const df = portalAudit.portals.df;
+                    const dueToday = df.due_today ?? 0;
+                    const totalUnship = df.total_unshipped ?? df.unshipped_count ?? 0;
+                    const isAlert = dueToday > 0;
+                    return (
+                      <div
+                        className={`rounded-lg border px-2 py-1 text-[10px] font-mono-num flex items-center justify-between gap-1.5 ${
+                          isAlert
+                            ? 'border-rose-300 bg-rose-50 text-rose-800 font-bold'
+                            : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                        }`}
+                      >
+                        <span className="font-sans font-semibold truncate">
+                          Portal: Today <b>{dueToday}</b> · All {totalUnship}
+                        </span>
+                        <span className="text-[9.5px] opacity-75 shrink-0">
+                          {formatIstTime(df.updated_at || portalAudit.updated_at || '')}
+                        </span>
+                      </div>
+                    );
+                  })()}
+
+                  {meta.key === 'flipkart' && portalAudit?.portals?.flipkart?.status === 'ok' && (() => {
+                    const fk = portalAudit.portals.flipkart;
+                    const toAcc = fk.to_accept ?? 0;
+                    const toPack = fk.to_pack ?? 0;
+                    const toDisp = fk.to_dispatch ?? 0;
+                    const isAlert = toAcc > 0 || toPack > 0;
+                    return (
+                      <div
+                        className={`rounded-lg border px-2 py-1 text-[10px] font-mono-num flex items-center justify-between gap-1.5 ${
+                          isAlert
+                            ? 'border-rose-300 bg-rose-50 text-rose-800 font-bold'
+                            : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                        }`}
+                      >
+                        <span className="font-sans font-semibold truncate">
+                          Acc <b>{toAcc}</b> · Pack <b>{toPack}</b> · <span className="font-normal opacity-75">Disp {toDisp}</span>
+                        </span>
+                        <span className="text-[9.5px] opacity-75 shrink-0">
+                          {formatIstTime(fk.updated_at || portalAudit.updated_at || '')}
+                        </span>
+                      </div>
+                    );
+                  })()}
 
                   {/* Tight Next / Last / Date Checkboxes */}
                   <div className="pt-1.5 border-t border-slate-100 space-y-0.5 text-[10.5px]">

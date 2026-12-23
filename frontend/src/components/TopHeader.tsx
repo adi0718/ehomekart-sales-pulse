@@ -484,6 +484,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   <option value="today">Today</option>
                   <option value="yesterday">Yesterday</option>
                   <option value="7d">7 Days</option>
+                  <option value="15d">15 Days</option>
                   <option value="30d">30 Days</option>
                   <option value="all">All Dates</option>
                   <option value="custom">Custom</option>
@@ -576,48 +577,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         )}
       </div>
     </header>
-
-    {/* Mobile Bottom Tab Bar with Cross-Tab Alert Dots (#15) */}
-    <nav
-      aria-label="Mobile navigation"
-      className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 px-1 py-1.5 flex items-center justify-around shadow-[0_-2px_10px_rgba(15,23,42,0.06)]"
-    >
-      {(
-        [
-          { id: 'sales' as DashboardTab, label: 'Sales', Icon: BarChart3, count: 0, alert: false },
-          { id: 'orders' as DashboardTab, label: 'Orders', Icon: PackageCheck, count: orderLogsTodayCount, alert: false },
-          { id: 'cpt' as DashboardTab, label: 'Deadline', Icon: Clock, count: cptUrgentCount, alert: cptUrgentCount > 0 },
-          { id: 'print' as DashboardTab, label: 'Print', Icon: Printer, count: printQueueCount, alert: printQueueCount > 0 },
-          { id: 'ads' as DashboardTab, label: 'Ads', Icon: Zap, count: adsLogsTodayCount, alert: false },
-        ]
-      ).map(({ id, label, Icon, count, alert }) => {
-        const active = activeTab === id;
-        return (
-          <button
-            key={id}
-            type="button"
-            onClick={() => onTabChange(id)}
-            className={`relative flex flex-col items-center justify-center min-w-[56px] min-h-[44px] rounded-xl px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
-              active ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <Icon className="w-4 h-4 mb-0.5" />
-            <span>{label}</span>
-            {alert && (
-              <span
-                className="absolute top-1 right-2 w-2 h-2 rounded-full bg-rose-500 animate-pulse"
-                aria-label="Attention required"
-              />
-            )}
-            {!alert && count > 0 && (
-              <span className="absolute top-0.5 right-1.5 px-1 min-w-[14px] h-[14px] rounded-full bg-slate-200 text-slate-700 text-[9px] leading-[14px] text-center font-mono-num">
-                {count > 99 ? '99+' : count}
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </nav>
     </>
   );
 };

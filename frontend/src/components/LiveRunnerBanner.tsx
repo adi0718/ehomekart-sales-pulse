@@ -97,7 +97,26 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
   const [runners, setRunners] = useState<LiveRunnerInfo[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [dismissedRunId, setDismissedRunId] = useState<number | null>(null);
-  const [dismissedOpsRunId, setDismissedOpsRunId] = useState<number | null>(null);
+  const [dismissedOpsRunIds, setDismissedOpsRunIds] = useState<number[]>(() => {
+    try {
+      const raw = localStorage.getItem('ehk_dismissed_ops_run_ids');
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === 'number').slice(-200) : [];
+    } catch {
+      return [];
+    }
+  });
+  const dismissOpsRuns = (ids: number[]) => {
+    setDismissedOpsRunIds((prev) => {
+      const next = Array.from(new Set([...prev, ...ids])).slice(-200);
+      try {
+        localStorage.setItem('ehk_dismissed_ops_run_ids', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
   const [selectedInternalOpsRunId, setSelectedInternalOpsRunId] = useState<number | null>(null);
   const [selectedFallbackRun, setSelectedFallbackRun] = useState<LiveRunFallbackInfo | null>(null);
   const [isChecking, setIsChecking] = useState<boolean>(false);
@@ -210,20 +229,21 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
 
   const recentOpsRuns = useMemo(() => {
     if (activeOpsRuns.length > 0) return [];
+    const dismissedSet = new Set(dismissedOpsRunIds);
     const out: OpsRun[] = [];
     for (const r of relevantOpsRuns) {
       if (r.status === 'running' || r.status === 'queued') continue;
-      if (r.id === dismissedOpsRunId) continue;
+      if (dismissedSet.has(r.id)) continue;
       const finMs = new Date(r.finished_at || r.heartbeat_at || r.started_at).getTime();
       const ageSec = (nowMs - finMs) / 1000;
       const isBad = r.status === 'error' || r.status === 'partial' || r.status === 'cancelled';
       if (ageSec <= (isBad ? 600 : 90)) {
         out.push(r);
-        if (out.length >= 2) break;
+        if (out.length >= 4) break;
       }
     }
     return out;
-  }, [activeOpsRuns.length, relevantOpsRuns, dismissedOpsRunId, nowMs]);
+  }, [activeOpsRuns.length, relevantOpsRuns, dismissedOpsRunIds, nowMs]);
 
   const handleOpenOpsRun = (r: OpsRun) => {
     if (onSelectOpsRun) onSelectOpsRun(r);
@@ -529,6 +549,18 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
             );
           })}
 
+          {recentOpsRuns.length > 1 && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => dismissOpsRuns(recentOpsRuns.map((r) => r.id))}
+                className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-white/80 hover:bg-white border border-slate-200 rounded-md px-2.5 py-0.5 cursor-pointer transition-colors"
+              >
+                Dismiss all ({recentOpsRuns.length})
+              </button>
+            </div>
+          )}
+
           {recentOpsRuns.map((orun) => {
             const isOk = orun.status === 'ok';
             const isPartial = orun.status === 'partial';
@@ -586,7 +618,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setDismissedOpsRunId(orun.id);
+                      dismissOpsRuns([orun.id]);
                     }}
                     className="p-0.5 rounded hover:bg-black/5 cursor-pointer"
                     title="Dismiss"

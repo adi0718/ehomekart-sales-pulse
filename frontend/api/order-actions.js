@@ -626,6 +626,11 @@ export default async function handler(req, res) {
       };
       return res.status(200).json({ ok: true, feed });
     }
+    const wantPortalAudit = req.query?.portal_audit === '1' || reqUrl.includes('portal_audit=1');
+    if (wantPortalAudit) {
+      const audit = (await readBucketJson(supabaseUrl, serviceKey, 'portal_oms_audit.json')) || null;
+      return res.status(200).json({ ok: true, audit });
+    }
     const wantPrintQueue = req.query?.print_queue === '1' || reqUrl.includes('print_queue=1');
     if (wantPrintQueue) {
       const dateRaw = String(req.query?.date || '').trim();

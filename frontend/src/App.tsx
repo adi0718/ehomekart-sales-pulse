@@ -342,6 +342,7 @@ export function App() {
     const todayStr = getIstDateString(now);
     const yesterdayStr = getIstDateString(new Date(now.getTime() - 86400000));
     const sevenDaysAgoStr = getIstDateString(new Date(now.getTime() - 6 * 86400000));
+    const fifteenDaysAgoStr = getIstDateString(new Date(now.getTime() - 14 * 86400000));
     const thirtyDaysAgoStr = getIstDateString(new Date(now.getTime() - 29 * 86400000));
 
     return cleanOrders.filter((o) => {
@@ -350,6 +351,7 @@ export function App() {
       if (datePreset === 'today') return ordDateStr === todayStr;
       if (datePreset === 'yesterday') return ordDateStr === yesterdayStr;
       if (datePreset === '7d') return ordDateStr >= sevenDaysAgoStr && ordDateStr <= todayStr;
+      if (datePreset === '15d') return ordDateStr >= fifteenDaysAgoStr && ordDateStr <= todayStr;
       if (datePreset === '30d') return ordDateStr >= thirtyDaysAgoStr && ordDateStr <= todayStr;
       if (datePreset === 'custom') {
         return ordDateStr >= customStart && ordDateStr <= customEnd;
@@ -446,6 +448,18 @@ export function App() {
           return d >= start && d <= end && matchStatus(o);
         }),
         comparisonLabel: 'vs prev 7d',
+      };
+    }
+    if (datePreset === '15d') {
+      const start = getIstDateString(new Date(now.getTime() - 29 * 86400000));
+      const end = getIstDateString(new Date(now.getTime() - 15 * 86400000));
+      return {
+        previousHeroOrders: orders.filter((o) => {
+          if (!o.order_date) return false;
+          const d = getIstDateString(new Date(o.order_date));
+          return d >= start && d <= end && matchStatus(o);
+        }),
+        comparisonLabel: 'vs prev 15d',
       };
     }
     if (datePreset === '30d') {

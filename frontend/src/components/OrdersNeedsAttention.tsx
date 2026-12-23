@@ -93,9 +93,31 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
   const retryingItems = items.filter(
     (i) => i.status === 'retrying' && getDoNotShipIds(i).length === 0
   );
+  const [dismissedAutoIds, setDismissedAutoIds] = React.useState<number[]>(() => {
+    try {
+      const raw = localStorage.getItem('ehk_dismissed_auto_resolved_ids');
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === 'number').slice(-200) : [];
+    } catch {
+      return [];
+    }
+  });
+  const dismissAutoResolved = (ids: number[]) => {
+    setDismissedAutoIds((prev) => {
+      const next = Array.from(new Set([...prev, ...ids])).slice(-200);
+      try {
+        localStorage.setItem('ehk_dismissed_auto_resolved_ids', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+  const dismissedAutoSet = new Set(dismissedAutoIds);
   // Calm green auto-resolved banner fades after 30 minutes (still visible in history)
   const autoResolvedRecent = items.filter((i) => {
     if (!isAutoResolvedItem(i)) return false;
+    if (dismissedAutoSet.has(i.id)) return false;
     const ts = new Date(i.handled_at || i.created_at).getTime();
     return !Number.isNaN(ts) && nowMs - ts <= 30 * 60 * 1000;
   });
@@ -395,9 +417,18 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
               <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               Fixed Automatically ({autoResolvedRecent.length})
             </h2>
-            <span className="text-[11px] text-emerald-700 font-medium">
-              Fades after 30 min · saved in history
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-emerald-700 font-medium">
+                Fades after 30 min · saved in history
+              </span>
+              <button
+                type="button"
+                onClick={() => dismissAutoResolved(autoResolvedRecent.map((i) => i.id))}
+                className="text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 bg-white/80 hover:bg-white border border-emerald-200 rounded-md px-2 py-0.5 cursor-pointer transition-colors"
+              >
+                Dismiss all
+              </button>
+            </div>
           </div>
           {autoResolvedRecent.map((item) => {
             const d = item.details_json || {};

@@ -183,5 +183,5 @@ export interface OpsAttentionItem {
 }
 
 export type DashboardTab = 'sales' | 'orders' | 'cpt' | 'print' | 'ads';
-export type DateRangePreset = 'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom';
+export type DateRangePreset = 'today' | 'yesterday' | '7d' | '15d' | '30d' | 'all' | 'custom';
 export type StatusFilterMode = 'active' | 'all';

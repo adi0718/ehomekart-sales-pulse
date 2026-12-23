@@ -71,7 +71,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     const nowIstMs = Date.now() + 5.5 * 3600 * 1000;
     const nowIstHour = new Date(nowIstMs).getUTCHours();
     const isToday = datePreset === 'today';
-    const multiDay = datePreset === '7d' || datePreset === '30d' || datePreset === 'all' || datePreset === 'custom';
+    const multiDay = datePreset === '7d' || datePreset === '15d' || datePreset === '30d' || datePreset === 'all' || datePreset === 'custom';
 
     const buckets: {
       hour: number;
@@ -153,8 +153,18 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         ? `${formatINR(peakBucket.value || 0)} · ${peakBucket.label}`
         : '';
 
-    let eqData: { label: string; cumValue: number; cumOrders: number; dayValue: number; prevCumValue?: number | null }[] =
-      [];
+    let eqData: {
+      label: string;
+      cumValue: number;
+      cumOrders: number;
+      dayValue: number;
+      prevCumValue?: number | null;
+      prevDayLabel?: string;
+    }[] = [];
+    const multiDayHasPrev =
+      multiDay &&
+      (datePreset === '7d' || datePreset === '15d' || datePreset === '30d') &&
+      previousOrders.length > 0;
     if (multiDay) {
       const dayMap = new Map<string, { val: number; orders: number }>();
       for (const o of orders) {
@@ -167,16 +177,68 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         ex.orders += 1;
         dayMap.set(dStr, ex);
       }
-      const sortedDays = Array.from(dayMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-      let rs = 0;
-      let ro = 0;
-      eqData = sortedDays.map(([dStr, val]) => {
-        rs += val.val;
-        ro += val.orders;
-        const dt = new Date(`${dStr}T00:00:00Z`);
-        const lbl = dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-        return { label: lbl, cumValue: rs, cumOrders: ro, dayValue: val.val };
-      });
+
+      const prevDayMap = new Map<string, number>();
+      if (multiDayHasPrev) {
+        for (const o of previousOrders) {
+          if (!o.order_date) continue;
+          const dt = new Date(o.order_date);
+          if (Number.isNaN(dt.getTime())) continue;
+          const dStr = new Date(dt.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+          prevDayMap.set(dStr, (prevDayMap.get(dStr) || 0) + getVal(o));
+        }
+      }
+
+      const periodDays = datePreset === '7d' ? 7 : datePreset === '15d' ? 15 : datePreset === '30d' ? 30 : 0;
+      if (periodDays > 0) {
+        const nowIstDayMs = Math.floor(nowIstMs / 86400000) * 86400000;
+        let rs = 0;
+        let ro = 0;
+        let rPrev = 0;
+        eqData = Array.from({ length: periodDays }, (_, idx) => {
+          const offset = periodDays - 1 - idx;
+          const curDayDt = new Date(nowIstDayMs - offset * 86400000);
+          const curKey = curDayDt.toISOString().slice(0, 10);
+          const curVal = dayMap.get(curKey) || { val: 0, orders: 0 };
+          rs += curVal.val;
+          ro += curVal.orders;
+
+          let prevCum: number | null = null;
+          let prevLbl: string | undefined;
+          if (multiDayHasPrev) {
+            const prevDayDt = new Date(nowIstDayMs - (offset + periodDays) * 86400000);
+            const prevKey = prevDayDt.toISOString().slice(0, 10);
+            rPrev += prevDayMap.get(prevKey) || 0;
+            prevCum = rPrev;
+            prevLbl = prevDayDt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+          }
+
+          const lbl = curDayDt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+          return {
+            label: lbl,
+            cumValue: rs,
+            cumOrders: ro,
+            dayValue: curVal.val,
+            prevCumValue: prevCum,
+            prevDayLabel: prevLbl,
+          };
+        });
+        if (multiDayHasPrev) {
+          curPaceDiff = rs - rPrev;
+          curPacePct = rPrev > 0 ? Math.round(((rs - rPrev) / rPrev) * 1000) / 10 : null;
+        }
+      } else {
+        const sortedDays = Array.from(dayMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+        let rs = 0;
+        let ro = 0;
+        eqData = sortedDays.map(([dStr, val]) => {
+          rs += val.val;
+          ro += val.orders;
+          const dt = new Date(`${dStr}T00:00:00Z`);
+          const lbl = dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+          return { label: lbl, cumValue: rs, cumOrders: ro, dayValue: val.val };
+        });
+      }
     } else {
       eqData = buckets.map((b) => ({
         label: b.label,
@@ -251,6 +313,25 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   const barColor = isProfit ? '#059669' : '#6366F1';
   const lineColor = isProfit ? '#6366F1' : '#10B981';
   const metricLabel = isProfit ? 'Profit' : 'Sales';
+  const showPrevEquity =
+    previousOrders.length > 0 &&
+    (!isMultiDayEquity || datePreset === '7d' || datePreset === '15d' || datePreset === '30d');
+  const prevLegendLabel =
+    datePreset === '7d'
+      ? 'Prev 7d'
+      : datePreset === '15d'
+      ? 'Prev 15d'
+      : datePreset === '30d'
+      ? 'Prev 30d'
+      : 'Yest Pace';
+  const paceSuffix =
+    datePreset === '7d'
+      ? 'vs prev 7d'
+      : datePreset === '15d'
+      ? 'vs prev 15d'
+      : datePreset === '30d'
+      ? 'vs prev 30d'
+      : 'vs yest pace';
 
   return (
     <section className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
@@ -285,7 +366,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 >
                   {paceDiffAtNow >= 0 ? '+' : ''}
                   {formatINR(paceDiffAtNow)}
-                  {pacePctAtNow !== null ? ` (${pacePctAtNow >= 0 ? '+' : ''}${pacePctAtNow}%)` : ''} vs yest pace
+                  {pacePctAtNow !== null ? ` (${pacePctAtNow >= 0 ? '+' : ''}${pacePctAtNow}%)` : ''} {paceSuffix}
                 </span>
               )}
             </div>
@@ -316,9 +397,9 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 <span className="inline-flex items-center gap-1">
                   <span className="w-2.5 h-0.5 bg-emerald-500 inline-block" /> Cumulative {metricLabel}
                 </span>
-                {previousOrders.length > 0 && !isMultiDayEquity && (
+                {showPrevEquity && (
                   <span className="inline-flex items-center gap-1">
-                    <span className="w-2.5 h-0.5 border-t border-dashed border-slate-400 inline-block" /> Yest Pace
+                    <span className="w-2.5 h-0.5 border-t border-dashed border-slate-400 inline-block" /> {prevLegendLabel}
                   </span>
                 )}
               </>
@@ -529,8 +610,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   borderRadius: '0.5rem',
                   fontSize: '12px',
                 }}
-                formatter={(value: number, name: string, item: { payload?: { cumOrders?: number } }) => {
-                  if (name === 'prevCumValue') return [formatINR(value), `Yesterday ${metricLabel} Pace`];
+                formatter={(value: number, name: string, item: { payload?: { cumOrders?: number; prevDayLabel?: string } }) => {
+                  if (name === 'prevCumValue') {
+                    const dtTxt = item?.payload?.prevDayLabel ? ` (${item.payload.prevDayLabel})` : '';
+                    return [formatINR(value), `${prevLegendLabel} ${metricLabel}${dtTxt}`];
+                  }
                   const ordTxt =
                     item?.payload?.cumOrders !== undefined && item?.payload?.cumOrders !== null
                       ? ` (${item.payload.cumOrders} ord)`
@@ -538,7 +622,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   return [`${formatINR(value)}${ordTxt}`, `Cumulative ${metricLabel}`];
                 }}
               />
-              {!isMultiDayEquity && previousOrders.length > 0 && (
+              {showPrevEquity && (
                 <Area
                   type="monotone"
                   dataKey="prevCumValue"

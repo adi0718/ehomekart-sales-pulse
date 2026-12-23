@@ -69,6 +69,62 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
   const [open, setOpen] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [orderLookup, setOrderLookup] = useState<string>('');
+  const [ackKeys, setAckKeys] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('ehk_ack_print_mismatches_v1');
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string').slice(-50) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const mismatchAckKey = audit?.mismatches?.length
+    ? `${audit.date || todayIst}|${audit.audited_at || ''}|${audit.mismatches.join('|')}`
+    : '';
+  const isMismatchAcked = Boolean(mismatchAckKey && ackKeys.includes(mismatchAckKey));
+  const activeMismatchCount = audit?.mismatches?.length && !isMismatchAcked ? audit.mismatches.length : 0;
+
+  const acknowledgeMismatch = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!mismatchAckKey) return;
+    setAckKeys((prev) => {
+      const next = Array.from(new Set([...prev, mismatchAckKey])).slice(-50);
+      try {
+        localStorage.setItem('ehk_ack_print_mismatches_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    setToast('Mismatch acknowledged — notification cleared (history kept in Print Logs).');
+  };
+
+  const orderPrintMatches = React.useMemo(() => {
+    const q = orderLookup.trim().toLowerCase();
+    if (!q) return null;
+    const labels: { ts: string; batch: string; file: string; action: string }[] = [];
+    const invoices: { ts: string; batch: string; file: string; action: string }[] = [];
+    const matchedEntries: PrintLogEntry[] = [];
+    for (const entry of logs) {
+      const oids = (entry.order_ids || []).map((id) => String(id).toLowerCase());
+      const files = entry.files || [];
+      const hitOrder = oids.some((id) => id.includes(q));
+      const hitFile = files.some((f) => f.toLowerCase().includes(q));
+      if (!hitOrder && !hitFile) continue;
+      matchedEntries.push(entry);
+      const batchTxt = (entry.batch_ids || []).join(', ') || '—';
+      const lblFiles = files.filter((f) => /label/i.test(f));
+      const invFiles = files.filter((f) => /invoice|bill/i.test(f));
+      for (const f of lblFiles) labels.push({ ts: entry.ts, batch: batchTxt, file: f, action: entry.action });
+      for (const f of invFiles) invoices.push({ ts: entry.ts, batch: batchTxt, file: f, action: entry.action });
+      if (!lblFiles.length && !invFiles.length && files.length) {
+        labels.push({ ts: entry.ts, batch: batchTxt, file: files.join(', '), action: entry.action });
+      }
+    }
+    return { query: orderLookup.trim(), labels, invoices, matchedEntries };
+  }, [orderLookup, logs]);
 
   const load = useCallback(async () => {
     if (!session?.access_token) return;
@@ -153,10 +209,20 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
         <div className="flex items-center gap-2">
           <Printer className="w-4 h-4 text-slate-600" />
           <span className="text-sm font-semibold text-slate-900">Print Logs &amp; Audit Schedule</span>
-          {audit?.mismatches && audit.mismatches.length > 0 && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-              <AlertTriangle className="w-3 h-3" /> {audit.mismatches.length} mismatch
-            </span>
+          {activeMismatchCount > 0 && (
+            <>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                <AlertTriangle className="w-3 h-3" /> {activeMismatchCount} mismatch
+              </span>
+              <button
+                type="button"
+                onClick={acknowledgeMismatch}
+                className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-50 cursor-pointer"
+                title="Acknowledge mismatch and dismiss notification (keeps audit record inside logs)"
+              >
+                Acknowledge
+              </button>
+            </>
           )}
         </div>
         <span className="text-xs text-slate-500">{open ? 'Hide' : 'Open'}</span>
@@ -249,11 +315,25 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                     {audit.pdf_order_count ?? 0} / {audit.oms_packed_orders ?? 0}
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 p-2 bg-white">
-                  <div className="text-[10px] text-slate-500">Mismatches</div>
-                  <div className={`text-sm font-bold font-mono-num ${audit.mismatches.length ? 'text-rose-700' : 'text-emerald-700'}`}>
-                    {audit.mismatches.length}
+                <div className="rounded-lg border border-slate-200 p-2 bg-white flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] text-slate-500">Mismatches</div>
+                    <div className={`text-sm font-bold font-mono-num ${activeMismatchCount ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      {activeMismatchCount}
+                      {isMismatchAcked && audit.mismatches.length > 0 && (
+                        <span className="ml-1 text-[10px] font-normal text-slate-500">(ack&apos;d)</span>
+                      )}
+                    </div>
                   </div>
+                  {activeMismatchCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={acknowledgeMismatch}
+                      className="px-2 py-1 rounded border border-amber-300 bg-amber-50 text-amber-900 text-[10px] font-semibold hover:bg-amber-100 cursor-pointer"
+                    >
+                      Ack
+                    </button>
+                  )}
                 </div>
               </div>
               {audit.missing_from_pdfs && audit.missing_from_pdfs.length > 0 && (
@@ -264,6 +344,54 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
               )}
             </div>
           )}
+
+          {/* Order Print Lookup (Label & Invoice separately) */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span className="font-semibold text-slate-700">Check Order Print Status (Label &amp; Invoice):</span>
+              <input
+                type="text"
+                value={orderLookup}
+                onChange={(e) => setOrderLookup(e.target.value)}
+                placeholder="Search Order ID…"
+                className="rounded border border-slate-200 bg-white px-2.5 py-1 font-mono text-slate-900 w-56 text-xs"
+              />
+              {orderLookup && (
+                <button
+                  type="button"
+                  onClick={() => setOrderLookup('')}
+                  className="text-[11px] text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            {orderPrintMatches && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className={`rounded-md border p-2 ${orderPrintMatches.labels.length ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'}`}>
+                  <div className="font-bold text-slate-800 mb-0.5">
+                    Label: {orderPrintMatches.labels.length ? <span className="text-emerald-700">✓ Printed ({orderPrintMatches.labels.length})</span> : <span className="text-rose-600">✗ Not found in logs</span>}
+                  </div>
+                  {orderPrintMatches.labels.map((m, i) => (
+                    <div key={`lbl-${i}`} className="font-mono text-[10px] text-slate-700 truncate">
+                      {formatIstTime(m.ts)} · {m.batch} · {m.file}
+                    </div>
+                  ))}
+                </div>
+                <div className={`rounded-md border p-2 ${orderPrintMatches.invoices.length ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'}`}>
+                  <div className="font-bold text-slate-800 mb-0.5">
+                    Invoice: {orderPrintMatches.invoices.length ? <span className="text-emerald-700">✓ Printed ({orderPrintMatches.invoices.length})</span> : <span className="text-rose-600">✗ Not found in logs</span>}
+                  </div>
+                  {orderPrintMatches.invoices.map((m, i) => (
+                    <div key={`inv-${i}`} className="font-mono text-[10px] text-slate-700 truncate">
+                      {formatIstTime(m.ts)} · {m.batch} · {m.file}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Logs Table */}
           {logs.length === 0 ? (

@@ -1555,6 +1555,41 @@ def _planner_tick(client: Any, host: str) -> None:
             if "23505" not in str(exc):
                 print(f"[planner:{host}] portal audit enqueue skipped ({exc})", flush=True)
 
+    # 8b) CPT-aligned portal audits at T-15m and T-5m (Flex 2:00/2:30/3:00/4:00 PM; DF & Flipkart 2:00 PM)
+    if not active_dispatch_exists:
+        try:
+            now_min = now_ist_dt.hour * 60 + now_ist_dt.minute
+            cpt_audit_plan = [
+                (14 * 60, ["flex", "df", "flipkart"]),
+                (14 * 60 + 30, ["flex"]),
+                (15 * 60, ["flex"]),
+                (16 * 60, ["flex"]),
+            ]
+            for cpt_m, chs in cpt_audit_plan:
+                hhmm = f"{cpt_m // 60:02d}{cpt_m % 60:02d}"
+                for offset_m in (15, 5):
+                    target_m = cpt_m - offset_m
+                    if target_m <= now_min <= target_m + 3:
+                        sk = f"cpt_portal_audit|{today_str}|{hhmm}|T-{offset_m}"
+                        ins_cpt = _try_insert_slot_job(
+                            client,
+                            {
+                                "type": "scan",
+                                "channel": "portal_audit",
+                                "params": {"channels": chs},
+                                "source": "schedule",
+                                "priority": 65,
+                                "status": "queued",
+                                "slot_key": sk,
+                                "requested_by": f"planner:{host}",
+                            },
+                        )
+                        if ins_cpt:
+                            print(f"[planner:{host}] Enqueued CPT portal audit {sk} ({','.join(chs)})", flush=True)
+        except Exception as exc:
+            if "23505" not in str(exc):
+                print(f"[planner:{host}] CPT portal audit enqueue skipped ({exc})", flush=True)
+
     # 7) Scheduled Amazon Ads: 00:01 IST reset + 30-min boost/portfolio (:17 and :47 IST, skipping 00:17)
     try:
         if now_ist_dt.hour == 0 and 1 <= now_ist_dt.minute <= 45:

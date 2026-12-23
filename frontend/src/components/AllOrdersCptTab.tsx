@@ -178,6 +178,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Per-column filters + global search + sort
+  const [dayScope, setDayScope] = useState<'today' | 'tomorrow' | 'future' | 'all'>('today');
+  const [readyOnly, setReadyOnly] = useState<boolean>(false);
   const [chFilter, setChFilter] = useState<string>('ALL');
   const [slotFilter, setSlotFilter] = useState<string>('ALL');
   const [selectedSlotKeys, setSelectedSlotKeys] = useState<string[]>([]);
@@ -224,6 +226,46 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
   const allOrders = useMemo(() => groupFeedOrders(feed?.orders || []), [feed?.orders]);
 
+  const { todayIstStr, tomorrowIstStr } = useMemo(() => {
+    const nowIst = Date.now() + 5.5 * 3600 * 1000;
+    return {
+      todayIstStr: new Date(nowIst).toISOString().slice(0, 10),
+      tomorrowIstStr: new Date(nowIst + 86400000).toISOString().slice(0, 10),
+    };
+  }, []);
+
+  const getOrderDayBucket = useCallback(
+    (o: CptOrderItem): 'today' | 'tomorrow' | 'future' => {
+      if (!o.cpt_at) return 'future';
+      const d = new Date(o.cpt_at);
+      if (Number.isNaN(d.getTime())) return 'future';
+      const dStr = new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+      if (dStr <= todayIstStr) return 'today';
+      if (dStr === tomorrowIstStr) return 'tomorrow';
+      return 'future';
+    },
+    [todayIstStr, tomorrowIstStr]
+  );
+
+  const isChannelReadyOrder = useCallback((o: CptOrderItem): boolean => {
+    const ps = String(o.platform_status || '').trim().toLowerCase();
+    if (o.picklist_id) return true;
+    return ps !== '' && ps !== 'oms only' && ps !== 'pending' && ps !== 'unknown' && ps !== '-';
+  }, []);
+
+  const dayCounts = useMemo(() => {
+    const c = { today: 0, tomorrow: 0, future: 0, all: allOrders.length };
+    for (const o of allOrders) {
+      c[getOrderDayBucket(o)] += 1;
+    }
+    return c;
+  }, [allOrders, getOrderDayBucket]);
+
+  const scopedForFacets = useMemo(() => {
+    if (dayScope === 'all') return allOrders;
+    return allOrders.filter((o) => getOrderDayBucket(o) === dayScope);
+  }, [allOrders, dayScope, getOrderDayBucket]);
+
   // Distinct dropdown values & CPT wave chips
   const facetOptions = useMemo(() => {
     const picklists = new Set<string>();
@@ -231,7 +273,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
     const omsStatuses = new Set<string>();
     const slots = new Map<string, { key: string; label: string; count: number; minMins: number | null; urgent: boolean }>();
 
-    for (const o of allOrders) {
+    for (const o of scopedForFacets) {
       if (o.picklist_id) picklists.add(o.picklist_id);
       if (o.platform_status) platforms.add(o.platform_status);
       if (o.oms_status) omsStatuses.add(o.oms_status);
@@ -261,7 +303,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
       omsStatuses: Array.from(omsStatuses).sort(),
       slots: sortedSlots,
     };
-  }, [allOrders]);
+  }, [scopedForFacets]);
 
   const urgentOrders = useMemo(() => allOrders.filter((o) => o.urgent), [allOrders]);
   const soon60Count = useMemo(
@@ -273,8 +315,12 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
     const gq = globalQuery.trim().toLowerCase();
     const oq = orderIdQuery.trim().toLowerCase();
     const sq = skuQuery.trim().toLowerCase();
+    const isSearchingOrder = Boolean(gq || oq);
 
     const list = allOrders.filter((o) => {
+      // Searching an Order ID always searches across ALL dates so you can check any order's status.
+      if (!isSearchingOrder && dayScope !== 'all' && getOrderDayBucket(o) !== dayScope) return false;
+      if (!isSearchingOrder && readyOnly && !isChannelReadyOrder(o)) return false;
       if (chFilter !== 'ALL' && String(o.channel || '').toUpperCase() !== chFilter) return false;
       if (selectedSlotKeys.length > 0 && !selectedSlotKeys.includes(getSlotKey(o))) return false;
       if (slotFilter === 'URGENT' && !o.urgent) return false;
@@ -318,7 +364,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
       return av.localeCompare(bv) * mult;
     });
     return list;
-  }, [allOrders, chFilter, slotFilter, selectedSlotKeys, picklistFilter, platformFilter, omsFilter, orderIdQuery, skuQuery, globalQuery, sortCol, sortDir]);
+  }, [allOrders, dayScope, readyOnly, getOrderDayBucket, isChannelReadyOrder, chFilter, slotFilter, selectedSlotKeys, picklistFilter, platformFilter, omsFilter, orderIdQuery, skuQuery, globalQuery, sortCol, sortDir]);
 
   // Grouped waves for Option B view
   const waves = useMemo(() => {
@@ -688,7 +734,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           CPT / SLA {renderSortIcon('cpt_at')}
         </th>
         <th className="px-2.5 py-2 cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('platform_status')}>
-          Platform {renderSortIcon('platform_status')}
+          Channel Status {renderSortIcon('platform_status')}
         </th>
         <th className="px-2.5 py-2 cursor-pointer select-none whitespace-nowrap" onClick={() => toggleSort('oms_status')}>
           OMS Status {renderSortIcon('oms_status')}
@@ -909,6 +955,43 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           </div>
         )}
 
+        {/* Day Scope + Channel-Ready Toggle (keeps CPT tab uncluttered; search always scans all dates) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1">
+            {([
+              ['today', `Today (${dayCounts.today})`],
+              ['tomorrow', `Tomorrow (${dayCounts.tomorrow})`],
+              ['future', `Future (${dayCounts.future})`],
+              ['all', `All (${dayCounts.all})`],
+            ] as const).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => {
+                  setDayScope(k);
+                  setSlotFilter('ALL');
+                  setSelectedSlotKeys([]);
+                }}
+                className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition-colors ${
+                  dayScope === k
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+          <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={readyOnly}
+              onChange={(e) => setReadyOnly(e.target.checked)}
+            />
+            Channel-ready only (hide OMS-only)
+          </label>
+        </div>
+
         {/* Option A/B Shared CPT Slot Chips (1-click filter & select exact deadline) */}
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <span className="font-semibold text-slate-500 mr-0.5">CPT Slots:</span>
@@ -924,7 +1007,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
             }`}
           >
-            All ({allOrders.length})
+            All ({scopedForFacets.length})
           </button>
           <button
             type="button"
