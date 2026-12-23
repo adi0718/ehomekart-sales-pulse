@@ -189,16 +189,23 @@ def _upload_proof_screenshot(
         if clip_mode == "flex":
             clip_box = pg.evaluate(
                 """() => {
-                    const els = [...document.querySelectorAll('div, h2, h3, table, section')];
-                    const findByText = (re) => els.find(e => re.test((e.innerText || '').trim()) && e.getBoundingClientRect().height > 20 && e.getBoundingClientRect().width > 120);
-                    const kpiEl = findByText(/New\\s+orders[\\s\\S]{0,120}Current\\s+SKUs/i);
                     const tblEl = [...document.querySelectorAll('table')].find(t => /shipout\\s+time/i.test(t.innerText || ''));
+                    const allEls = [...document.querySelectorAll('div, section')];
+                    // Pick the smallest container holding New orders + Assigned to Picklist + Current SKUs.
+                    const kpiCands = allEls
+                        .filter(e => {
+                            const t = e.innerText || '';
+                            const r = e.getBoundingClientRect();
+                            return /New\\s+orders/i.test(t) && /Assigned\\s+to\\s+Picklist/i.test(t) && /Current\\s+SKUs/i.test(t) && r.height > 40 && r.height < 260 && r.width > 400;
+                        })
+                        .sort((a, b) => a.getBoundingClientRect().height - b.getBoundingClientRect().height);
+                    const kpiEl = kpiCands[0] || null;
                     if (!kpiEl && !tblEl) return null;
                     const rects = [kpiEl, tblEl].filter(Boolean).map(e => e.getBoundingClientRect());
-                    const x = Math.max(0, Math.min(...rects.map(r => r.left)) - 10);
-                    const y = Math.max(0, Math.min(...rects.map(r => r.top)) - 10);
-                    const right = Math.min(window.innerWidth, Math.max(...rects.map(r => r.right)) + 10);
-                    const bottom = Math.min(window.innerHeight, Math.max(...rects.map(r => r.bottom)) + 12);
+                    const x = Math.max(0, Math.min(...rects.map(r => r.left)) - 8);
+                    const y = Math.max(0, Math.min(...rects.map(r => r.top)) - 8);
+                    const right = Math.min(window.innerWidth, Math.max(...rects.map(r => r.right)) + 8);
+                    const bottom = Math.min(window.innerHeight, Math.max(...rects.map(r => r.bottom)) + 10);
                     if (right - x < 300 || bottom - y < 120) return null;
                     return { x, y, width: right - x, height: bottom - y };
                 }"""
