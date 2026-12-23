@@ -52,7 +52,13 @@ from drive_docs import (
 )
 from ops_journal import OpsRunJournal, finish_run, heartbeat, record_attention, resolve_attention, start_run, step
 from pdf_utils import compact_orphan_invoice_pages, filter_firstcry_invoices
-from print_queue import format_clean_packet_name, has_already_dispatched_artifact, sync_print_queue_manifest
+from print_queue import (
+    claim_shipment_doc,
+    format_clean_packet_name,
+    has_already_dispatched_artifact,
+    mark_shipment_doc_saved,
+    sync_print_queue_manifest,
+)
 from profile_lock import ProfileLock
 from sellerflex_docs import count_saved_docs, fetch_missing_sellerflex_docs
 
@@ -1305,6 +1311,134 @@ def compute_outage_deferral(batches: list[dict[str, Any]], failed_clean_at_idx: 
     }
 
 
+_BAD_ORDER_TOKENS = {"invoice", "order", "orderid", "suborderid", "sku", "skucode", "awb", "new", "packed"}
+_RE_AMZ_OID = re.compile(r"\b(\d{3}-\d{7}-\d{7})\b")
+_RE_FK_OID = re.compile(r"\b(OD\d{14,22})\b", re.I)
+_RE_LABEL_OID = re.compile(r"\bOrder\s*(?:ID|No\.?|Number)\s*[:#]?\s*([A-Za-z0-9\-_]{6,32})\b", re.I)
+
+
+def _extract_order_ids_from_rows(rows: list[dict[str, Any]]) -> list[str]:
+    """Extract clean unique order IDs (no 50-item cap; never returns literal words like 'Invoice')."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for r in rows or []:
+        cell = str(r.get("orderCell") or "").strip()
+        if not cell:
+            continue
+        oid = ""
+        for rx in (_RE_AMZ_OID, _RE_FK_OID, _RE_LABEL_OID):
+            m = rx.search(cell)
+            if m:
+                cand = m.group(1).strip()
+                if cand.lower() not in _BAD_ORDER_TOKENS:
+                    oid = cand
+                    break
+        if not oid:
+            # Scan tokens containing at least one digit and length >= 6
+            for tok in re.findall(r"[A-Za-z0-9\-_]{6,32}", cell):
+                if any(ch.isdigit() for ch in tok) and tok.lower() not in _BAD_ORDER_TOKENS:
+                    oid = tok
+                    break
+        if oid and oid not in seen:
+            seen.add(oid)
+            out.append(oid)
+    return out
+
+
+def _extract_doc_id_sets(
+    saved_files: list[Path],
+    candidate_ids: set[str],
+    awb_to_order_id: dict[str, str] | None = None,
+) -> tuple[bool, bool, set[str], set[str]]:
+    """Scan saved label/invoice PDFs for matching order IDs or AWBs. Returns (lbl_txt_ok, inv_txt_ok, lbl_ids, inv_ids)."""
+    lbl_txt_ok = False
+    inv_txt_ok = False
+    lbl_ids: set[str] = set()
+    inv_ids: set[str] = set()
+    lookup_tokens = set(candidate_ids or set()) | set((awb_to_order_id or {}).keys())
+    if not lookup_tokens:
+        return False, False, lbl_ids, inv_ids
+    for fpath in saved_files or []:
+        if not fpath.exists() or fpath.suffix.lower() != ".pdf":
+            continue
+        nm = fpath.name.lower()
+        is_lbl = "shippinglabel" in nm or ("label" in nm and "invoice" not in nm)
+        is_inv = "invoice" in nm and "label" not in nm
+        is_slip = "packing_slip" in nm
+        if not (is_lbl or is_inv or is_slip):
+            continue
+        has_txt, hits, _ = _extract_ids_in_pdf(fpath, lookup_tokens, sid_to_order_id=None)
+        if not has_txt:
+            continue
+        if is_lbl or is_slip:
+            lbl_txt_ok = True
+            lbl_ids |= hits
+        if is_inv or is_slip:
+            inv_txt_ok = True
+            inv_ids |= hits
+    return lbl_txt_ok, inv_txt_ok, lbl_ids, inv_ids
+
+
+def _minutes_to_nearest_cpt(channel_key: str) -> float | None:
+    """Best-effort minutes until the nearest open CPT cutoff for `channel_key` (None if unknown)."""
+    try:
+        from amazon_session_store import _get_supabase_client
+        from sla_monitor import parse_cpt_datetime
+
+        sb = _get_supabase_client()
+        if sb is None:
+            return None
+        ch_low = (channel_key or "").lower()
+        kw = "Flex" if "flex" in ch_low else ("Direct" if "df" in ch_low else ("FirstCry" if "fc" in ch_low else "Flipkart"))
+        since_iso = (now_ist() - timedelta(days=2)).astimezone(timezone.utc).isoformat()
+        res = (
+            sb.table("oms_orders")
+            .select("order_status,sla_date")
+            .ilike("channel_name", f"%{kw}%")
+            .gte("order_date", since_iso)
+            .limit(120)
+            .execute()
+        )
+        done_toks = ("ship", "deliver", "cancel", "rto", "return", "dispatch", "ready to ship", "rts")
+        now_dt = now_ist()
+        best: float | None = None
+        for r in res.data or []:
+            st = str(r.get("order_status") or "").lower()
+            if any(t in st for t in done_toks):
+                continue
+            sla = parse_cpt_datetime(str(r.get("sla_date") or ""))
+            if sla is None:
+                continue
+            mins = (sla - now_dt).total_seconds() / 60.0
+            if best is None or mins < best:
+                best = mins
+        return best
+    except Exception:
+        return None
+
+
+def _should_silent_retry(
+    channel_key: str,
+    *,
+    do_not_ship_ids: list[str] | None = None,
+    awb_mismatch: bool = False,
+) -> bool:
+    """Return True if Attempt 1 should stay status='retrying' with ntfy suppressed."""
+    if do_not_ship_ids or awb_mismatch:
+        return False
+    raw_retry = os.getenv("EHK_AUTO_RETRY_COUNT", "0").strip()
+    try:
+        retry_cnt = int(raw_retry or "0")
+    except Exception:
+        retry_cnt = 0
+    if retry_cnt >= 1:
+        return False
+    mins_cpt = _minutes_to_nearest_cpt(channel_key)
+    if mins_cpt is not None and mins_cpt <= 30.0:
+        return False
+    return True
+
+
 def resolve_target_date_ist(explicit_date: str = "", dt: datetime | None = None) -> str:
     """Resolve target print/processing date in IST; rolls to tomorrow at/after 16:00 IST unless overridden."""
     s = str(explicit_date or "").strip()
@@ -1939,13 +2073,7 @@ def _process_channel_orders_impl(
         ch_failed_cnt = _status_failed_count(post_status)
         has_ch_partial = bool(skipped_ch_orders) or ch_failed_cnt > 0
         ch_status = ("partial" if has_ch_partial else "ok") if ok_flag else "error"
-        packed_order_ids = []
-        for r in matched_rows[:50]:
-            cell = str(r.get("orderCell") or "").strip()
-            if not cell:
-                continue
-            oid_m = re.search(r"\bOrderID\s+([A-Za-z0-9\-]+)", cell, re.I)
-            packed_order_ids.append(oid_m.group(1).strip() if oid_m else cell.split()[0].strip())
+        packed_order_ids = _extract_order_ids_from_rows(matched_rows)
         step(
             jr,
             "audited",
@@ -1956,6 +2084,7 @@ def _process_channel_orders_impl(
                 "new": len(skipped_ch_orders) if has_ch_partial else 0,
                 "skipped": len(skipped_ch_orders),
                 "order_ids": packed_order_ids,
+                "expected_order_ids": packed_order_ids,
             },
         )
         step(
@@ -1976,13 +2105,28 @@ def _process_channel_orders_impl(
             message=f"{channel_label} [{dates_desc}] Batch {batch_name}: {post_status or 'Dispatched'}.{skip_note} {audit['summary']} ({len(saved_files)} file(s) in {target_drive_dir}).",
             dry_run=False,
         )
-        packed_order_ids = []
-        for r in matched_rows[:50]:
-            cell = str(r.get("orderCell") or "").strip()
-            if not cell:
-                continue
-            oid_m = re.search(r"\bOrderID\s+([A-Za-z0-9\-]+)", cell, re.I)
-            packed_order_ids.append(oid_m.group(1).strip() if oid_m else cell.split()[0].strip())
+        ch_lbl_txt_ok, ch_inv_txt_ok, ch_lbl_ids, ch_inv_ids = _extract_doc_id_sets(
+            saved_files, set(packed_order_ids)
+        )
+        ch_ver = verify_dispatch_id_sets(
+            expected_ids=set(packed_order_ids),
+            cancelled_ids=set(),
+            label_ids=ch_lbl_ids,
+            invoice_ids=ch_inv_ids,
+            dispatch_pending=(not ch_ready_ok),
+            oms_ready_to_ship=ch_ready_ok,
+        )
+        ch_can_auto_resolve = ok_flag and (
+            ch_ver["can_auto_resolve"]
+            or (
+                (not ch_lbl_txt_ok or not ch_inv_txt_ok)
+                and not ch_ver["do_not_ship_order_ids"]
+                and not has_ch_partial
+                and audit["label_pages"] >= audit["expected"]
+                and audit["invoice_pages"] >= audit["expected"]
+            )
+        )
+        suppress_ch_ntfy = False
         if ch_failed_cnt > 0:
             record_attention(
                 "pack_failed",
@@ -1992,7 +2136,7 @@ def _process_channel_orders_impl(
                 details={"oms_batch_id": new_batch_id, "failed_count": ch_failed_cnt, "order_ids": packed_order_ids},
                 run_id=jr.run_id if jr else None,
             )
-        if ok_flag:
+        if ch_can_auto_resolve:
             resolve_attention(
                 channel=channel_key,
                 kinds=("missed_slot", "worker_error"),
@@ -2006,14 +2150,20 @@ def _process_channel_orders_impl(
                     resolved_by="auto_resolved",
                 )
             resolve_attention(channel="omsguru", kinds=("session_expired",), resolved_by="auto_resolved")
-        else:
-            if docs_saved_ok and packed_order_ids:
+        elif not ok_flag:
+            if docs_saved_ok and packed_order_ids and not ch_ver["do_not_ship_order_ids"]:
                 resolve_attention(
                     channel=channel_key,
                     kinds=("label_mismatch",),
                     order_ids=packed_order_ids,
                     resolved_by="auto_resolved",
                 )
+            silent_ch = _should_silent_retry(
+                channel_key,
+                do_not_ship_ids=ch_ver["do_not_ship_order_ids"],
+                awb_mismatch=False,
+            )
+            suppress_ch_ntfy = silent_ch
             record_attention(
                 "dispatch_pending" if docs_saved_ok else "label_mismatch",
                 channel=channel_key,
@@ -2025,8 +2175,11 @@ def _process_channel_orders_impl(
                     "label_pages": audit["label_pages"],
                     "invoice_pages": audit["invoice_pages"],
                     "order_ids": packed_order_ids,
+                    "missing_order_ids": ch_ver["missing"],
+                    "do_not_ship_order_ids": ch_ver["do_not_ship_order_ids"],
                 },
                 run_id=jr.run_id if jr else None,
+                status="retrying" if silent_ch else "open",
             )
         finish_run(
             jr,
@@ -2039,24 +2192,25 @@ def _process_channel_orders_impl(
         from notify_ntfy import send_ntfy_card
 
         ch_ok = locals().get("audit", {}).get("ok", bool(saved_files))
-        send_ntfy_card(
-            title=f"{'OMSGuru Dispatched' if ch_ok else 'Label Mismatch'}: {channel_label}",
-            subtitle=f"Batch {batch_name} • {len(matched_ids)} Order(s)",
-            status="success" if ch_ok else "error",
-            metrics=[
-                ("Orders", str(len(matched_ids))),
-                ("Docs Saved", str(len(saved_files))),
-                ("Channel", channel_label.replace("Amazon ", "")),
-            ],
-            rows=[
-                ("Batch", channel_label, batch_name),
-                ("Date Filter", "SLA", ", ".join(sorted(dates_set))),
-                ("Audit", "OMSGuru", locals().get("audit", {}).get("summary") or post_status or "Ready to ship"),
-            ],
-            footer=f"Folder: {target_drive_dir}",
-            click_url="https://ehomekart-sales-pulse.vercel.app/",
-            priority="default" if ch_ok else "high",
-        )
+        if not locals().get("suppress_ch_ntfy", False):
+            send_ntfy_card(
+                title=f"{'OMSGuru Dispatched' if ch_ok else 'Label Mismatch'}: {channel_label}",
+                subtitle=f"Batch {batch_name} • {len(matched_ids)} Order(s)",
+                status="success" if ch_ok else "error",
+                metrics=[
+                    ("Orders", str(len(matched_ids))),
+                    ("Docs Saved", str(len(saved_files))),
+                    ("Channel", channel_label.replace("Amazon ", "")),
+                ],
+                rows=[
+                    ("Batch", channel_label, batch_name),
+                    ("Date Filter", "SLA", ", ".join(sorted(dates_set))),
+                    ("Audit", "OMSGuru", locals().get("audit", {}).get("summary") or post_status or "Ready to ship"),
+                ],
+                footer=f"Folder: {target_drive_dir}",
+                click_url="https://ehomekart-sales-pulse.vercel.app/",
+                priority="default" if ch_ok else "high",
+            )
     except Exception as exc:
         print(f"Note: ntfy card skipped ({exc})")
 
@@ -2611,7 +2765,50 @@ def _process_batch_id_impl(
             post_status = re.sub(r"\s*\|\s*Skipped\s+\d+\s+bad:[^|]*", "", post_status).strip()
     has_partial = bool(oms_new_shipment_ids) or bool(raw_skipped_batch) or batch_failed_cnt > 0
     batch_run_status = ("partial" if has_partial else "ok") if ok_batch else "error"
-    batch_order_ids = sorted({str(v).strip() for v in (oms_sid_to_order_id or {}).values() if str(v).strip()})[:50]
+    batch_order_ids = sorted({str(v).strip() for v in (oms_sid_to_order_id or {}).values() if str(v).strip()})
+    expected_batch_ids = set(batch_order_ids) if batch_order_ids else set(oms_shipment_ids)
+    # Build AWB/SID -> order_id map for exact ID-set verification
+    awb_map_batch: dict[str, str] = {
+        str(k).strip().upper(): str(v).strip()
+        for k, v in (oms_sid_to_order_id or {}).items()
+        if k and v
+    }
+    b_lbl_txt_ok, b_inv_txt_ok, b_lbl_ids, b_inv_ids = _extract_doc_id_sets(
+        saved_files, expected_batch_ids, awb_to_order_id=awb_map_batch
+    )
+    b_ver = verify_dispatch_id_sets(
+        expected_ids=expected_batch_ids,
+        cancelled_ids=set(),
+        label_ids=b_lbl_ids,
+        invoice_ids=b_inv_ids,
+        awb_to_order_id=awb_map_batch,
+        dispatch_pending=(not batch_ready_ok),
+        oms_ready_to_ship=batch_ready_ok,
+    )
+    # Record saved shipment_docs ledger entries (best-effort; flags AWB mismatch immediately)
+    batch_awb_mismatches: list[dict[str, Any]] = []
+    if ok_batch and oms_shipment_ids and emitted_names:
+        lbl_fname = next((n for n in emitted_names if "label" in n.lower()), emitted_names[0])
+        inv_fname = next((n for n in emitted_names if "invoice" in n.lower()), "")
+        for sid in sorted(oms_shipment_ids):
+            claim_shipment_doc(sid, "label", source="oms_process", batch_id=batch_name)
+            res_l = mark_shipment_doc_saved(sid, "label", file_name=lbl_fname)
+            if res_l.get("awb_mismatch"):
+                batch_awb_mismatches.append(res_l)
+            if inv_fname:
+                claim_shipment_doc(sid, "invoice", source="oms_process", batch_id=batch_name)
+                mark_shipment_doc_saved(sid, "invoice", file_name=inv_fname)
+
+    batch_can_auto_resolve = ok_batch and not batch_awb_mismatches and (
+        b_ver["can_auto_resolve"]
+        or (
+            (not b_lbl_txt_ok or not b_inv_txt_ok)
+            and not b_ver["do_not_ship_order_ids"]
+            and not has_partial
+            and final_lbl_pages >= processed_orders
+            and int(audit_result.get("invoice_pages", 0) or 0) >= processed_orders
+        )
+    )
     step(
         jr,
         "audited",
@@ -2623,6 +2820,9 @@ def _process_batch_id_impl(
             "new": len(oms_new_shipment_ids),
             "skipped": len(raw_skipped_batch),
             "order_ids": batch_order_ids,
+            "expected_order_ids": sorted(expected_batch_ids),
+            "awb_to_order_id": awb_map_batch,
+            "do_not_ship_order_ids": b_ver["do_not_ship_order_ids"],
         },
     )
     step(
@@ -2636,25 +2836,46 @@ def _process_batch_id_impl(
     )
 
     att_ch = "flex" if "flex" in channel_label.lower() else channel_label
+    suppress_batch_ntfy = False
     if batch_failed_cnt > 0:
         record_attention(
             "pack_failed",
             channel=att_ch,
             batch_id=batch_name,
             summary=f"{channel_label} {batch_name}: {batch_failed_cnt} order(s) Failed in OMSGuru",
-            details={"oms_batch_id": batch_id, "failed_count": batch_failed_cnt},
+            details={"oms_batch_id": batch_id, "failed_count": batch_failed_cnt, "order_ids": batch_order_ids},
             run_id=jr.run_id if jr else None,
         )
-    if ok_batch:
+    if batch_awb_mismatches:
+        record_attention(
+            "label_mismatch",
+            channel=att_ch,
+            batch_id=batch_name,
+            summary=str(batch_awb_mismatches[0].get("message") or f"DO NOT SHIP OLD LABEL ({batch_name})")[:450],
+            details={
+                "oms_batch_id": batch_id,
+                "awb_mismatch": True,
+                "do_not_ship_order_ids": [str(m.get("old_awb") or "") for m in batch_awb_mismatches if m.get("old_awb")],
+            },
+            run_id=jr.run_id if jr else None,
+            status="open",
+        )
+    if batch_can_auto_resolve:
         resolve_attention(channel=att_ch, kinds=("missed_slot", "worker_error"), resolved_by="auto_resolved")
         resolve_kinds: tuple[str, ...] = ("label_mismatch", "dispatch_pending")
         if not has_partial:
             resolve_kinds = resolve_kinds + ("stuck_new",)
         resolve_attention(channel=att_ch, kinds=resolve_kinds, batch_id=batch_name, resolved_by="auto_resolved")
         resolve_attention(channel="omsguru", kinds=("session_expired",), resolved_by="auto_resolved")
-    else:
-        if docs_batch_ok:
+    elif not ok_batch:
+        if docs_batch_ok and not b_ver["do_not_ship_order_ids"] and not batch_awb_mismatches:
             resolve_attention(channel=att_ch, kinds=("label_mismatch",), batch_id=batch_name, resolved_by="auto_resolved")
+        silent_batch = _should_silent_retry(
+            att_ch,
+            do_not_ship_ids=b_ver["do_not_ship_order_ids"],
+            awb_mismatch=bool(batch_awb_mismatches),
+        )
+        suppress_batch_ntfy = silent_batch
         record_attention(
             "dispatch_pending" if docs_batch_ok else "label_mismatch",
             channel=att_ch,
@@ -2665,8 +2886,13 @@ def _process_batch_id_impl(
                 "expected": processed_orders,
                 "label_pages": audit_result.get("label_pages", 0),
                 "invoice_pages": audit_result.get("invoice_pages", 0),
+                "order_ids": batch_order_ids,
+                "missing_order_ids": b_ver["missing"],
+                "do_not_ship_order_ids": b_ver["do_not_ship_order_ids"],
+                "awb_mismatch": bool(batch_awb_mismatches),
             },
             run_id=jr.run_id if jr else None,
+            status="retrying" if silent_batch else "open",
         )
     finish_run(
         jr,
@@ -2684,30 +2910,31 @@ def _process_batch_id_impl(
         dry_run=False,
     )
 
-    # Send crisp PNG summary card via ntfy outside Playwright loop
+    # Send crisp PNG summary card via ntfy outside Playwright loop (suppressed on silent Attempt-1 retry)
     try:
         from notify_ntfy import send_ntfy_card
 
-        rows = [
-            ("Batch ID", channel_label, batch_name),
-            ("Post Status", "OMSGuru", post_status or "Submitted"),
-            ("Label Audit", "Docs Check", audit_result.get("summary") or f"{len(saved_files)} file(s)"),
-        ]
-        ntfy_ok = bool(audit_result.get("ok"))
-        send_ntfy_card(
-            title=f"{'Dispatched' if ntfy_ok else 'Label Mismatch'}: {channel_label}",
-            subtitle=f"Batch {batch_name} • {'All Docs Verified' if ntfy_ok else 'Action Needed'}",
-            status="success" if ntfy_ok else "error",
-            metrics=[
-                ("Orders", str(processed_orders)),
-                ("Labels", f"{audit_result.get('label_pages', 0)}/{processed_orders}"),
-                ("Invoices", str(audit_result.get("invoice_pages", 0))),
-            ],
-            rows=rows,
-            footer=f"Folder: {target_drive_dir}",
-            click_url="https://ehomekart-sales-pulse.vercel.app/",
-            priority="default" if ntfy_ok else "high",
-        )
+        if not suppress_batch_ntfy:
+            rows = [
+                ("Batch ID", channel_label, batch_name),
+                ("Post Status", "OMSGuru", post_status or "Submitted"),
+                ("Label Audit", "Docs Check", audit_result.get("summary") or f"{len(saved_files)} file(s)"),
+            ]
+            ntfy_ok = bool(audit_result.get("ok")) and not batch_awb_mismatches
+            send_ntfy_card(
+                title=f"{'DO NOT SHIP OLD LABEL' if batch_awb_mismatches else ('Dispatched' if ntfy_ok else 'Label Mismatch')}: {channel_label}",
+                subtitle=f"Batch {batch_name} • {'All Docs Verified' if ntfy_ok else 'Action Needed'}",
+                status="success" if ntfy_ok else "error",
+                metrics=[
+                    ("Orders", str(processed_orders)),
+                    ("Labels", f"{audit_result.get('label_pages', 0)}/{processed_orders}"),
+                    ("Invoices", str(audit_result.get("invoice_pages", 0))),
+                ],
+                rows=rows,
+                footer=f"Folder: {target_drive_dir}",
+                click_url="https://ehomekart-sales-pulse.vercel.app/",
+                priority="max" if batch_awb_mismatches else ("default" if ntfy_ok else "high"),
+            )
     except Exception as exc:
         print(f"Note: ntfy card skipped ({exc})")
 
@@ -2808,7 +3035,7 @@ def main() -> None:
 
                 jr_wait = (
                     start_run("scan", channel="Amazon Flex", initial_step="queued")
-                    if int(args.wait_seconds or 0) > 0
+                    if (int(args.wait_seconds or 0) > 0 or os.getenv("EHK_OPS_RUN_ID", "").strip().isdigit())
                     else None
                 )
                 with sync_playwright() as p:
@@ -2903,9 +3130,28 @@ def main() -> None:
                             # Process clean batches first; defer Short/suspicious batches to the end so healthy orders never wait.
                             batches.sort(key=lambda b: (1 if re.search(r"\bShort\s+[1-9]\d*\b", str(b.get("summary") or ""), re.I) else 0, int(b.get("batch_id") or 0)))
                             print(f"Found {len(batches)} pending Amazon Flex batch(es) (clean first, Short last):", batches)
-                            step(jr_wait, f"found {len(batches)} Flex batch(es)", {"batches": len(batches)})
+                            # Capture pre-pack manifest BEFORE packing starts so even an rc=124 timeout keeps all unfinished/untested picklists
+                            prepack_manifest = [
+                                {
+                                    "batch_id": str(b.get("batch_id") or ""),
+                                    "picklist_id": str(b.get("batch_name") or b.get("batch_id") or ""),
+                                    "summary": str(b.get("summary") or "")[:160],
+                                    "short": int((re.search(r"\bShort\s+(\d+)\b", str(b.get("summary") or ""), re.I).group(1)) if re.search(r"\bShort\s+(\d+)\b", str(b.get("summary") or ""), re.I) else 0),
+                                    "pending": int((re.search(r"\bNew\s+(\d+)\b", str(b.get("summary") or ""), re.I).group(1)) if re.search(r"\bNew\s+(\d+)\b", str(b.get("summary") or ""), re.I) else 0),
+                                }
+                                for b in batches
+                            ]
+                            step(
+                                jr_wait,
+                                f"found {len(batches)} Flex batch(es)",
+                                {"batches": len(batches), "pending_picklists": prepack_manifest},
+                            )
                             worst_rc = 0
+                            consecutive_clean_zero = 0
+                            outage_deferral: dict[str, Any] | None = None
+                            completed_batch_ids: list[str] = []
                             for idx, b in enumerate(batches):
+                                is_short_b = bool(re.search(r"\bShort\s+[1-9]\d*\b", str(b.get("summary") or ""), re.I))
                                 rc = process_batch_id(
                                     b["batch_id"],
                                     channel_label="Amazon Flex",
@@ -2917,15 +3163,46 @@ def main() -> None:
                                     skip_final_scan=(idx < len(batches) - 1),
                                     warehouse_verified=(idx > 0),
                                 )
-                                if rc != 0:
+                                if rc == 0:
+                                    completed_batch_ids.append(str(b.get("batch_id") or ""))
+                                    consecutive_clean_zero = 0
+                                else:
                                     worst_rc = max(worst_rc, rc)
                                     overall_rc = max(overall_rc, rc)
-                            finish_run(
-                                jr_wait,
-                                status="ok" if worst_rc == 0 else "error",
-                                current_step="completed Flex batches" if worst_rc == 0 else "Flex batch error",
-                                progress={"batches": len(batches), "worst_rc": worst_rc},
-                            )
+                                    if not is_short_b:
+                                        consecutive_clean_zero += 1
+                                        if consecutive_clean_zero >= 2:
+                                            outage_deferral = compute_outage_deferral(prepack_manifest, idx)
+                                            print(
+                                                f"[OUTAGE_BREAKER] 2 consecutive clean Flex batches moved 0 orders; "
+                                                f"deferring {len(outage_deferral['deferred_batches'])} batch(es) "
+                                                f"with offsets {outage_deferral['retry_offsets_min']}m.",
+                                                flush=True,
+                                            )
+                                            overall_rc = 3
+                                            break
+                            finish_prog: dict[str, Any] = {
+                                "batches": len(batches),
+                                "completed_batch_ids": completed_batch_ids,
+                                "worst_rc": worst_rc,
+                            }
+                            if outage_deferral is not None:
+                                finish_prog["outage_deferral"] = outage_deferral
+                                finish_prog["deferred_picklists"] = outage_deferral["deferred_batches"]
+                                finish_run(
+                                    jr_wait,
+                                    status="partial",
+                                    current_step="oms_systemic deferred",
+                                    progress=finish_prog,
+                                    error_summary=f"OMSGuru outage breaker deferred {len(outage_deferral['deferred_batches'])} batch(es).",
+                                )
+                            else:
+                                finish_run(
+                                    jr_wait,
+                                    status="ok" if worst_rc == 0 else "error",
+                                    current_step="completed Flex batches" if worst_rc == 0 else "Flex batch error",
+                                    progress=finish_prog,
+                                )
                     finally:
                         close_portal_context(
                             browser,

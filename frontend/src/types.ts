@@ -130,6 +130,8 @@ export interface OpsJob {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  resolved_by_job_id?: number | null;
+  resolved_at?: string | null;
 }
 
 export interface OpsWorker {
@@ -173,7 +175,7 @@ export interface OpsAttentionItem {
   slot_key: string;
   summary: string;
   details_json: Record<string, unknown>;
-  status: 'open' | 'handled' | 'retried' | string;
+  status: 'open' | 'handled' | 'retried' | 'retrying' | string;
   run_id: number | null;
   created_at: string;
   handled_at: string | null;

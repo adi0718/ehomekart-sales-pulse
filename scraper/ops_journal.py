@@ -459,6 +459,9 @@ def _redact_details(obj: Any, depth: int = 0) -> Any:
     return _sanitize_text(str(obj))[:500]
 
 
+_NON_RETRYABLE_ATTN_KINDS = {"session_expired", "hazmat_unavailable", "worker_error", "pack_failed"}
+
+
 def record_attention(
     kind: str,
     *,
@@ -480,7 +483,15 @@ def record_attention(
         raw_rid = os.getenv("EHK_OPS_RUN_ID", "").strip()
         if raw_rid.isdigit():
             run_id = int(raw_rid)
+    clean_details = _redact_details(details or {})
     eff_status = status if status in ("open", "retrying") else "open"
+    # Safety invariant: never defer/suppress non-retryable alerts, DO NOT PACK items, or AWB mismatches.
+    if (
+        kind in _NON_RETRYABLE_ATTN_KINDS
+        or bool(clean_details.get("do_not_ship_order_ids"))
+        or bool(clean_details.get("awb_mismatch"))
+    ):
+        eff_status = "open"
     payload: dict[str, Any] = {
         "kind": kind,
         "channel": (channel or "")[:64],
@@ -489,7 +500,7 @@ def record_attention(
         "order_id": (order_id or "")[:64],
         "slot_key": (slot_key or "")[:96],
         "summary": _sanitize_text(summary or kind)[:500],
-        "details_json": _redact_details(details or {}),
+        "details_json": clean_details,
         "status": eff_status,
     }
     if run_id is not None:
@@ -501,6 +512,17 @@ def record_attention(
         msg = str(exc)
         if "23505" in msg or "duplicate key" in msg.lower():
             return False
+        # Graceful fallback before 008_reliability_and_shipment_docs.sql is applied
+        if eff_status == "retrying" and ("23514" in msg or "ops_attention_status_check" in msg):
+            payload["status"] = "open"
+            try:
+                client.table("ops_attention").insert(payload).execute()
+                return True
+            except Exception as exc2:
+                if "23505" in str(exc2) or "duplicate key" in str(exc2).lower():
+                    return False
+                _warn_db_error("attention", exc2)
+                return False
         _warn_db_error("attention", exc)
         return False
 
@@ -591,11 +613,16 @@ def resolve_attention(
             return 0
 
         now_iso = datetime.now(timezone.utc).isoformat()
+        eff_resolved_by = str(resolved_by or "auto_resolved").strip()
+        if eff_resolved_by == "auto_resolved":
+            env_jid = os.getenv("EHK_OPS_JOB_ID", "").strip()
+            if env_jid.isdigit():
+                eff_resolved_by = f"auto_resolved:job_{env_jid}"
         client.table("ops_attention").update(
             {
                 "status": "handled",
                 "handled_at": now_iso,
-                "handled_by": (resolved_by or "auto_resolved")[:120],
+                "handled_by": eff_resolved_by[:120],
             }
         ).in_("id", match_ids).execute()
         return len(match_ids)
@@ -639,13 +666,39 @@ def promote_stale_retrying(
             retry_active = False
             details = r.get("details_json") or {}
             retry_jid = details.get("retry_job_id")
-            if retry_jid and age_min < hard_minutes:
-                try:
-                    rj = sb.table("ops_jobs").select("status").eq("id", int(retry_jid)).limit(1).execute().data or []
-                    if rj and str(rj[0].get("status") or "") in ("queued", "running"):
-                        retry_active = True
-                except Exception:
-                    pass
+            if age_min < hard_minutes:
+                if retry_jid:
+                    try:
+                        rj = sb.table("ops_jobs").select("status").eq("id", int(retry_jid)).limit(1).execute().data or []
+                        if rj and str(rj[0].get("status") or "") in ("queued", "running"):
+                            retry_active = True
+                    except Exception:
+                        pass
+                else:
+                    # Fallback: check if any retry job for this channel is currently queued/running
+                    try:
+                        rch = str(r.get("channel") or "").strip().lower()
+                        r_vars = list(_ATTN_CHANNEL_ALIASES.get(rch, {rch})) if rch else []
+                        if r_vars:
+                            aj = (
+                                sb.table("ops_jobs")
+                                .select("id,channel,status,params")
+                                .in_("channel", r_vars)
+                                .in_("status", ["queued", "running"])
+                                .limit(5)
+                                .execute()
+                                .data
+                                or []
+                            )
+                            rb = str(r.get("batch_id") or "").strip().lower()
+                            r_oms = str(details.get("oms_batch_id") or "").strip().lower()
+                            for j in aj:
+                                jb = str((j.get("params") or {}).get("batch_id") or "").strip().lower()
+                                if not (rb or r_oms) or not jb or jb in (rb, r_oms):
+                                    retry_active = True
+                                    break
+                    except Exception:
+                        pass
             if retry_active and age_min < hard_minutes:
                 continue
             upd = (
@@ -671,7 +724,9 @@ def promote_stale_retrying(
                 except Exception:
                     pass
     except Exception as exc:
-        _warn_db_error("promote_stale_retrying", exc)
+        msg = str(exc)
+        if "22P02" not in msg and "ops_attention_status_check" not in msg:
+            _warn_db_error("promote_stale_retrying", exc)
     return promoted
 
 
@@ -696,5 +751,7 @@ def stamp_parent_job_resolved(
         ).eq("id", int(parent_job_id)).execute()
         return True
     except Exception as exc:
-        _warn_db_error("stamp_parent_job_resolved", exc)
+        msg = str(exc)
+        if "42703" not in msg and "resolved_by_job_id" not in msg:
+            _warn_db_error("stamp_parent_job_resolved", exc)
         return False

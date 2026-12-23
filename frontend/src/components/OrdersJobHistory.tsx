@@ -34,7 +34,19 @@ function formatDur(startIso: string | null, endIso: string | null): string {
   return m > 0 ? `${m}m ${rem}s` : `${rem}s`;
 }
 
-function renderJobStatusBadge(status: string) {
+function renderJobStatusBadge(job: OpsJob) {
+  if (job.resolved_by_job_id) {
+    const fixedAt = job.resolved_at ? formatIstTime(job.resolved_at) : '';
+    return (
+      <span
+        title={`Recovered automatically by Job #${job.resolved_by_job_id}`}
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200"
+      >
+        <CheckCircle2 className="w-3 h-3" /> Fixed{fixedAt ? ` at ${fixedAt}` : ''}
+      </span>
+    );
+  }
+  const status = job.status;
   switch (status) {
     case 'ok':
       return (
@@ -76,6 +88,11 @@ function renderJobStatusBadge(status: string) {
 }
 
 function summarizeRunResult(job: OpsJob, run: OpsRun | undefined): string {
+  if (job.resolved_by_job_id) {
+    const fixedAt = job.resolved_at ? formatIstTime(job.resolved_at) : '';
+    const orig = run?.error_summary ? ` (was: ${run.error_summary.slice(0, 80)})` : '';
+    return `Fixed${fixedAt ? ` at ${fixedAt}` : ''} by #${job.resolved_by_job_id}${orig}`;
+  }
   if (run?.error_summary) return run.error_summary;
   const prog = run?.progress_json || {};
   const parts: string[] = [];
@@ -274,7 +291,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                         {job.source}
                       </span>
                     </div>
-                    {renderJobStatusBadge(job.status)}
+                    {renderJobStatusBadge(job)}
                   </div>
                   <div className="text-[11px] text-slate-700 break-words">
                     {summarizeRunResult(job, run)}
@@ -344,7 +361,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                           {job.worker_host || '—'}
                         </span>
                       </td>
-                      <td className="py-2.5 px-2 whitespace-nowrap">{renderJobStatusBadge(job.status)}</td>
+                      <td className="py-2.5 px-2 whitespace-nowrap">{renderJobStatusBadge(job)}</td>
                       <td className="py-2.5 px-2 whitespace-nowrap text-right font-mono-num text-slate-600">
                         {formatDur(job.started_at || job.created_at, job.finished_at)}
                       </td>

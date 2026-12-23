@@ -334,7 +334,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         fetchOpsRunsForOrdersTab(30, 15),
         fetchOpsJobsForOrdersTab(30, 15),
         fetchOpsWorkersFromSupabase({ throwOnError: true }),
-        fetchOpsAttentionFromSupabase('open', 30),
+        fetchOpsAttentionFromSupabase('active_and_resolved', 40),
         fetchOpsSchedulesFromSupabase(),
         fetchLatestOrderSyncTime(),
         fetchLastSyncOkByChannel({ throwOnError: true }),
@@ -441,8 +441,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           if (!row?.id) return;
           setAttentionItems((prev) => {
             const rest = prev.filter((a) => a.id !== row.id);
-            if (row.status !== 'open') return rest;
-            return [row, ...rest].sort((a, b) => b.id - a.id).slice(0, 30);
+            const isAutoResolved =
+              row.status === 'handled' && String(row.handled_by || '').startsWith('auto_resolved');
+            if (row.status !== 'open' && row.status !== 'retrying' && !isAutoResolved) return rest;
+            return [row, ...rest].sort((a, b) => b.id - a.id).slice(0, 45);
           });
         }
       )
@@ -893,6 +895,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     ) => {
       const openAttn = attentionItems.find(
         (a) =>
+          a.status === 'open' &&
           a.kind === 'session_expired' &&
           attnChannels.includes(String(a.channel || '').trim().toLowerCase())
       );

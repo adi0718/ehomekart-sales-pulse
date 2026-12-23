@@ -241,5 +241,133 @@ class TestOutageBreakerAndIdVerification(unittest.TestCase):
         self.assertIn("DO NOT SHIP OLD LABEL", res["message"])
 
 
+class TestSilentRetryAndRecovery(unittest.TestCase):
+    def test_attempt1_silent_retry_eligibility_and_guards(self) -> None:
+        import oms_process_orders as opo
+        from unittest.mock import patch
+
+        # Attempt 1 with >30m before CPT -> silent retry allowed
+        with patch.dict("os.environ", {"EHK_AUTO_RETRY_COUNT": "0"}), patch.object(
+            opo, "_minutes_to_nearest_cpt", return_value=75.0
+        ):
+            self.assertTrue(opo._should_silent_retry("df"))
+            self.assertFalse(opo._should_silent_retry("df", do_not_ship_ids=["406-1"]))
+            self.assertFalse(opo._should_silent_retry("df", awb_mismatch=True))
+
+        # <=30m before CPT -> escalate immediately
+        with patch.dict("os.environ", {"EHK_AUTO_RETRY_COUNT": "0"}), patch.object(
+            opo, "_minutes_to_nearest_cpt", return_value=25.0
+        ):
+            self.assertFalse(opo._should_silent_retry("flex"))
+
+        # Retry >= 1 -> escalate immediately
+        with patch.dict("os.environ", {"EHK_AUTO_RETRY_COUNT": "1"}), patch.object(
+            opo, "_minutes_to_nearest_cpt", return_value=120.0
+        ):
+            self.assertFalse(opo._should_silent_retry("df"))
+
+    def test_record_attention_forces_open_for_non_retryable_and_dns(self) -> None:
+        import ops_journal
+        from unittest.mock import MagicMock, patch
+
+        inserted = []
+        mock_sb = MagicMock()
+        mock_sb.table.return_value.insert.side_effect = lambda p: (inserted.append(p) or MagicMock())
+        with patch.object(ops_journal, "_get_client", return_value=mock_sb):
+            ops_journal.record_attention("session_expired", channel="omsguru", summary="expired", status="retrying")
+            ops_journal.record_attention(
+                "label_mismatch",
+                channel="flex",
+                summary="dns",
+                details={"do_not_ship_order_ids": ["406-9"]},
+                status="retrying",
+            )
+            ops_journal.record_attention("label_mismatch", channel="df", summary="lag", status="retrying")
+        self.assertEqual([x["status"] for x in inserted], ["open", "open", "retrying"])
+
+    def test_promote_stale_retrying_10m_queued_vs_20m_hard_promote(self) -> None:
+        import ops_journal
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import MagicMock, patch
+
+        now = datetime.now(timezone.utc)
+        row_12m = {
+            "id": 1,
+            "kind": "label_mismatch",
+            "channel": "df",
+            "batch_id": "2026-12-23-1",
+            "summary": "waiting",
+            "created_at": (now - timedelta(minutes=12)).isoformat(),
+            "details_json": {"retry_job_id": 500},
+        }
+        row_22m = {
+            "id": 2,
+            "kind": "label_mismatch",
+            "channel": "flex",
+            "batch_id": "P1",
+            "summary": "stale",
+            "created_at": (now - timedelta(minutes=22)).isoformat(),
+            "details_json": {"retry_job_id": 501},
+        }
+
+        updated_ids = []
+
+        def table_router(name: str):
+            tbl = MagicMock()
+            if name == "ops_attention":
+                tbl.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [row_12m, row_22m]
+
+                def upd(payload):
+                    u = MagicMock()
+
+                    def eq1(col, val):
+                        updated_ids.append(val)
+                        e = MagicMock()
+                        e.eq.return_value.execute.return_value.data = [{"id": val}]
+                        return e
+
+                    u.eq.side_effect = eq1
+                    return u
+
+                tbl.update.side_effect = upd
+            elif name == "ops_jobs":
+                # Both jobs report queued
+                tbl.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [{"status": "queued"}]
+            return tbl
+
+        mock_sb = MagicMock()
+        mock_sb.table.side_effect = table_router
+        with patch("notify_ntfy.send_ntfy_card") as mock_ntfy:
+            promoted = ops_journal.promote_stale_retrying(soft_minutes=10, hard_minutes=20, client=mock_sb)
+        # 12m queued row skipped; 22m queued row hard-promoted unconditionally; ntfy fired once
+        self.assertEqual([r["id"] for r in promoted], [2])
+        self.assertEqual(updated_ids, [2])
+        self.assertEqual(mock_ntfy.call_count, 1)
+
+    def test_stamp_parent_job_resolved(self) -> None:
+        import ops_journal
+        from unittest.mock import MagicMock
+
+        mock_sb = MagicMock()
+        ok = ops_journal.stamp_parent_job_resolved(101, 202, client=mock_sb)
+        self.assertTrue(ok)
+        mock_sb.table.assert_called_with("ops_jobs")
+        args, _ = mock_sb.table.return_value.update.call_args
+        self.assertEqual(args[0]["resolved_by_job_id"], 202)
+        self.assertIn("resolved_at", args[0])
+
+    def test_extract_order_ids_skips_invoice_literal(self) -> None:
+        import oms_process_orders as opo
+
+        rows = [
+            {"orderCell": "Invoice\nOrderID 406-1234567-1234567\nSubOrderID ABC"},
+            {"orderCell": "Invoice\nOD339433050348682100"},
+            {"orderCell": "Invoice\n30824503OYM08C41ED"},
+        ]
+        got = opo._extract_order_ids_from_rows(rows)
+        self.assertEqual(got, ["406-1234567-1234567", "OD339433050348682100", "30824503OYM08C41ED"])
+        self.assertNotIn("Invoice", got)
+
+
 if __name__ == "__main__":
     unittest.main()

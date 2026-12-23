@@ -10,6 +10,7 @@ Tier 3: Direct Seller Flex document pull (reuses `sellerflex_docs.py`) + urgent 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import re
 import sys
@@ -22,7 +23,13 @@ if str(SCRAPER_DIR) not in sys.path:
 from amazon_session_store import _get_supabase_client
 from notify_ntfy import send_ntfy_card
 from ops_journal import record_attention
-from print_queue import format_clean_packet_name, sync_print_queue_manifest, DAILY_SLIPS_ROOT
+from print_queue import (
+    DAILY_SLIPS_ROOT,
+    claim_shipment_doc,
+    format_clean_packet_name,
+    mark_shipment_doc_saved,
+    sync_print_queue_manifest,
+)
 
 PORTAL_URLS = {
     "FLEX": "https://sellerflex.amazon.in/fulfillment/orders",
@@ -50,6 +57,51 @@ def classify_stuck_reason(error_text: str) -> str:
     return "oms_sync_lag"
 
 
+_RE_SF_SID = re.compile(r"_SellerFlex_([A-Za-z0-9]{6,16})_", re.I)
+_RE_AWB = re.compile(r"\b(?:AWB|Tracking\s*(?:ID|No\.?)|Waybill)\s*[:#-]?\s*([A-Z0-9]{8,20})\b", re.I)
+
+
+def _extract_awb_from_pdf(pdf_path: Path) -> str:
+    """Best-effort AWB/tracking extraction from a downloaded label PDF."""
+    if not pdf_path.exists() or pdf_path.suffix.lower() != ".pdf":
+        return ""
+    text = ""
+    try:
+        try:
+            import pymupdf as fitz  # type: ignore
+        except Exception:
+            import fitz  # type: ignore
+        doc = fitz.open(str(pdf_path))
+        try:
+            text = "\n".join(pg.get_text("text") or "" for pg in doc)
+        finally:
+            doc.close()
+    except Exception:
+        try:
+            from pypdf import PdfReader  # type: ignore
+            text = "\n".join(pg.extract_text() or "" for pg in PdfReader(str(pdf_path)).pages)
+        except Exception:
+            return ""
+    m = _RE_AWB.search(text or "")
+    return m.group(1).strip().upper() if m else ""
+
+
+def _atomic_copy_to_to_print(src: Path, dest: Path) -> None:
+    """Write via a sibling temp file and atomically move into TO_PRINT/."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
+    try:
+        tmp_path.write_bytes(src.read_bytes())
+        os.replace(tmp_path, dest)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
+        raise
+
+
 def run_platform_fallback(
     *,
     channel: str,
@@ -59,8 +111,9 @@ def run_platform_fallback(
     date_str: str | None = None,
 ) -> dict[str, Any]:
     """
-    Attempt Tier 2 diagnosis + Tier 3 Seller Flex fallback docs recovery.
-    Never double-packs; tags any recovered PDF with `FALLBACK_` prefix in `TO_PRINT/`.
+    Attempt Tier 2 diagnosis + Phase 1 read-only Seller Flex fallback docs recovery.
+    Zero pack clicks; routes every PDF through shipment_docs ledger (claim -> temp ->
+    atomic move to TO_PRINT/ -> mark_saved with AWB) and escalates immediately on AWB mismatch.
     """
     ch_low = (channel or "").strip().lower()
     ch_code = "FLEX" if "flex" in ch_low else ("DF" if "df" in ch_low else ("FC" if "fc" in ch_low or "firstcry" in ch_low else "FK"))
@@ -75,6 +128,8 @@ def run_platform_fallback(
         "diagnosed_reason": reason,
         "portal_url": PORTAL_URLS.get(ch_code, ""),
         "recovered_files": [],
+        "skipped_duplicate_docs": [],
+        "awb_mismatches": [],
         "already_resolved_orders": [],
         "escalated": False,
     }
@@ -111,30 +166,123 @@ def run_platform_fallback(
     if ch_code == "FLEX" and (batch_name or resolved_trackers or oids) and reason not in ("cancelled_on_platform", "hazmat_blocked"):
         try:
             from sellerflex_docs import fetch_missing_sellerflex_docs
-            saved = fetch_missing_sellerflex_docs(
-                batch_name=batch_name or f"FALLBACK_{d}",
+            hhmm = datetime.now(IST).strftime("%H%M")
+            target_sids = set(resolved_trackers or oids)
+            fetch_res = fetch_missing_sellerflex_docs(
+                picklist_name=batch_name or f"FALLBACK_{d}",
+                oms_shipment_ids=set(),
+                oms_label_pages=0,
+                oms_invoice_pages=0,
+                channel_label="Amazon Flex",
+                run_tag=hhmm,
                 date_ist=d,
-                target_shipments=resolved_trackers or oids or None,
+                direct_missing_sids=target_sids or None,
             )
+            saved_paths = (fetch_res.get("saved_paths") or []) if isinstance(fetch_res, dict) else (fetch_res or [])
             tp_dir = DAILY_SLIPS_ROOT / d / "TO_PRINT"
             tp_dir.mkdir(parents=True, exist_ok=True)
-            hhmm = datetime.now(IST).strftime("%H%M")
             out_files: list[str] = []
-            for p in saved or []:
+            for p in saved_paths:
                 src = Path(p)
-                if not src.exists():
+                if not src.exists() or src.suffix.lower() != ".pdf":
                     continue
                 kind = "Labels" if "label" in src.name.lower() else "Invoices"
+                doc_type = "label" if kind == "Labels" else "invoice"
+                sid_m = _RE_SF_SID.search(src.name)
+                sid = sid_m.group(1).strip() if sid_m else (resolved_trackers[0] if len(resolved_trackers) == 1 else (batch_name or src.stem))
+                awb = _extract_awb_from_pdf(src) if doc_type == "label" else ""
+
+                claimed = claim_shipment_doc(sid, doc_type, source="platform_fallback", batch_id=batch_name)
+                if not claimed:
+                    # Already claimed/saved earlier — still check for AWB mismatch before skipping
+                    chk = mark_shipment_doc_saved(sid, doc_type, file_name=src.name, awb=awb)
+                    if chk.get("awb_mismatch"):
+                        msg = str(chk.get("message") or f"DO NOT SHIP OLD LABEL for {sid}")
+                        result["awb_mismatches"].append(chk)
+                        result["escalated"] = True
+                        record_attention(
+                            "label_mismatch",
+                            channel="flex",
+                            batch_id=batch_name,
+                            shipment_id=sid,
+                            summary=msg[:450],
+                            details={
+                                "awb_mismatch": True,
+                                "old_awb": chk.get("old_awb"),
+                                "new_awb": chk.get("new_awb"),
+                                "do_not_ship_order_ids": [sid],
+                                "portal_url": result["portal_url"],
+                            },
+                            status="open",
+                        )
+                        send_ntfy_card(
+                            title=f"DO NOT SHIP OLD LABEL: {sid}",
+                            subtitle=msg[:240],
+                            status="error",
+                            level="urgent",
+                            priority="max",
+                            metrics=[
+                                ("Old AWB", str(chk.get("old_awb") or "?")),
+                                ("New AWB", str(chk.get("new_awb") or "?")),
+                            ],
+                            rows=[("Action", "Hold parcel", f"Reprint new label for {sid}")],
+                            click_url=result["portal_url"],
+                            dedupe_key=f"awb_mismatch|{sid}|{chk.get('new_awb')}",
+                            dedupe_sec=3600,
+                        )
+                    else:
+                        result["skipped_duplicate_docs"].append(f"{sid}:{doc_type}")
+                    continue
+
                 clean = "FALLBACK_" + format_clean_packet_name(ch_code, kind, 1, batch_name, hhmm=hhmm, dest_dir=tp_dir)
                 dest = tp_dir / clean
-                dest.write_bytes(src.read_bytes())
+                _atomic_copy_to_to_print(src, dest)
+                saved_chk = mark_shipment_doc_saved(sid, doc_type, file_name=dest.name, awb=awb)
+                if saved_chk.get("awb_mismatch"):
+                    msg = str(saved_chk.get("message") or f"DO NOT SHIP OLD LABEL for {sid}")
+                    result["awb_mismatches"].append(saved_chk)
+                    result["escalated"] = True
+                    record_attention(
+                        "label_mismatch",
+                        channel="flex",
+                        batch_id=batch_name,
+                        shipment_id=sid,
+                        summary=msg[:450],
+                        details={
+                            "awb_mismatch": True,
+                            "old_awb": saved_chk.get("old_awb"),
+                            "new_awb": saved_chk.get("new_awb"),
+                            "do_not_ship_order_ids": [sid],
+                            "portal_url": result["portal_url"],
+                        },
+                        status="open",
+                    )
+                    send_ntfy_card(
+                        title=f"DO NOT SHIP OLD LABEL: {sid}",
+                        subtitle=msg[:240],
+                        status="error",
+                        level="urgent",
+                        priority="max",
+                        metrics=[
+                            ("Old AWB", str(saved_chk.get("old_awb") or "?")),
+                            ("New AWB", str(saved_chk.get("new_awb") or "?")),
+                        ],
+                        rows=[("Action", "Hold parcel", f"Reprint new label for {sid}")],
+                        click_url=result["portal_url"],
+                        dedupe_key=f"awb_mismatch|{sid}|{saved_chk.get('new_awb')}",
+                        dedupe_sec=3600,
+                    )
                 out_files.append(dest.name)
             if out_files:
                 result["recovered_files"] = out_files
                 sync_print_queue_manifest(d, force=True)
-                return result
+                if not result["awb_mismatches"]:
+                    return result
         except Exception as exc:
             result["fallback_error"] = str(exc)[:240]
+
+    if result["awb_mismatches"]:
+        return result
 
     # Escalate clearly via Urgent ntfy + ops_attention so staff can handle directly on portal
     result["escalated"] = True

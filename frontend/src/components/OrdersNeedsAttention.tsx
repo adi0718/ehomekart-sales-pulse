@@ -24,8 +24,31 @@ const KIND_META: Record<string, { label: string; cls: string }> = {
   session_expired: { label: 'Session Expired', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
   missed_slot: { label: 'Missed Slot', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
   label_mismatch: { label: 'Label Mismatch', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
+  dispatch_pending: { label: 'Dispatch Pending', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
+  pack_failed: { label: 'Pack Failed', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
   worker_error: { label: 'Worker Timeout / Error', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
 };
+
+function getDoNotShipIds(item: OpsAttentionItem): string[] {
+  const raw = item.details_json?.do_not_ship_order_ids;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((x) => String(x || '').trim()).filter(Boolean);
+}
+
+function isAutoResolvedItem(item: OpsAttentionItem): boolean {
+  return item.status === 'handled' && String(item.handled_by || '').startsWith('auto_resolved');
+}
+
+function isPartialItem(item: OpsAttentionItem): boolean {
+  if (item.status !== 'open') return false;
+  const d = item.details_json || {};
+  return (
+    item.kind === 'dispatch_pending' ||
+    item.kind === 'stuck_new' ||
+    String(d.state || '').toLowerCase() === 'partial' ||
+    (Array.isArray(d.missing_order_ids) && d.missing_order_ids.length > 0 && Number(d.label_pages || 0) > 0)
+  );
+}
 
 function mapChannelToRelogin(ch: string, summary: string): PortalReloginTarget {
   const s = `${ch} ${summary}`.toLowerCase();
@@ -52,22 +75,103 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
   onAction,
   onRelogin,
 }) => {
-  const openItems = items.filter((i) => i.status === 'open');
-  const retryingItems = items.filter((i) => i.status === 'retrying');
+  const nowMs = Date.now();
+  // Persistent DO NOT PACK warnings never auto-hide until manually marked handled
+  const doNotPackItems = items.filter(
+    (i) => i.status !== 'handled' && getDoNotShipIds(i).length > 0
+  );
+  const openRedItems = items.filter(
+    (i) => i.status === 'open' && !isPartialItem(i) && getDoNotShipIds(i).length === 0
+  );
+  const partialItems = items.filter(
+    (i) => isPartialItem(i) && getDoNotShipIds(i).length === 0
+  );
+  const retryingItems = items.filter(
+    (i) => i.status === 'retrying' && getDoNotShipIds(i).length === 0
+  );
+  // Calm green auto-resolved banner fades after 30 minutes (still visible in history)
+  const autoResolvedRecent = items.filter((i) => {
+    if (!isAutoResolvedItem(i)) return false;
+    const ts = new Date(i.handled_at || i.created_at).getTime();
+    return !Number.isNaN(ts) && nowMs - ts <= 30 * 60 * 1000;
+  });
 
-  if (!openItems.length && !retryingItems.length) return null;
+  if (
+    !doNotPackItems.length &&
+    !openRedItems.length &&
+    !partialItems.length &&
+    !retryingItems.length &&
+    !autoResolvedRecent.length
+  ) {
+    return null;
+  }
 
   return (
     <div className="space-y-2.5">
+      {doNotPackItems.length > 0 && (
+        <section className="rounded-xl border-2 border-rose-500 bg-rose-100/90 p-3.5 shadow-sm space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-extrabold text-rose-950 uppercase tracking-wide flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+              DO NOT PACK — Hold These Orders ({doNotPackItems.length})
+            </h2>
+            <span className="text-[11px] text-rose-800 font-semibold">
+              Stays visible until manually marked handled
+            </span>
+          </div>
+          {doNotPackItems.map((item) => {
+            const dns = getDoNotShipIds(item);
+            const isBusy = busyId === item.id;
+            return (
+              <div
+                key={item.id}
+                className="rounded-lg border border-rose-400 bg-white px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="font-extrabold text-rose-800 font-mono break-all">
+                    DO NOT PACK {dns.join(', ')}
+                  </div>
+                  <p className="text-[11.5px] text-slate-800 break-words">{item.summary}</p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        void navigator.clipboard?.writeText(`DO NOT PACK ${dns.join(', ')}\n${item.summary}`);
+                      } catch {
+                        // ignore clipboard errors
+                      }
+                    }}
+                    className="min-h-[30px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onAction(item.id, 'mark_handled')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="w-3 h-3" />
+                    Mark Handled
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      )}
+
       {retryingItems.length > 0 && (
         <section className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 shadow-2xs space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-xs font-bold text-blue-950 uppercase tracking-wide flex items-center gap-1.5">
               <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />
               Retrying Automatically ({retryingItems.length})
             </h2>
             <span className="text-[11px] text-blue-700 font-medium">
-              No action needed — checking again shortly
+              OMSGuru not packing / checking automatically — no action needed
             </span>
           </div>
           {retryingItems.map((item) => (
@@ -87,12 +191,76 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
         </section>
       )}
 
-      {openItems.length > 0 && (
+      {partialItems.length > 0 && (
+        <section className="rounded-xl border border-amber-300 bg-amber-50/75 p-3 shadow-2xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-bold text-amber-950 uppercase tracking-wide flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              Partial — Waiting ({partialItems.length})
+            </h2>
+            <span className="text-[11px] text-amber-800 font-medium">
+              Some docs ready; remaining orders need checking
+            </span>
+          </div>
+          {partialItems.map((item) => {
+            const d = item.details_json || {};
+            const exp = Number(d.expected || 0);
+            const lbl = Number(d.label_pages || 0);
+            const miss = Array.isArray(d.missing_order_ids) ? d.missing_order_ids.length : Math.max(0, exp - lbl);
+            const isBusy = busyId === item.id;
+            return (
+              <div
+                key={item.id}
+                className="rounded-lg border border-amber-200 bg-white px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">
+                      {item.channel || item.kind}
+                    </span>
+                    {exp > 0 && (
+                      <span className="text-[11px] font-semibold text-amber-900">
+                        {lbl} ready · {miss} waiting
+                      </span>
+                    )}
+                    <span className="text-[10px] font-mono-num text-slate-400">
+                      {formatIstTime(item.created_at)}
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] text-slate-800 break-words">{item.summary}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onAction(item.id, 'retry')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onAction(item.id, 'mark_handled')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="w-3 h-3 text-emerald-600" />
+                    Mark Handled
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {openRedItems.length > 0 && (
         <section className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 shadow-2xs space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-xs font-bold text-rose-950 uppercase tracking-wide flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-              Needs Attention ({openItems.length})
+              Needs Attention ({openRedItems.length})
             </h2>
             <span className="text-[11px] text-rose-700 font-medium">
               Quarantined / operator action required
@@ -100,7 +268,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
           </div>
 
           <div className="space-y-2">
-            {openItems.map((item) => {
+            {openRedItems.map((item) => {
           const meta = KIND_META[item.kind] || {
             label: item.kind,
             cls: 'bg-slate-100 text-slate-800 border-slate-200',
@@ -214,6 +382,42 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
         })}
       </div>
     </section>
+      )}
+
+      {autoResolvedRecent.length > 0 && (
+        <section className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 shadow-2xs space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-bold text-emerald-950 uppercase tracking-wide flex items-center gap-1.5">
+              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              Fixed Automatically ({autoResolvedRecent.length})
+            </h2>
+            <span className="text-[11px] text-emerald-700 font-medium">
+              Fades after 30 min · saved in history
+            </span>
+          </div>
+          {autoResolvedRecent.map((item) => {
+            const d = item.details_json || {};
+            const exp = Number(d.expected || 0);
+            const saved = Number(d.label_pages || exp || 0);
+            const badge = exp > 0 ? `Fixed automatically: ${saved}/${exp} saved` : 'Fixed automatically';
+            return (
+              <div
+                key={item.id}
+                className="rounded-lg border border-emerald-200/80 bg-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <span className="text-slate-800 break-words">
+                  <strong className="text-emerald-700 mr-1.5">{badge}</strong>
+                  <span className="text-slate-500">
+                    {item.channel?.toUpperCase()} {item.batch_id ? `· ${item.batch_id}` : ''}
+                  </span>
+                </span>
+                <span className="text-[10px] font-mono-num text-slate-400">
+                  {formatIstTime(item.handled_at || item.created_at)}
+                </span>
+              </div>
+            );
+          })}
+        </section>
       )}
     </div>
   );

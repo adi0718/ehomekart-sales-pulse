@@ -220,8 +220,48 @@ export async function fetchOpsSchedulesFromSupabase(): Promise<OpsScheduleRow[]>
   return (data as OpsScheduleRow[]) || [];
 }
 
-export async function fetchOpsAttentionFromSupabase(status = 'open', limit = 30): Promise<OpsAttentionItem[]> {
+export async function fetchOpsAttentionFromSupabase(
+  status: string | 'active_and_resolved' = 'open',
+  limit = 40
+): Promise<OpsAttentionItem[]> {
   if (!supabase) return [];
+  if (status === 'active_and_resolved') {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const [activeRes, resolvedRes] = await Promise.all([
+      supabase
+        .from('ops_attention')
+        .select('*')
+        .in('status', ['open', 'retrying'])
+        .order('created_at', { ascending: false })
+        .limit(limit),
+      supabase
+        .from('ops_attention')
+        .select('*')
+        .eq('status', 'handled')
+        .ilike('handled_by', 'auto_resolved%')
+        .gte('handled_at', startOfToday.toISOString())
+        .order('handled_at', { ascending: false })
+        .limit(15),
+    ]);
+    // Backwards-compat if 008 CHECK constraint hasn't added 'retrying' yet
+    let activeRows: OpsAttentionItem[] = [];
+    if (activeRes.error) {
+      const fb = await supabase
+        .from('ops_attention')
+        .select('*')
+        .eq('status', 'open')
+        .order('created_at', { ascending: false })
+        .limit(limit);
+      if (fb.error) console.warn('Could not load ops_attention:', fb.error.message);
+      activeRows = (fb.data as OpsAttentionItem[]) || [];
+    } else {
+      activeRows = (activeRes.data as OpsAttentionItem[]) || [];
+    }
+    const resolvedRows = resolvedRes.error ? [] : ((resolvedRes.data as OpsAttentionItem[]) || []);
+    return [...activeRows, ...resolvedRows];
+  }
+
   const { data, error } = await supabase
     .from('ops_attention')
     .select('*')

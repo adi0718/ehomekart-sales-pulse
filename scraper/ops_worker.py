@@ -352,6 +352,7 @@ def _run_subprocess_monitored(
     attach_run_id: int | None,
     disable_child_journal: bool,
     busy_profiles: list[str],
+    auto_retry_count: int = 0,
 ) -> tuple[int, str]:
     cmd = [sys.executable, str(SCRAPER_DIR / script_name), *args]
     env = os.environ.copy()
@@ -360,6 +361,7 @@ def _run_subprocess_monitored(
     env["PYTHONUNBUFFERED"] = "1"
     env["RUNNER_NAME"] = host
     env["EHK_OPS_JOB_ID"] = str(job_id)
+    env["EHK_AUTO_RETRY_COUNT"] = str(max(0, int(auto_retry_count or 0)))
     if disable_child_journal:
         env["EHK_OPS_DISABLE_CHILD_JOURNAL"] = "1"
     else:
@@ -586,6 +588,9 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 attach_run_id=run_id if single_native else None,
                 disable_child_journal=(not single_native),
                 busy_profiles=probe_busy_profiles(),
+                auto_retry_count=int((job.get("params") or {}).get("auto_retry_count") or 0)
+                if isinstance(job.get("params"), dict)
+                else 0,
             )
             if tail:
                 combined_tail.append(tail)
@@ -648,21 +653,31 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 pj = (locals().get("run_row") or {}).get("progress_json") or {}
                 if int(pj.get("activated_picklists") or 0) > 0:
                     chan_kinds = chan_kinds + ("hazmat_unavailable",)
-            resolve_attention(channel=jch, kinds=chan_kinds, resolved_by=f"auto_resolved:job_{job_id}")
+            resolved_cnt = resolve_attention(channel=jch, kinds=chan_kinds, resolved_by=f"auto_resolved:job_{job_id}")
             if jtype == "process" and params.get("batch_id"):
-                resolved_cnt = resolve_attention(
+                resolved_cnt += resolve_attention(
                     channel=jch,
                     kinds=("label_mismatch", "dispatch_pending"),
                     batch_id=str(params.get("batch_id") or ""),
                     resolved_by=f"auto_resolved:job_{job_id}",
                 )
-                parent_jid = params.get("parent_job_id")
-                if resolved_cnt > 0 and parent_jid:
-                    try:
-                        from ops_journal import stamp_parent_job_resolved
-                        stamp_parent_job_resolved(int(parent_jid), job_id, client=client)
-                    except Exception:
-                        pass
+            elif jtype == "process":
+                pj_ok = (locals().get("run_row") or {}).get("progress_json") or {}
+                ok_oids = pj_ok.get("order_ids") or pj_ok.get("expected_order_ids") or []
+                if isinstance(ok_oids, list) and ok_oids:
+                    resolved_cnt += resolve_attention(
+                        channel=jch,
+                        kinds=("label_mismatch", "dispatch_pending"),
+                        order_ids=ok_oids,
+                        resolved_by=f"auto_resolved:job_{job_id}",
+                    )
+            parent_jid = params.get("parent_job_id")
+            if parent_jid and (resolved_cnt > 0 or jtype == "process"):
+                try:
+                    from ops_journal import stamp_parent_job_resolved
+                    stamp_parent_job_resolved(int(parent_jid), job_id, client=client)
+                except Exception:
+                    pass
 
         if jtype == "pick" and jch == "sellerflex" and not params.get("dry_run") and final_job_status in ("ok", "partial"):
             try:
@@ -687,8 +702,56 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             except Exception as exc:
                 print(f"[ops_worker:{host}] Warning: failed to enqueue post-pick sync/oms ({job_id}): {exc}", flush=True)
 
-        # Defer 5-min Flex PENDING_SYNC (rc == 3) retries to _planner_tick() so we don't spin every 4s
-        if last_rc == 3 and jtype == "process" and jch == "flex":
+        # Defer 5-min Flex PENDING_SYNC (rc == 3) retries (or systemic +5/+15/+30/+60m outage retries) to _planner_tick()
+        rr_for_defer = locals().get("run_row") or {}
+        pj_for_defer = rr_for_defer.get("progress_json") if isinstance(rr_for_defer.get("progress_json"), dict) else {}
+        outage_def = pj_for_defer.get("outage_deferral") if isinstance(pj_for_defer.get("outage_deferral"), dict) else None
+        if outage_def and outage_def.get("reason") == "oms_systemic" and jtype == "process" and jch == "flex":
+            offsets = list(outage_def.get("retry_offsets_min") or [5, 15, 30, 60])
+            cur_idx = int(params.get("oms_outage_retry_idx") or 0)
+            deferred_list = list(outage_def.get("deferred_batches") or pj_for_defer.get("deferred_picklists") or [])
+            if cur_idx < len(offsets):
+                wait_min = int(offsets[cur_idx])
+                updated_params = dict(params)
+                updated_params["oms_outage_retry_idx"] = cur_idx + 1
+                updated_params["auto_retry_pending"] = True
+                updated_params["auto_retry_count"] = cur_idx + 1
+                updated_params["not_before_ts"] = int(time.time() + wait_min * 60)
+                updated_params["deferred_picklists"] = deferred_list
+                updated_params["base_slot"] = str(params.get("base_slot") or str(job.get("slot_key") or f"job_{job_id}").split("|autoretry|")[0])
+                job_update["params"] = updated_params
+                print(
+                    f"[ops_worker:{host}] OMSGuru systemic outage on Flex #{job_id}; "
+                    f"scheduled non-blocking retry {cur_idx + 1}/{len(offsets)} in +{wait_min}m "
+                    f"({len(deferred_list)} batch(es) deferred).",
+                    flush=True,
+                )
+            else:
+                from ops_journal import format_manual_picklist_card
+                card_txt = format_manual_picklist_card(deferred_list) if deferred_list else f"OMSGuru outage exhausted retries on Flex #{job_id}."
+                record_attention(
+                    "worker_error",
+                    channel="flex",
+                    slot_key=str(job.get("slot_key") or ""),
+                    summary=card_txt[:480],
+                    details={"job_id": job_id, "reason": "oms_systemic_exhausted", "deferred_picklists": deferred_list},
+                    run_id=run_id,
+                    status="open",
+                )
+                try:
+                    from notify_ntfy import send_ntfy_card
+                    send_ntfy_card(
+                        title="Pack Manually: OMSGuru Systemic Outage",
+                        subtitle=card_txt[:220],
+                        status="error",
+                        level="urgent",
+                        priority="max",
+                        dedupe_key=f"oms_systemic_exhausted|{job.get('slot_key') or job_id}",
+                        dedupe_sec=3600,
+                    )
+                except Exception:
+                    pass
+        elif last_rc == 3 and jtype == "process" and jch == "flex":
             now_epoch = time.time()
             anchor_ts = params.get("retry_until_ts")
             if anchor_ts is None:
@@ -765,14 +828,32 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 or last_rc == 124
                 or int(params.get("auto_retry_count") or 0) >= 1
             ):
+                rr_err = locals().get("run_row") or {}
+                pj_err = rr_err.get("progress_json") if isinstance(rr_err.get("progress_json"), dict) else {}
+                pend_pl = pj_err.get("pending_picklists") if isinstance(pj_err.get("pending_picklists"), list) else []
+                done_bids = {str(x) for x in (pj_err.get("completed_batch_ids") or [])}
+                unfinished_pl = [p for p in pend_pl if str(p.get("batch_id") or "") not in done_bids]
+                summary_err = f"Scheduled {jtype}/{jch} job #{job_id} failed (rc={last_rc}): {(rr_err.get('error_summary') or 'see log')[:260]}"
+                if last_rc == 124 and unfinished_pl:
+                    try:
+                        from ops_journal import format_manual_picklist_card
+                        summary_err = format_manual_picklist_card(unfinished_pl)[:480]
+                    except Exception:
+                        pass
                 record_attention(
                     "worker_error",
                     channel=jch,
                     batch_id=str(params.get("batch_id") or ""),
                     slot_key=str(job.get("slot_key") or ""),
-                    summary=f"Scheduled {jtype}/{jch} job #{job_id} failed (rc={last_rc}): {((locals().get('run_row') or {}).get('error_summary') or 'see log')[:320]}",
-                    details={"job_id": job_id, "rc": last_rc, "slot_key": job.get("slot_key")},
+                    summary=summary_err,
+                    details={
+                        "job_id": job_id,
+                        "rc": last_rc,
+                        "slot_key": job.get("slot_key"),
+                        "unfinished_picklists": unfinished_pl,
+                    },
                     run_id=run_id,
+                    status="open",
                 )
 
         try:
@@ -1228,7 +1309,7 @@ def _planner_tick(client: Any, host: str) -> None:
             client.table("ops_jobs")
             .select("id,channel,status,params,slot_key,source,requested_by,finished_at")
             .eq("type", "process")
-            .eq("status", "error")
+            .in_("status", ["error", "partial"])
             .order("id", desc=True)
             .limit(8)
             .execute()
@@ -1238,21 +1319,25 @@ def _planner_tick(client: Any, host: str) -> None:
             ep = ej.get("params") if isinstance(ej.get("params"), dict) else {}
             if not ep.get("auto_retry_pending") or not ej.get("finished_at"):
                 continue
+            not_before = float(ep.get("not_before_ts") or 0)
+            if not_before > 0 and now_epoch < not_before:
+                continue
             fin_dt = datetime.fromisoformat(str(ej["finished_at"]).replace("Z", "+00:00"))
             age_sec = now_epoch - fin_dt.timestamp()
-            if age_sec < 90.0:
+            if not_before <= 0 and age_sec < 90.0:
                 continue
             cleared_ep = {**ep, "auto_retry_pending": False}
             ech = str(ej.get("channel") or "flex").strip().lower()
-            if age_sec > 1800.0:
+            max_age_sec = 7200.0 if ep.get("oms_outage_retry_idx") else 1800.0
+            if age_sec > max_age_sec:
                 client.table("ops_jobs").update({"params": cleared_ep}).eq("id", ej["id"]).execute()
                 record_attention(
                     "worker_error",
                     channel=ech,
                     batch_id=str(ep.get("batch_id") or ""),
                     slot_key=str(ej.get("slot_key") or ""),
-                    summary=f"Auto-retry expired (>30m) for failed {ech} job #{ej['id']}.",
-                    details={"job_id": ej["id"], "reason": "auto_retry_30m_expired"},
+                    summary=f"Auto-retry expired (>{int(max_age_sec // 60)}m) for failed {ech} job #{ej['id']}.",
+                    details={"job_id": ej["id"], "reason": "auto_retry_expired"},
                 )
                 continue
             base_slot = str(ep.get("base_slot") or str(ej.get("slot_key") or f"job_{ej['id']}").split("|autoretry|")[0])
@@ -1262,6 +1347,7 @@ def _planner_tick(client: Any, host: str) -> None:
                 "future_date": str(ep.get("future_date") or ""),
                 "batch_id": str(ep.get("batch_id") or ""),
                 "auto_retry_count": int(ep.get("auto_retry_count") or 1),
+                "oms_outage_retry_idx": int(ep.get("oms_outage_retry_idx") or 0),
                 "parent_job_id": ej["id"],
                 "target_date": _resolve_target_date_ist(str(ep.get("target_date") or ""), now_ist_dt=now_ist_dt),
             }
