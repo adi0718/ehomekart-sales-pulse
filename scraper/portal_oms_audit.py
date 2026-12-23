@@ -750,14 +750,29 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                         if oid_btn.count() > 0 and oid_btn.is_visible():
                             oid_btn.click(force=True, timeout=4000)
                             pg.wait_for_timeout(2500)
+                    # If fewer than q_cnt mapped (e.g. pendingToAccept=5/10), try switching out of Smart Groups
+                    # into Order ID view and/or clearing any pre-selected date chip.
+                    cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
+                    if cur_mapped < q_cnt:
+                        for toggle_sel in (
+                            "button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')",
+                            "button:has-text('All'), [role='tab']:has-text('All')",
+                        ):
+                            try:
+                                tloc = pg.locator(toggle_sel).first
+                                if tloc.count() > 0 and tloc.is_visible():
+                                    tloc.click(force=True, timeout=4000)
+                                    pg.wait_for_timeout(3000)
+                            except Exception:
+                                continue
                     # Paginate through remaining pages (Flipkart defaults to small page sizes or hasMore=true).
                     for _ in range(6):
                         cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
                         if not active_page_info["hasMore"] and cur_mapped >= q_cnt:
                             break
                         next_btn = pg.locator(
-                            "[data-testid='next-page-button'], button[aria-label='Next Page'], button[aria-label*='next' i]"
-                        ).first
+                            "[data-testid='next-page-button'], button[aria-label='Next Page'], button[aria-label*='next' i], button:has-text('>')"
+                        ).last
                         if next_btn.count() == 0 or not next_btn.is_visible():
                             break
                         try:
