@@ -794,13 +794,13 @@ export function App() {
               showProfit={canViewProfit}
             />
 
+            <LatestOrdersFeed orders={finalOrders} skuCatalog={skuCatalog} />
+
             <SummaryStrip
               orders={finalOrders}
               onSelectCategory={(cat) => setSelectedCategory(cat)}
               onFilterUnmapped={() => setUnmappedOnly(true)}
             />
-
-            <LatestOrdersFeed orders={finalOrders} skuCatalog={skuCatalog} />
 
             <SkuTable
               orders={finalOrders}
