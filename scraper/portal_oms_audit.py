@@ -1028,16 +1028,23 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
                 pg.wait_for_timeout(3500)
                 # Bump per-page dropdown (10|25|50|75|100) -> 100 so all of today's shipped orders load together.
                 try:
-                    sels = pg.locator("select")
-                    for si in range(sels.count()):
-                        el = sels.nth(si)
-                        if not el.is_visible():
-                            continue
-                        opts = [o.strip() for o in el.locator("option").all_inner_texts()]
-                        if "100" in opts and "10" in opts:
-                            el.select_option(label="100", timeout=4000)
-                            pg.wait_for_timeout(3500)
-                            break
+                    bumped = pg.evaluate(
+                        """() => {
+                            for (const sel of document.querySelectorAll('select')) {
+                                const opts = [...sel.options].map(o => ({ v: o.value, t: o.text.trim() }));
+                                const match = opts.find(o => o.t === '100' || o.v === '100');
+                                const has10 = opts.some(o => o.t === '10' || o.v === '10');
+                                if (match && has10) {
+                                    sel.value = match.v;
+                                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                                    return true;
+                                }
+                            }
+                            return false;
+                        }"""
+                    )
+                    if bumped:
+                        pg.wait_for_timeout(3500)
                 except Exception:
                     pass
                 # Wait up to 8s for Shipped order IDs to render.
@@ -1047,9 +1054,26 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
                     if _RE_AMZ_OID.search(ship_body):
                         break
                     pg.wait_for_timeout(1000)
-                ship_oids = set(_RE_AMZ_OID.findall(ship_body))
-                # If Today had 0 shipped orders or very few, don't overwrite unshipped; mark real shipped IDs.
-                ship_map = _scrape_df_order_status_map(pg, default_status="Shipped")
+                ship_oids: set[str] = set()
+                ship_map: dict[str, str] = {}
+                for _pg_idx in range(6):
+                    cur_body = pg.evaluate("() => (document.body?.innerText || '')")
+                    cur_oids = set(_RE_AMZ_OID.findall(cur_body))
+                    before_cnt = len(ship_oids)
+                    ship_oids.update(cur_oids)
+                    ship_map.update(_scrape_df_order_status_map(pg, default_status="Shipped"))
+                    if len(ship_oids) >= 80 or (len(cur_oids) >= 40) or (_pg_idx > 0 and len(ship_oids) == before_cnt):
+                        break
+                    try:
+                        nxt = pg.locator(
+                            "a:has-text('Next'), button:has-text('Next'), li.a-last a, [data-testid*='next' i], [aria-label*='next' i]"
+                        ).first
+                        if nxt.count() == 0 or not nxt.is_visible() or nxt.is_disabled():
+                            break
+                        nxt.click(force=True, timeout=4000)
+                        pg.wait_for_timeout(2500)
+                    except Exception:
+                        break
                 for oid_s in ship_oids:
                     st_raw = ship_map.get(oid_s, "Shipped")
                     # Because only the Shipped checkbox is active, override bogus "New" header leakage.

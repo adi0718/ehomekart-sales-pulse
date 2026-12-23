@@ -139,26 +139,26 @@ export async function fetchOpsJobsFromSupabase(limit = 25): Promise<OpsJob[]> {
   return (data as OpsJob[]) || [];
 }
 
-export async function fetchOpsRunsForOrdersTab(nonSyncLimit = 30, syncLimit = 15): Promise<OpsRun[]> {
+export async function fetchOpsRunsForOrdersTab(orderLimit = 30, syncLimit = 20): Promise<OpsRun[]> {
   if (!supabase) return [];
-  const [nonSyncRes, syncRes] = await Promise.all([
+  const [orderRes, syncRes] = await Promise.all([
     supabase
       .from('ops_runs')
       .select('*')
-      .neq('job_type', 'sync')
+      .in('job_type', ['pick', 'process'])
       .order('started_at', { ascending: false })
-      .limit(nonSyncLimit),
+      .limit(orderLimit),
     supabase
       .from('ops_runs')
       .select('*')
-      .eq('job_type', 'sync')
+      .in('job_type', ['sync', 'scan'])
       .order('started_at', { ascending: false })
       .limit(syncLimit),
   ]);
-  if (nonSyncRes.error) console.warn('Could not load non-sync ops_runs:', nonSyncRes.error.message);
+  if (orderRes.error) console.warn('Could not load order ops_runs:', orderRes.error.message);
   if (syncRes.error) console.warn('Could not load sync ops_runs:', syncRes.error.message);
   const merged = new Map<number, OpsRun>();
-  for (const r of [...((nonSyncRes.data as OpsRun[]) || []), ...((syncRes.data as OpsRun[]) || [])]) {
+  for (const r of [...((orderRes.data as OpsRun[]) || []), ...((syncRes.data as OpsRun[]) || [])]) {
     if (r?.id) merged.set(r.id, r);
   }
   return Array.from(merged.values()).sort(
@@ -166,26 +166,26 @@ export async function fetchOpsRunsForOrdersTab(nonSyncLimit = 30, syncLimit = 15
   );
 }
 
-export async function fetchOpsJobsForOrdersTab(nonSyncLimit = 30, syncLimit = 15): Promise<OpsJob[]> {
+export async function fetchOpsJobsForOrdersTab(orderLimit = 30, syncLimit = 20): Promise<OpsJob[]> {
   if (!supabase) return [];
-  const [nonSyncRes, syncRes] = await Promise.all([
+  const [orderRes, syncRes] = await Promise.all([
     supabase
       .from('ops_jobs')
       .select('*')
-      .neq('type', 'sync')
+      .in('type', ['pick', 'process'])
       .order('id', { ascending: false })
-      .limit(nonSyncLimit),
+      .limit(orderLimit),
     supabase
       .from('ops_jobs')
       .select('*')
-      .eq('type', 'sync')
+      .in('type', ['sync', 'scan'])
       .order('id', { ascending: false })
       .limit(syncLimit),
   ]);
-  if (nonSyncRes.error) console.warn('Could not load non-sync ops_jobs:', nonSyncRes.error.message);
+  if (orderRes.error) console.warn('Could not load order ops_jobs:', orderRes.error.message);
   if (syncRes.error) console.warn('Could not load sync ops_jobs:', syncRes.error.message);
   const merged = new Map<number, OpsJob>();
-  for (const j of [...((nonSyncRes.data as OpsJob[]) || []), ...((syncRes.data as OpsJob[]) || [])]) {
+  for (const j of [...((orderRes.data as OpsJob[]) || []), ...((syncRes.data as OpsJob[]) || [])]) {
     if (j?.id) merged.set(j.id, j);
   }
   return Array.from(merged.values()).sort((a, b) => b.id - a.id);
