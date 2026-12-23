@@ -490,12 +490,24 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
                     """() => {
                         const out = [];
                         const reOid = /\\b(\\d{3}-\\d{7}-\\d{7})\\b/;
+                        // Check table rows, ARIA rows, and card divs containing an Amazon Order ID.
                         const rows = [...document.querySelectorAll('table tbody tr, [role="row"]')];
                         for (const tr of rows) {
                             const txt = (tr.innerText || '').trim();
                             const m = txt.match(reOid);
                             if (!m) continue;
-                            out.push([m[1], txt.slice(0, 320)]);
+                            out.push([m[1], txt.replace(/\\s+/g, ' ').slice(0, 320)]);
+                        }
+                        if (!out.length) {
+                            const seen = {};
+                            for (const el of document.querySelectorAll('div, li, section')) {
+                                const txt = (el.innerText || '').trim();
+                                if (!txt || txt.length > 500) continue;
+                                const m = txt.match(reOid);
+                                if (!m) continue;
+                                if (!seen[m[1]] || txt.length < seen[m[1]].length) seen[m[1]] = txt.replace(/\\s+/g, ' ').slice(0, 320);
+                            }
+                            for (const [k, v] of Object.entries(seen)) out.push([k, v]);
                         }
                         return out;
                     }"""
@@ -508,14 +520,28 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
                 st = ""
                 for kw, lbl in (
                     ("assigned to picklist", "Assigned to Picklist"),
+                    ("assigned", "Assigned to Picklist"),
+                    ("picklist", "Assigned to Picklist"),
+                    ("picking", "Assigned to Picklist"),
+                    ("picked", "Assigned to Picklist"),
+                    ("in_progress", "Assigned to Picklist"),
                     ("ready to ship", "Packed"),
+                    ("ready_to_ship", "Packed"),
+                    ("waiting for pickup", "Waiting for Pickup"),
+                    ("waiting_for_pickup", "Waiting for Pickup"),
                     ("cancelled", "Cancelled"),
                     ("canceled", "Cancelled"),
                     ("sidelined", "Sidelined"),
+                    ("delivered", "Delivered"),
+                    ("in transit", "Shipped"),
+                    ("dispatched", "Shipped"),
                     ("shipped", "Shipped"),
                     ("packed", "Packed"),
-                    ("picked", "Assigned to Picklist"),
+                    ("packing", "Packed"),
                     ("placed", "New"),
+                    ("order placed", "New"),
+                    ("open", "New"),
+                    ("unassigned", "New"),
                     ("new", "New"),
                     ("pending", "Pending"),
                 ):
@@ -527,6 +553,20 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
                     added += 1
             return added
 
+        sample_row_dbg = ""
+        try:
+            sample_row_dbg = pg.evaluate(
+                """() => {
+                    const reOid = /\\b(\\d{3}-\\d{7}-\\d{7})\\b/;
+                    for (const tr of document.querySelectorAll('table tbody tr, [role="row"]')) {
+                        const t = (tr.innerText || '').replace(/\\s+/g, ' ').trim();
+                        if (reOid.test(t)) return t.slice(0, 140);
+                    }
+                    return '';
+                }"""
+            )
+        except Exception:
+            pass
         _scrape_dom_rows()
         # Paginate up to 3 additional pages to cover tomorrow/future orders
         for _ in range(3):
@@ -551,7 +591,7 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
             pg.remove_listener("response", _on_flex_resp)
         except Exception:
             pass
-    return smap, f"api={api_hits},map={len(smap)},oids={raw_oid_cnt},u={cur_url_dbg}"
+    return smap, f"api={api_hits},map={len(smap)},oids={raw_oid_cnt},u={cur_url_dbg}" + (f",row={sample_row_dbg[:90]!r}" if sample_row_dbg and len(smap) < 5 else "")
 
 
 def _scrape_df_order_status_map(pg: Any) -> dict[str, str]:
