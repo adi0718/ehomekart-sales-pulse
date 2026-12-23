@@ -459,12 +459,18 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
         except Exception:
             pass
 
-        # 2) Open Seller Flex 'All orders' view (intercepts JSON API + reads DOM table rows)
+        # 2) Expand 'Orders' sidebar menu if collapsed, then click 'All orders' (matches exact UI).
         nav_ok = False
         try:
-            link = pg.locator("a:has-text('All orders'), text=/^All orders$/i").first
-            if link.count() > 0 and link.is_visible():
-                link.click(timeout=5000)
+            orders_toggle = pg.locator("text=/^Orders$/i").first
+            all_orders_link = pg.locator("a:has-text('All orders'), text=/^All orders$/i").first
+            if not (all_orders_link.count() > 0 and all_orders_link.is_visible()):
+                if orders_toggle.count() > 0 and orders_toggle.is_visible():
+                    orders_toggle.click(force=True, timeout=4000)
+                    pg.wait_for_timeout(800)
+            all_orders_link = pg.locator("a:has-text('All orders'), text=/^All orders$/i").first
+            if all_orders_link.count() > 0 and all_orders_link.is_visible():
+                all_orders_link.click(force=True, timeout=5000)
                 nav_ok = True
         except Exception:
             pass
@@ -475,7 +481,20 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
                     break
                 except Exception:
                     continue
-        pg.wait_for_timeout(4500)
+        # Wait up to 12s for any Amazon order ID (xxx-xxxxxxx-xxxxxxx) to appear on the SPA.
+        for _ in range(12):
+            pg.wait_for_timeout(1000)
+            try:
+                if re.search(r"\b\d{3}-\d{7}-\d{7}\b", pg.evaluate("() => (document.body?.innerText || '')")):
+                    break
+            except Exception:
+                pass
+        cur_url_dbg = (pg.url or "").replace("https://sellerflex.amazon.in", "")[:40]
+        raw_oid_cnt = 0
+        try:
+            raw_oid_cnt = len(set(_RE_AMZ_OID.findall(pg.evaluate("() => (document.body?.innerText || '')"))))
+        except Exception:
+            pass
 
         def _scrape_dom_rows() -> int:
             try:
@@ -544,7 +563,7 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
             pg.remove_listener("response", _on_flex_resp)
         except Exception:
             pass
-    return smap, f"api={api_hits},map={len(smap)}"
+    return smap, f"api={api_hits},map={len(smap)},oids={raw_oid_cnt},u={cur_url_dbg}"
 
 
 def _scrape_df_order_status_map(pg: Any) -> dict[str, str]:
@@ -712,9 +731,34 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             out["status"] = "session_expired"
             return out
+        # Wait up to 12s for DF order cards (xxx-xxxxxxx-xxxxxxx) to hydrate on Vendor Central.
+        for _ in range(12):
+            body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+            if _RE_AMZ_OID.search(body_txt):
+                break
+            pg.wait_for_timeout(1000)
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+        df_raw_oids = len(set(_RE_AMZ_OID.findall(body_txt)))
         m_unship = re.search(r"Unshipped\s*\(\s*(\d+)\s*\)", body_txt, re.I)
-        total_unship = int(m_unship.group(1)) if m_unship else len(set(_RE_AMZ_OID.findall(body_txt)))
+        total_unship = int(m_unship.group(1)) if m_unship else df_raw_oids
+        # If total_unship > 0 but page defaults to "Today" / "0 orders", switch "Shipments due by" -> "All" first.
+        if df_raw_oids == 0:
+            try:
+                sels = pg.locator("select")
+                for si in range(sels.count()):
+                    el = sels.nth(si)
+                    if not el.is_visible():
+                        continue
+                    opts = el.locator("option").all_inner_texts()
+                    for idx, txt in enumerate(opts):
+                        if re.search(r"^\s*all\b", txt, re.I):
+                            el.select_option(index=idx, timeout=4000)
+                            pg.wait_for_timeout(3000)
+                            break
+                body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+                df_raw_oids = len(set(_RE_AMZ_OID.findall(body_txt)))
+            except Exception:
+                pass
 
         # Capture per-order statuses across ALL visible DF orders (including future dates like 26 Dec)
         # BEFORE applying the "Shipments due by: Today" filter!
@@ -803,7 +847,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         out["order_status_map"] = order_status_map
         out["proof_updated_at"] = proof_ts
         out["note"] = (
-            f"DueToday={due_today_cnt}, Unshipped={total_unship}, Mapped={len(order_status_map)}"
+            f"DueToday={due_today_cnt}, Unshipped={total_unship}, Mapped={len(order_status_map)}, Raw={df_raw_oids}"
             + ("" if filtered_today else " (filter=fallback)")
         )
     except Exception as exc:
