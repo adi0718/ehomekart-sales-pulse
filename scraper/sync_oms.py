@@ -389,11 +389,17 @@ def fetch_omsguru_exports(
             # Trigger "Fetch New Orders" on New tab so OMSGuru pulls latest channel orders first
             try:
                 page.goto(new_orders_url, wait_until="domcontentloaded", timeout=60000)
-                fetch_btn = page.locator("button:has-text('Fetch New Orders'), a:has-text('Fetch New Orders')").first
-                if fetch_btn.count() > 0 and fetch_btn.is_visible():
-                    fetch_btn.click()
+                fetch_btn = page.locator(
+                    'input.bulkordersSelectButton[value="Fetch New Orders"]:visible, '
+                    'input[value*="Fetch New Orders" i]:visible, '
+                    'button:has-text("Fetch New Orders"):visible, '
+                    'a:has-text("Fetch New Orders"):visible'
+                ).first
+                if fetch_btn.count() > 0:
+                    fetch_btn.scroll_into_view_if_needed(timeout=4000)
+                    fetch_btn.click(timeout=8000)
                     print("Triggered OMSGuru 'Fetch New Orders'...")
-                    page.wait_for_timeout(6000)
+                    page.wait_for_timeout(10000)
             except Exception as exc:
                 print(f"[WARN] Could not trigger Fetch New Orders (continuing): {exc}")
 

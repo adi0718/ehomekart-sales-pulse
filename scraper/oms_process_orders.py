@@ -1478,6 +1478,52 @@ def process_channel_orders(
         )
 
 
+def _trigger_fetch_new_orders(page: Page, channel_id: str | None = None, *, wait_sec: int = 10) -> bool:
+    """Click OMSGuru's 'Fetch New Orders' button (supports <input>, <button>, <a>) and wait for ingest."""
+    try:
+        if channel_id:
+            url = f"{OMS_BASE}/orders/newOrders?filter={_channel_filter_qs(channel_id)}"
+        else:
+            url = f"{OMS_BASE}/orders/newOrders"
+        if "/orders/neworders" not in (page.url or "").lower():
+            page.goto(url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(1500)
+        btn = page.locator(
+            'input.bulkordersSelectButton[value="Fetch New Orders"]:visible, '
+            'input[value*="Fetch New Orders" i]:visible, '
+            'button:has-text("Fetch New Orders"):visible, '
+            'a:has-text("Fetch New Orders"):visible'
+        ).first
+        if btn.count() == 0:
+            print("[FETCH_NEW] 'Fetch New Orders' button not visible on newOrders page.")
+            return False
+        btn.scroll_into_view_if_needed(timeout=4000)
+        btn.click(timeout=8000)
+        # Some OMSGuru views open a confirmation modal ("Submit" / "Yes" / "Fetch" / "OK")
+        page.wait_for_timeout(1200)
+        confirm = page.locator(
+            '.modal.in button:has-text("Submit"):visible, '
+            '.modal.show button:has-text("Submit"):visible, '
+            '.modal.in button:has-text("Yes"):visible, '
+            '.modal.show button:has-text("Yes"):visible, '
+            '.modal.in button:has-text("Fetch"):visible, '
+            '.modal.show button:has-text("Fetch"):visible, '
+            '.modal.in input[type="submit"]:visible, '
+            '.modal.show input[type="submit"]:visible'
+        ).first
+        if confirm.count() > 0:
+            try:
+                confirm.click(timeout=5000)
+            except Exception:
+                pass
+        print(f"[FETCH_NEW] Clicked 'Fetch New Orders' (channel={channel_id or 'all'}); waiting {wait_sec}s for OMSGuru ingest...")
+        page.wait_for_timeout(max(3, int(wait_sec)) * 1000)
+        return True
+    except Exception as exc:
+        print(f"[FETCH_NEW] Warning: could not trigger 'Fetch New Orders' ({exc})")
+        return False
+
+
 def _process_channel_orders_impl(
     channel_key: str,
     *,
@@ -1522,10 +1568,16 @@ def _process_channel_orders_impl(
         logged_in_ok = True
 
         try:
+            # Always pull latest channel orders via 'Fetch New Orders' on live runs BEFORE scanning newOrders
+            if not dry_run:
+                step(jr, "fetching new orders from channel")
+                _trigger_fetch_new_orders(page, channel_id=channel_id, wait_sec=10)
             rows = _scan_channel_rows(page, "newOrders", channel_id)
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
                 relogin_ok, _ = try_auto_relogin(page, "omsguru")
                 if relogin_ok:
+                    if not dry_run:
+                        _trigger_fetch_new_orders(page, channel_id=channel_id, wait_sec=10)
                     rows = _scan_channel_rows(page, "newOrders", channel_id)
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
                 logged_in_ok = False
