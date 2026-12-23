@@ -110,7 +110,19 @@ html[data-theme] .border-slate-100 {
   border-color: var(--border-card) !important;
 }
 
-:is(html[data-theme="espresso"], html[data-theme="olive"]) :is(.hover\:bg-slate-50:hover, .hover\:bg-slate-50\/70:hover, .hover\:bg-slate-100:hover, .hover\:bg-white:hover) {
+:is(html[data-theme="espresso"], html[data-theme="olive"]) :is(
+  .hover\:bg-slate-50:hover,
+  .hover\:bg-slate-50\/60:hover,
+  .hover\:bg-slate-50\/70:hover,
+  .hover\:bg-slate-50\/80:hover,
+  .hover\:bg-slate-50\/90:hover,
+  .hover\:bg-slate-100:hover,
+  .hover\:bg-white:hover,
+  .active\:bg-slate-50:active,
+  [class*="hover:bg-slate-50"]:hover,
+  [class*="hover:bg-slate-100"]:hover,
+  [class*="active:bg-slate-50"]:active
+) {
   background-color: rgba(255, 255, 255, 0.08) !important;
 }
 :is(html[data-theme="espresso"], html[data-theme="olive"]) :is(.divide-slate-100 > :not(:first-child), .divide-slate-200 > :not(:first-child)) {

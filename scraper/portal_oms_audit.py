@@ -319,10 +319,9 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
         m_unship = re.search(r"Unshipped\s*\(\s*(\d+)\s*\)", body_txt, re.I)
         total_unship = int(m_unship.group(1)) if m_unship else len(set(_RE_AMZ_OID.findall(body_txt)))
 
-        # Try filtering "Shipments due by" -> "Today" to read New Orders due today.
+        # Try selecting "Today" in the "Shipments due by" dropdown (first select under that label).
         filtered_today = False
         try:
-            # Case 1: native <select> labeled or containing "Today"
             sels = pg.locator("select")
             for i in range(sels.count()):
                 el = sels.nth(i)
@@ -336,7 +335,6 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
                         break
                 if filtered_today:
                     break
-            # Case 2: custom dropdown near "Shipments due by"
             if not filtered_today:
                 due_btn = pg.locator("text=/Shipments\\s+due\\s+by/i").first
                 if due_btn.count() > 0 and due_btn.is_visible():
@@ -351,21 +349,26 @@ def _audit_amazon_df(p: Any) -> dict[str, Any]:
                             opt_today.click(timeout=4000)
                             filtered_today = True
             if filtered_today:
-                pg.wait_for_timeout(2500)
+                pg.wait_for_timeout(3000)
                 body_txt = pg.evaluate("() => (document.body?.innerText || '')")
         except Exception:
             pass
 
-        oids = sorted(set(_RE_AMZ_OID.findall(body_txt)))
-        m_unship_after = re.search(r"Unshipped\s*\(\s*(\d+)\s*\)", body_txt, re.I)
-        due_today_cnt = int(m_unship_after.group(1)) if m_unship_after else len(oids)
-        if not filtered_today:
-            # Conservative fallback: only count orders visibly labeled with today's date/NEW if filter wasn't matched.
-            m_new_today = re.search(r"(\d+)\s+NEW\s+ORDERS?\s+are\s+pending", body_txt, re.I)
-            due_today_cnt = int(m_new_today.group(1)) if m_new_today else 0
+        # Read the exact "NEW ORDERS" KPI counter shown under Warehouse header (e.g. "NEW ORDERS\n0").
+        m_new_kpi = re.search(r"NEW\s+ORDERS\s*[\r\n]+\s*(\d+)", body_txt, re.I)
+        if m_new_kpi:
+            due_today_cnt = int(m_new_kpi.group(1))
+        elif filtered_today and re.search(r"do\s+not\s+have\s+any\s+orders", body_txt, re.I):
+            due_today_cnt = 0
+        else:
+            m_new_banner = re.search(r"(\d+)\s+NEW\s+ORDERS?\s+are\s+pending", body_txt, re.I)
+            due_today_cnt = int(m_new_banner.group(1)) if m_new_banner else 0
+
+        # Only capture order IDs if NEW ORDERS due today > 0 (never flag future/all unshipped IDs).
+        oids = sorted(set(_RE_AMZ_OID.findall(body_txt))) if due_today_cnt > 0 else []
 
         out["status"] = "ok"
-        out["unshipped_count"] = due_today_cnt if filtered_today else total_unship
+        out["unshipped_count"] = due_today_cnt
         out["total_unshipped"] = total_unship
         out["due_today"] = due_today_cnt
         out["filtered_today"] = filtered_today
@@ -515,6 +518,9 @@ def run_portal_oms_audit(*, channels: list[str] | None = None, notify: bool = Tr
     now_dt = _now_ist()
     date_str = now_dt.strftime("%Y-%m-%d")
     wanted = [c.strip().lower() for c in (channels or ["flex", "df", "flipkart"]) if c.strip()]
+    # After 4:00 PM IST, skip Amazon DF today-cutoff mismatch checks (orders roll to next day).
+    if now_dt.hour >= 16 and "df" in wanted and channels is None:
+        wanted = [c for c in wanted if c != "df"]
     oms_new = _read_oms_kpi_new(sb)
     pdf_txt = _collect_printed_and_to_print_text(date_str)
 

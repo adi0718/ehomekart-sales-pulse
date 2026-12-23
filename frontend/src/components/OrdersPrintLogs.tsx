@@ -104,8 +104,8 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
   const orderPrintMatches = React.useMemo(() => {
     const q = orderLookup.trim().toLowerCase();
     if (!q) return null;
-    const labels: { ts: string; batch: string; file: string; action: string }[] = [];
-    const invoices: { ts: string; batch: string; file: string; action: string }[] = [];
+    const labels: { ts: string; batch: string; files: string[]; action: string }[] = [];
+    const invoices: { ts: string; batch: string; files: string[]; action: string }[] = [];
     const matchedEntries: PrintLogEntry[] = [];
     for (const entry of logs) {
       const oids = (entry.order_ids || []).map((id) => String(id).toLowerCase());
@@ -115,12 +115,17 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
       if (!hitOrder && !hitFile) continue;
       matchedEntries.push(entry);
       const batchTxt = (entry.batch_ids || []).join(', ') || '—';
+      // Group per print action (bulk prints bundle multiple batch PDFs into 1 log entry).
       const lblFiles = files.filter((f) => /label/i.test(f));
       const invFiles = files.filter((f) => /invoice|bill/i.test(f));
-      for (const f of lblFiles) labels.push({ ts: entry.ts, batch: batchTxt, file: f, action: entry.action });
-      for (const f of invFiles) invoices.push({ ts: entry.ts, batch: batchTxt, file: f, action: entry.action });
+      if (lblFiles.length) {
+        labels.push({ ts: entry.ts, batch: batchTxt, files: lblFiles, action: entry.action });
+      }
+      if (invFiles.length) {
+        invoices.push({ ts: entry.ts, batch: batchTxt, files: invFiles, action: entry.action });
+      }
       if (!lblFiles.length && !invFiles.length && files.length) {
-        labels.push({ ts: entry.ts, batch: batchTxt, file: files.join(', '), action: entry.action });
+        labels.push({ ts: entry.ts, batch: batchTxt, files, action: entry.action });
       }
     }
     return { query: orderLookup.trim(), labels, invoices, matchedEntries };
@@ -371,21 +376,29 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
                 <div className={`rounded-md border p-2 ${orderPrintMatches.labels.length ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'}`}>
                   <div className="font-bold text-slate-800 mb-0.5">
-                    Label: {orderPrintMatches.labels.length ? <span className="text-emerald-700">✓ Printed ({orderPrintMatches.labels.length})</span> : <span className="text-rose-600">✗ Not found in logs</span>}
+                    Label: {orderPrintMatches.labels.length ? <span className="text-emerald-700">✓ Printed ({orderPrintMatches.labels.length} job{orderPrintMatches.labels.length === 1 ? '' : 's'})</span> : <span className="text-rose-600">✗ Not found in logs</span>}
                   </div>
                   {orderPrintMatches.labels.map((m, i) => (
-                    <div key={`lbl-${i}`} className="font-mono text-[10px] text-slate-700 truncate">
-                      {formatIstTime(m.ts)} · {m.batch} · {m.file}
+                    <div key={`lbl-${i}`} className="font-mono text-[10px] text-slate-700">
+                      <div className="truncate font-semibold">
+                        {formatIstTime(m.ts)} · {m.batch}
+                        {m.files.length > 1 ? ` (${m.files.length} bundled PDFs)` : ''}
+                      </div>
+                      <div className="truncate opacity-80">{m.files.join(', ')}</div>
                     </div>
                   ))}
                 </div>
                 <div className={`rounded-md border p-2 ${orderPrintMatches.invoices.length ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'}`}>
                   <div className="font-bold text-slate-800 mb-0.5">
-                    Invoice: {orderPrintMatches.invoices.length ? <span className="text-emerald-700">✓ Printed ({orderPrintMatches.invoices.length})</span> : <span className="text-rose-600">✗ Not found in logs</span>}
+                    Invoice: {orderPrintMatches.invoices.length ? <span className="text-emerald-700">✓ Printed ({orderPrintMatches.invoices.length} job{orderPrintMatches.invoices.length === 1 ? '' : 's'})</span> : <span className="text-rose-600">✗ Not found in logs</span>}
                   </div>
                   {orderPrintMatches.invoices.map((m, i) => (
-                    <div key={`inv-${i}`} className="font-mono text-[10px] text-slate-700 truncate">
-                      {formatIstTime(m.ts)} · {m.batch} · {m.file}
+                    <div key={`inv-${i}`} className="font-mono text-[10px] text-slate-700">
+                      <div className="truncate font-semibold">
+                        {formatIstTime(m.ts)} · {m.batch}
+                        {m.files.length > 1 ? ` (${m.files.length} bundled PDFs)` : ''}
+                      </div>
+                      <div className="truncate opacity-80">{m.files.join(', ')}</div>
                     </div>
                   ))}
                 </div>
