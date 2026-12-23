@@ -285,6 +285,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         status?: string;
         updated_at?: string;
         proof_updated_at?: string;
+        new_orders?: number;
+        assigned_picklist?: number;
+        missed_count?: number;
+        unshipped_count?: number;
         note?: string;
         slots?: Array<{
           slot: string;
