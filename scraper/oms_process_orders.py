@@ -216,6 +216,7 @@ def _isolate_stuck_subset(
 
     mid = len(ids_list) // 2
     moved_total = 0
+    zero_move_halves = 0
     for chunk in (ids_list[:mid], ids_list[mid:]):
         if not chunk:
             continue
@@ -233,6 +234,7 @@ def _isolate_stuck_subset(
             continue
         submitted = _select_specific_ids_and_submit(page, set(chunk_present), action_value, skipped_out=skipped_bad)
         if submitted == 0:
+            zero_move_halves += 1
             continue
         page.wait_for_timeout(4500)
         page.goto(list_url, wait_until="domcontentloaded", timeout=35000)
@@ -252,6 +254,25 @@ def _isolate_stuck_subset(
                     page, list_url, action_value, batch_id, batch_name, still_stuck, skipped_bad, depth + 1
                 )
         else:
+            zero_move_halves += 1
+            # Systemic failure circuit breaker: if BOTH halves at depth 0 moved 0 orders
+            # (or 4+ orders are already isolated with 0 progress), abort immediately so
+            # remaining healthy batches don't get starved into a 15m rc=124 timeout.
+            if depth == 0 and zero_move_halves >= 2:
+                print(
+                    f"[ISOLATE_ABORT] {batch_name}: 0 orders moved across both halves "
+                    f"(likely systemic OMSGuru/channel failure on {len(ids_list)} order(s)); "
+                    "aborting isolation so remaining batches can run.",
+                    flush=True,
+                )
+                return moved_total
+            if len(skipped_bad) >= 4 and moved_total == 0:
+                print(
+                    f"[ISOLATE_ABORT] {batch_name}: {len(skipped_bad)} order(s) isolated with 0 moved; "
+                    "aborting further binary splits.",
+                    flush=True,
+                )
+                return moved_total
             moved_total += _isolate_stuck_subset(
                 page, list_url, action_value, batch_id, batch_name, chunk_present, skipped_bad, depth + 1
             )
