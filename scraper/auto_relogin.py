@@ -427,7 +427,9 @@ def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
     if cd_file.exists():
         try:
             cd_data = json.loads(cd_file.read_text(encoding="utf-8"))
-            if time.time() < float(cd_data.get("until") or 0):
+            if cd_data.get("reason") == "missing_credentials":
+                cd_file.unlink()
+            elif time.time() < float(cd_data.get("until") or 0):
                 return False, "cooldown"
         except Exception:
             pass
@@ -456,10 +458,11 @@ def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
                 pass
     else:
         print(f"[auto_relogin] Auto-relogin failed for {key}: {reason}")
-        cd_sec = 6 * 3600 if reason in ("captcha_required", "otp_required") else 45 * 60
-        try:
-            cd_file.parent.mkdir(parents=True, exist_ok=True)
-            cd_file.write_text(json.dumps({"until": time.time() + cd_sec, "reason": reason}), encoding="utf-8")
-        except Exception:
-            pass
+        if reason != "missing_credentials":
+            cd_sec = 6 * 3600 if reason in ("captcha_required", "otp_required") else 45 * 60
+            try:
+                cd_file.parent.mkdir(parents=True, exist_ok=True)
+                cd_file.write_text(json.dumps({"until": time.time() + cd_sec, "reason": reason}), encoding="utf-8")
+            except Exception:
+                pass
     return ok, reason
