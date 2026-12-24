@@ -744,9 +744,9 @@ DEFAULT_INVOICE_PRINTER = "HP LaserJet Pro MFP M126 plus series"
 DEFAULT_DF_SMALL_LABEL_PRINTER = "TSC DA310 (Copy 2)"
 DEFAULT_DF_LARGE_LABEL_PRINTER = "HP LaserJet Pro MFP M126 plus series"
 DEFAULT_DF_SMALL_LABEL_SETTINGS: dict[str, Any] = {
-    "paper": "50x25mm",
-    "scaling": "noscale",
-    "orientation": "portrait",
+    "paper": "auto",
+    "scaling": "fit",
+    "orientation": "auto",
     "duplex": "simplex",
     "copies": 1,
     "layout": "1-up",
@@ -1685,6 +1685,20 @@ def reprint_order(
                     seen.add(key)
             save_missing_mrp_alerts(d, existing_alerts, root_dir=base)
 
+    page_checks: dict[str, dict[str, int]] = {}
+    for key, pdf_file in generated.items():
+        try:
+            vdoc = fitz.open(pdf_file)
+            n_pg = len(vdoc)
+            n_ne = sum(
+                1 for pg in vdoc if (pg.get_text("text") or "").strip() or pg.get_drawings() or pg.get_images()
+            )
+            vdoc.close()
+        except Exception:
+            n_pg, n_ne = 0, 0
+        page_checks[key] = {"pages": n_pg, "non_empty_pages": n_ne}
+        print(f"[reprint_order] VERIFY {key}: pages={n_pg} non_empty={n_ne} file={pdf_file}", flush=True)
+
     if print_now and os.name == "nt" and generated:
         printers = _list_windows_printers()
         valid = {p["name"] for p in printers}
@@ -1725,6 +1739,7 @@ def reprint_order(
         "not_found": not_found,
         "skipped_mrp": skipped_mrp,
         "generated": generated,
+        "page_checks": page_checks,
         "printed_files": printed_files,
         "missing_items": missing_items,
     }

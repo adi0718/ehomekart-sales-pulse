@@ -1314,6 +1314,31 @@ class TestMrpLabels(unittest.TestCase):
             self.assertEqual(len(rem), 1)
             self.assertEqual(rem[0]["invoice_number"], "T3SRPgfCr")
 
+    def test_mrp_small_non_empty_verification_and_settings(self):
+        import tempfile
+        from pathlib import Path
+        import mrp_labels as ml
+        import print_queue as pq
+
+        self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["paper"], "auto")
+        self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["scaling"], "fit")
+        self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["orientation"], "auto")
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "sm.pdf"
+            labels = [
+                {"asin": "B07PNVKMMQ", "merchant_sku": "SKU-1", "mrp": 2400, "mrp_str": "2400", "title": "Kids Rocker"},
+                {"asin": "B0H4QQGKGZ", "merchant_sku": "SKU-2", "mrp": 2610, "mrp_str": "2610", "title": "Push Car"},
+            ]
+            ml.generate_mrp_labels_pdf(labels, out, fmt="small")
+            import fitz
+            doc = fitz.open(str(out))
+            self.assertEqual(len(doc), 2)
+            for pg in doc:
+                self.assertTrue((pg.get_text("text") or "").strip())
+                self.assertTrue(pg.get_drawings())
+            doc.close()
+
 
 if __name__ == "__main__":
     unittest.main()
