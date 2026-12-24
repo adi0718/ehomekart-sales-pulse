@@ -138,12 +138,16 @@ def _check_code_updated(baseline_fp: dict[str, int]) -> tuple[bool, list[str]]:
     return True, changed
 
 
+_SUBPROC_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+
+
 def _terminate_proc_tree(proc: subprocess.Popen[str]) -> None:
     try:
         if os.name == "nt":
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
+                creationflags=_SUBPROC_NO_WINDOW,
             )
         proc.kill()
         proc.wait(timeout=5)
@@ -431,6 +435,7 @@ def _run_subprocess_monitored(
         encoding="utf-8",
         errors="replace",
         bufsize=1,
+        creationflags=_SUBPROC_NO_WINDOW,
     )
 
     def _drain() -> None:
@@ -2083,7 +2088,11 @@ def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, ena
             try:
                 creationflags = 0
                 if os.name == "nt":
-                    creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    creationflags = (
+                        getattr(subprocess, "DETACHED_PROCESS", 0)
+                        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                        | _SUBPROC_NO_WINDOW
+                    )
                 subprocess.Popen(
                     [sys.executable, *sys.argv],
                     cwd=str(ROOT_DIR),

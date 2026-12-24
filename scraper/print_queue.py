@@ -50,6 +50,7 @@ _CHANNEL_PREFIX = {
 
 _LAST_MANIFEST_HASH: dict[str, str] = {}
 _LAST_MANIFEST_UPLOAD_TS: dict[str, float] = {}
+_SUBPROC_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 
 def _now_ist() -> datetime:
@@ -293,6 +294,7 @@ def _list_windows_printers() -> list[dict[str, Any]]:
             capture_output=True,
             text=True,
             timeout=10,
+            creationflags=_SUBPROC_NO_WINDOW,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return []
@@ -721,6 +723,7 @@ def open_printer_preferences(printer_name: str) -> dict[str, Any]:
         ["rundll32", "printui.dll,PrintUIEntry", "/e", "/n", chosen],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        creationflags=_SUBPROC_NO_WINDOW,
     )
     return {"action": "printer_prefs", "printer": chosen, "opened": True}
 
@@ -957,6 +960,7 @@ def print_items_on_pc(
                 stderr=subprocess.DEVNULL,
                 timeout=60,
                 check=False,
+                creationflags=_SUBPROC_NO_WINDOW,
             )
             if proc.returncode != 0:
                 raise RuntimeError(f"SumatraPDF returned exit code {proc.returncode} for {sp.name}")
@@ -966,6 +970,7 @@ def print_items_on_pc(
                     [str(acrobat), "/N", "/T", str(sp), target_printer],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    creationflags=_SUBPROC_NO_WINDOW,
                 )
             used_acrobat = True
         else:
@@ -1091,7 +1096,7 @@ def audit_windows_print_events(date_str: str | None = None) -> dict[str, Any]:
                 "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-PrintService/Operational';Id=307;StartTime=$start;EndTime=$end} "
                 "-ErrorAction SilentlyContinue | Select-Object -First 200 TimeCreated,Message | ConvertTo-Json -Compress"
             )
-            proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20)
+            proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20, creationflags=_SUBPROC_NO_WINDOW)
             if proc.returncode == 0 and proc.stdout.strip():
                 raw = json.loads(proc.stdout.strip())
                 if isinstance(raw, dict):

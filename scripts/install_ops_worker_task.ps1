@@ -33,12 +33,17 @@ if (-not $PythonExe -or -not (Test-Path $PythonExe)) {
     throw "Python executable not found in PATH. Pass -PythonExe 'C:\Path\To\python.exe'."
 }
 
+# Prefer windowless pythonw.exe when available alongside python.exe
+$PythonDir = Split-Path -Parent $PythonExe
+$PythonW = Join-Path $PythonDir "pythonw.exe"
+$LaunchExe = if (Test-Path $PythonW) { $PythonW } else { $PythonExe }
+
 $LogDir = "C:\ehomekart-bot-profiles\logs"
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 
 $HostArg = if ($WorkerHost) { "--host `"$WorkerHost`"" } else { "" }
 $LauncherVbs = Join-Path $PSScriptRoot "start_ops_worker_silent.vbs"
-$CmdLine = "`"$PythonExe`" `"$WorkerScript`" $HostArg >> `"$LogDir\ops_worker.log`" 2>&1"
+$CmdLine = "`"$LaunchExe`" `"$WorkerScript`" $HostArg >> `"$LogDir\ops_worker.log`" 2>&1"
 $VbsCmd = ("cmd.exe /c `"$CmdLine`"").Replace('"', '""')
 
 @"
