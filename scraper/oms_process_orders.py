@@ -454,15 +454,28 @@ def verify_invoice_and_label_files(
         except OSError:
             continue
         nm = p.name.lower()
-        if "label" in nm:
+        if "packing_slip" in nm:
+            # Merged 1-PDF packing slip packs both label + invoice per shipment
             nonempty_lbl_files.append(p.name)
-        elif "invoice" in nm or "packing_slip" in nm:
             nonempty_inv_files.append(p.name)
-    lbl_ok = bool(nonempty_lbl_files) and int(label_pages or 0) >= max(1, int(expected_count or 0))
-    inv_ok = bool(nonempty_inv_files) and int(invoice_pages or 0) >= max(1, int(expected_count or 0))
+        elif "label" in nm:
+            nonempty_lbl_files.append(p.name)
+        elif "invoice" in nm:
+            nonempty_inv_files.append(p.name)
+    expected_min = max(1, int(expected_count or 0))
+    lbl_ok = bool(nonempty_lbl_files) and int(label_pages or 0) >= expected_min
+    inv_ok = bool(nonempty_inv_files) and int(invoice_pages or 0) >= expected_min
+    # Multi-page invoices (1 order = 2 invoice pages) make invoice_pages > label_pages;
+    # only flag invoice_only_missing_label when labels are actually short of expected_count (or missing/0).
+    labels_short = (
+        not nonempty_lbl_files
+        or int(label_pages or 0) == 0
+        or (int(expected_count or 0) > 0 and int(label_pages or 0) < int(expected_count or 0))
+        or (int(expected_count or 0) <= 0 and int(label_pages or 0) < int(invoice_pages or 0))
+    )
     invoice_only_missing_label = (
         (bool(nonempty_inv_files) or int(invoice_pages or 0) >= 1)
-        and (not nonempty_lbl_files or int(label_pages or 0) == 0 or int(label_pages or 0) < int(invoice_pages or 0))
+        and labels_short
     )
     return {
         "ok": lbl_ok and inv_ok and not invoice_only_missing_label,
@@ -555,7 +568,10 @@ def _audit_and_recover_docs(
         )
 
     is_flex = "flex" in channel_label.lower()
-    invoice_only_gap = inv_pg >= 1 and (lbl_pg == 0 or lbl_pg < inv_pg)
+    # Multi-page invoices can make inv_pg > lbl_pg even when every order has a label.
+    invoice_only_gap = inv_pg >= 1 and (
+        lbl_pg == 0 or (final_expected > 0 and lbl_pg < final_expected) or (final_expected <= 0 and lbl_pg < inv_pg)
+    )
     needs_sf_fallback = is_flex and (
         invoice_only_gap
         or (

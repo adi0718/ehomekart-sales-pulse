@@ -139,6 +139,10 @@ def compare_portal_vs_oms(
     mismatches: list[dict[str, Any]] = []
     pdf_upper = (emitted_pdf_text or "").upper()
     for ch in ("flex", "df", "fc", "flipkart"):
+        # Seller Flex orders do not sync to OMSGuru until a picklist is created,
+        # so comparing Flex unshipped orders against OMSGuru New always false-positives.
+        if ch == "flex":
+            continue
         pr = portal_results.get(ch) or {}
         if pr.get("status") != "ok":
             continue
@@ -214,10 +218,21 @@ def clear_post_login_interstitials(
     target_url: str,
     preferred_account: str | None = None,
     *,
-    max_attempts: int = 2,
+    max_attempts: int = 4,
 ) -> bool:
     """Dismiss Vendor Central 'Navigating your accounts' tour & 'Select an account' switcher."""
-    acct = (preferred_account or os.getenv("AMAZON_DF_ACCOUNT_NAME") or "ARK").strip()
+    raw_acct = (preferred_account or os.getenv("AMAZON_DF_ACCOUNT_NAME") or "").strip()
+    acct_candidates = [
+        c
+        for c in (
+            raw_acct,
+            "IN - A.R.K. TRADERS-Delhi-MVR (current)",
+            "IN - A.R.K. TRADERS-Delhi-MVR",
+            "A.R.K.",
+            "ARK",
+        )
+        if c
+    ]
     for _ in range(max(1, int(max_attempts))):
         try:
             body_txt = str(page.evaluate("() => (document.body?.innerText || '')") or "")
@@ -226,35 +241,83 @@ def clear_post_login_interstitials(
         low = body_txt.lower()
         acted = False
 
-        if "navigating your accounts" in low:
+        # Step 1: Finish the entire multi-step onboarding tour modal before touching elements behind it.
+        for _step in range(6):
+            if "navigating your accounts" not in low and "take the tour" not in low:
+                break
+            clicked_tour = False
             for sel in (
                 "button:has-text('Done')",
+                "button:has-text('Finish')",
+                "button:has-text('Got it')",
                 "button:has-text('Skip')",
                 "button:has-text('Next')",
                 "button[aria-label='Close']",
                 "[aria-label*='close' i]",
+                "button:has-text('×')",
             ):
                 try:
                     btn = page.locator(sel).first
                     if btn.count() > 0 and btn.is_visible():
                         btn.click(force=True, timeout=3000)
-                        page.wait_for_timeout(1200)
+                        page.wait_for_timeout(900)
                         acted = True
+                        clicked_tour = True
                         break
                 except Exception:
                     continue
-
-        if "select an account" in low and acct:
+            if not clicked_tour:
+                break
             try:
-                loc = page.locator(
-                    f"button:has-text('{acct}'), a:has-text('{acct}'), [role='button']:has-text('{acct}'), div:has-text('{acct}')"
-                ).first
-                if loc.count() > 0 and loc.is_visible():
-                    loc.click(force=True, timeout=4000)
-                    page.wait_for_timeout(2000)
-                    acted = True
+                body_txt = str(page.evaluate("() => (document.body?.innerText || '')") or "")
+                low = body_txt.lower()
             except Exception:
-                pass
+                break
+
+        # Step 2: Pick the account row and click the 'Select account' confirmation button.
+        if "select an account" in low:
+            picked_acct = False
+            for acct in acct_candidates:
+                for tag_sel in (
+                    f"button:has-text('{acct}')",
+                    f"a:has-text('{acct}')",
+                    f"[role='button']:has-text('{acct}')",
+                    f"[role='option']:has-text('{acct}')",
+                    f"label:has-text('{acct}')",
+                    f"span:has-text('{acct}')",
+                    f"li:has-text('{acct}')",
+                ):
+                    try:
+                        loc = page.locator(tag_sel).first
+                        if loc.count() > 0 and loc.is_visible():
+                            loc_txt = str(loc.inner_text(timeout=1500) or "").lower()
+                            if "-child" in loc_txt and "-child" not in acct.lower():
+                                continue
+                            loc.click(force=True, timeout=4000)
+                            page.wait_for_timeout(700)
+                            acted = True
+                            picked_acct = True
+                            break
+                    except Exception:
+                        continue
+                if picked_acct:
+                    break
+            # Click the confirmation 'Select account' button if present
+            if picked_acct:
+                for confirm_sel in (
+                    "button:has-text('Select account')",
+                    "[role='button']:has-text('Select account')",
+                    "input[type='submit'][value*='Select account' i]",
+                ):
+                    try:
+                        cbtn = page.locator(confirm_sel).first
+                        if cbtn.count() > 0 and cbtn.is_visible():
+                            cbtn.click(force=True, timeout=4000)
+                            page.wait_for_timeout(2500)
+                            acted = True
+                            break
+                    except Exception:
+                        continue
 
         try:
             cur_url = str(page.url or "").lower()
