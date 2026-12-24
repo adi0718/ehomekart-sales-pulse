@@ -275,7 +275,10 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
 
   useEffect(() => {
     loadManifest();
-    const timer = window.setInterval(loadManifest, 20000);
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadManifest();
+    }, 30000);
     return () => window.clearInterval(timer);
   }, [loadManifest]);
 

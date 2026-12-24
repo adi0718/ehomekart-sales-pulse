@@ -269,12 +269,23 @@ def _get_day_dirs(date_str: str) -> tuple[Path, Path, Path]:
     )
 
 
+_PDF_PAGE_COUNT_CACHE: dict[tuple[str, int, int], int] = {}
+
+
 def _pdf_page_count(path: Path) -> int:
     try:
+        st = path.stat()
+        key = (str(path), int(st.st_mtime_ns), int(st.st_size))
+        cached = _PDF_PAGE_COUNT_CACHE.get(key)
+        if cached is not None:
+            return cached
         fitz = _fitz_mod()
         doc = fitz.open(str(path))
         n = len(doc)
         doc.close()
+        if len(_PDF_PAGE_COUNT_CACHE) > 2000:
+            _PDF_PAGE_COUNT_CACHE.clear()
+        _PDF_PAGE_COUNT_CACHE[key] = n
         return n
     except Exception:
         return 0

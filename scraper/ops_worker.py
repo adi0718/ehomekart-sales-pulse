@@ -64,6 +64,7 @@ NIGHTTIME_SYNC_CADENCE_SEC = {
     "amazon_sc": 30 * 60,
 }
 _LAST_FULL_AMZ_SC_TS = 0.0
+_LAST_EXCEL_SYNC_RETRY_TS = 0.0
 
 
 def _resolve_target_date_ist(explicit_date: str = "", now_ist_dt: datetime | None = None) -> str:
@@ -1706,8 +1707,12 @@ def _planner_loop(host: str) -> None:
             try:
                 from print_queue import sync_print_queue_manifest
                 sync_print_queue_manifest(force=False)
-                from mrp_labels import retry_pending_excel_syncs
-                retry_pending_excel_syncs()
+                global _LAST_EXCEL_SYNC_RETRY_TS
+                now_ts_ex = time.time()
+                if now_ts_ex - _LAST_EXCEL_SYNC_RETRY_TS >= 300.0:
+                    _LAST_EXCEL_SYNC_RETRY_TS = now_ts_ex
+                    from mrp_labels import retry_pending_excel_syncs
+                    retry_pending_excel_syncs()
                 from print_queue import auto_resolve_missing_mrp_alerts
                 mrp_w = auto_resolve_missing_mrp_alerts()
                 if mrp_w.get("resolved"):
