@@ -1644,9 +1644,19 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
         pg.on("response", _on_fk_response)
         pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(4500)
-        if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
-            out["status"] = "session_expired"
-            return out
+        _fk_body = pg.evaluate("() => (document.body?.innerText || '')")
+        _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or ("why do sellers love selling on flipkart" in _fk_body.lower())
+        if _fk_logged_out:
+            relogin_ok, relogin_reason = try_auto_relogin(pg, "flipkart")
+            if relogin_ok:
+                pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
+                pg.wait_for_timeout(4500)
+                _fk_body = pg.evaluate("() => (document.body?.innerText || '')")
+                _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or ("why do sellers love selling on flipkart" in _fk_body.lower())
+            if _fk_logged_out:
+                out["status"] = "session_expired"
+                out["note"] = f"url={pg.url[:100]} relogin={relogin_reason}".strip()
+                return out
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
         # Flipkart Forward Orders displays count ABOVE label: "0\nTo Accept", "0\nTo Pack", "24\nTo Dispatch"
         m_acc = re.search(r"(\d+)\s*\n+\s*To\s+Accept\b", body_txt, re.I)
