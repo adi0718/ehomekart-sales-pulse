@@ -3583,6 +3583,9 @@ def main() -> None:
                             message=f"Checked OMSGuru Order Pack Logs — 0 pending Amazon Flex batches found.{skip_note}",
                             dry_run=args.dry_run,
                         )
+                        if not cooled_skipped:
+                            for _ch in ("amazon_flex", "flex"):
+                                resolve_attention(channel=_ch, kinds=("label_mismatch", "dispatch_pending"), resolved_by="auto_resolved")
                         finish_run(jr_wait, status="ok", current_step="0 pending batches")
             else:
                 rc = process_channel_orders(
