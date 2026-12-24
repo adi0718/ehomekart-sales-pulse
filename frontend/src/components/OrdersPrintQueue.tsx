@@ -36,11 +36,21 @@ export interface PrintQueuePrinter {
   is_label_printer: boolean;
 }
 
+export interface MissingMrpAlert {
+  batch_id: string;
+  order_id: string;
+  asin: string;
+  qty: number;
+  mrp_format?: 'small' | 'a5';
+  detected_at?: string;
+}
+
 export interface PrintQueueManifest {
   date: string;
   folder: string;
   scanned_at: string;
   items: PrintQueueItem[];
+  missing_mrp_alerts?: MissingMrpAlert[];
   summary: {
     item_count: number;
     label_pages: number;
@@ -175,6 +185,8 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
   const [showLabelAdv, setShowLabelAdv] = useState<boolean>(false);
   const [showInvoiceAdv, setShowInvoiceAdv] = useState<boolean>(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [mrpForms, setMrpForms] = useState<Record<string, { merchant_sku: string; mrp: string; title: string; fnsku: string }>>({});
+  const [busyMrpKey, setBusyMrpKey] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -365,7 +377,73 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
   );
 
   const items = manifest?.items || [];
+  const missingMrpAlerts = manifest?.missing_mrp_alerts || [];
   const printers = manifest?.printers || [];
+
+  const handleMrpRecovery = useCallback(
+    async (alert: MissingMrpAlert, mode: 'mrp_fill_print' | 'mrp_reload_print') => {
+      if (!session?.access_token) return;
+      const key = `${alert.batch_id}:${alert.asin}`;
+      const form = mrpForms[key] || { merchant_sku: '', mrp: '', title: '', fnsku: '' };
+      if (mode === 'mrp_fill_print' && (!form.merchant_sku.trim() || !form.mrp.trim() || !form.title.trim())) {
+        setToast({ kind: 'err', text: 'Enter Merchant SKU, MRP, and Title before printing.' });
+        return;
+      }
+      setBusyMrpKey(key);
+      setToast(null);
+      try {
+        const resp = await fetch('/api/order-actions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            action: 'print_queue',
+            print_action: mode,
+            date: dateStr,
+            batch_id: alert.batch_id,
+            order_id: alert.order_id,
+            asin: alert.asin,
+            qty: alert.qty,
+            mrp_printer: prefs.mrpPrinter,
+            mrp_format: alert.mrp_format || prefs.mrpFormat,
+            label_printer: prefs.labelPrinter,
+            invoice_printer: prefs.invoicePrinter,
+            auto_move_printed: prefs.autoMovePrinted,
+            print_now: true,
+            ...(mode === 'mrp_fill_print'
+              ? {
+                  merchant_sku: form.merchant_sku.trim(),
+                  mrp: Number(form.mrp) || 0,
+                  title: form.title.trim(),
+                  fnsku: form.fnsku.trim(),
+                }
+              : {}),
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data?.ok) {
+          setToast({ kind: 'err', text: data?.error || 'MRP recovery failed.' });
+          return;
+        }
+        setToast({
+          kind: 'ok',
+          text:
+            mode === 'mrp_fill_print'
+              ? `Saved ${alert.asin} and queued MRP label print on office-pc.`
+              : `Reloaded Excel and queued ${alert.asin} MRP label print.`,
+        });
+        window.setTimeout(loadManifest, 4000);
+        window.setTimeout(loadManifest, 9000);
+      } catch (err) {
+        setToast({ kind: 'err', text: err instanceof Error ? err.message : 'MRP recovery failed' });
+      } finally {
+        setBusyMrpKey(null);
+      }
+    },
+    [dateStr, loadManifest, mrpForms, prefs, session?.access_token]
+  );
   const selectedItems = useMemo(
     () => items.filter((it) => selectedIds.includes(it.id)),
     [items, selectedIds]
@@ -593,8 +671,8 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
         </div>
       </div>
 
-      {/* Dedicated Label & Invoice Printer Selectors */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+      {/* Dedicated Label, Invoice & MRP Printer Selectors */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
         {/* Label Printer Card */}
         <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -674,7 +752,143 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
           </select>
           {showInvoiceAdv && renderAdvancedPanel('invoice')}
         </div>
+
+        {/* MRP Label Printer Card (Amazon DF only) */}
+        <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/40 p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px]">
+                DF MRP
+              </span>
+              <span className="text-slate-500 font-normal">Printer (Small)</span>
+            </div>
+            <div className="inline-flex rounded-md border border-emerald-200 bg-white overflow-hidden text-[10px]">
+              <button
+                type="button"
+                onClick={() => setPrefs((p) => ({ ...p, mrpFormat: 'small' }))}
+                className={`px-1.5 py-0.5 font-semibold cursor-pointer ${
+                  prefs.mrpFormat === 'small' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                50×25
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrefs((p) => ({ ...p, mrpFormat: 'a5' }))}
+                className={`px-1.5 py-0.5 font-semibold cursor-pointer ${
+                  prefs.mrpFormat === 'a5' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                A5 6-up
+              </button>
+            </div>
+          </div>
+          <select
+            value={prefs.mrpPrinter}
+            onChange={(e) => setPrefs((p) => ({ ...p, mrpPrinter: e.target.value }))}
+            className="mt-1.5 w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-slate-800"
+          >
+            {printers.length === 0 ? (
+              <option value={prefs.mrpPrinter}>
+                {prefs.mrpPrinter || 'TSC DA310 (Copy 2)'}
+              </option>
+            ) : (
+              printers.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.is_label_printer ? '[LBL] ' : ''}
+                  {p.name}
+                  {p.default ? ' (Default)' : ''}
+                </option>
+              ))
+            )}
+          </select>
+          <p className="mt-1 text-[10px] text-slate-500">
+            {prefs.mrpFormat === 'a5' ? 'A5 6-up routes to Invoice printer.' : '50×25mm thermal routes to MRP printer.'}
+          </p>
+        </div>
       </div>
+
+      {/* Missing MRP Label Alert Cards */}
+      {missingMrpAlerts.length > 0 && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-bold text-amber-900">
+              Missing MRP Label ({missingMrpAlerts.length}) — Amazon DF
+            </h4>
+            <span className="text-[10px] text-amber-800">
+              Matched ASINs printed normally. Fill details or update Excel to print missed labels.
+            </span>
+          </div>
+          {missingMrpAlerts.map((al) => {
+            const key = `${al.batch_id}:${al.asin}`;
+            const form = mrpForms[key] || { merchant_sku: '', mrp: '', title: '', fnsku: '' };
+            const isBusy = busyMrpKey === key;
+            const update = (field: 'merchant_sku' | 'mrp' | 'title' | 'fnsku', val: string) =>
+              setMrpForms((prev) => ({
+                ...prev,
+                [key]: { ...form, [field]: val },
+              }));
+            return (
+              <div key={key} className="rounded-md border border-amber-200 bg-white p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-800">
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">Batch {al.batch_id}</span>
+                  <span>Order: {al.order_id || '—'}</span>
+                  <span className="font-mono font-bold text-indigo-700">{al.asin}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">Qty {al.qty}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-1.5 text-[11px]">
+                  <input
+                    type="text"
+                    placeholder="Merchant SKU *"
+                    value={form.merchant_sku}
+                    onChange={(e) => update('merchant_sku', e.target.value)}
+                    className="border border-slate-200 rounded px-2 py-1"
+                  />
+                  <input
+                    type="number"
+                    placeholder="MRP (Rs.) *"
+                    value={form.mrp}
+                    onChange={(e) => update('mrp', e.target.value)}
+                    className="border border-slate-200 rounded px-2 py-1"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Product Title *"
+                    value={form.title}
+                    onChange={(e) => update('title', e.target.value)}
+                    className="border border-slate-200 rounded px-2 py-1 sm:col-span-2"
+                  />
+                  <input
+                    type="text"
+                    placeholder="FNSKU (optional)"
+                    value={form.fnsku}
+                    onChange={(e) => update('fnsku', e.target.value)}
+                    className="border border-slate-200 rounded px-2 py-1 sm:col-span-2"
+                  />
+                  <div className="flex flex-wrap gap-1.5 sm:col-span-2 sm:justify-end">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleMrpRecovery(al, 'mrp_fill_print')}
+                      className="px-2.5 py-1 rounded bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isBusy ? 'Working…' : 'Fill & Print Now'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleMrpRecovery(al, 'mrp_reload_print')}
+                      className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      Reload Excel &amp; Print
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Toast */}
       {toast && (

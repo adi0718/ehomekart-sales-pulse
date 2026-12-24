@@ -777,7 +777,19 @@ export default async function handler(req, res) {
   }
 
   if (action === 'print_queue') {
-    const allowedPrintActions = ['scan', 'audit', 'merge', 'mark_printed', 'delete', 'print', 'printer_prefs', 'save_config'];
+    const allowedPrintActions = [
+      'scan',
+      'audit',
+      'merge',
+      'mark_printed',
+      'delete',
+      'print',
+      'printer_prefs',
+      'save_config',
+      'generate_mrp',
+      'mrp_fill_print',
+      'mrp_reload_print',
+    ];
     const printAction = String(body.print_action || 'scan').trim().toLowerCase();
     if (!allowedPrintActions.includes(printAction)) {
       return res.status(400).json({ error: `Invalid print_action: ${printAction}` });
@@ -810,6 +822,8 @@ export default async function handler(req, res) {
         auto_move_printed: inc.auto_move_printed !== false,
         label_printer: cleanPrinter(inc.label_printer) || 'TSC DA310',
         invoice_printer: cleanPrinter(inc.invoice_printer) || 'HP LaserJet Pro MFP M126 plus series',
+        mrp_printer: cleanPrinter(inc.mrp_printer) || 'TSC DA310 (Copy 2)',
+        mrp_format: String(inc.mrp_format || '').toLowerCase() === 'a5' ? 'a5' : 'small',
         label_settings: cleanSettings(inc.label_settings) || {
           paper: '4x6',
           scaling: 'fit',
@@ -843,19 +857,36 @@ export default async function handler(req, res) {
     const files = rawFiles
       .map((f) => String(f || '').trim())
       .filter((f) => f && safePdfRe.test(f));
-    const needsFiles = printAction !== 'scan' && printAction !== 'audit' && printAction !== 'printer_prefs';
+    const needsFiles = !['scan', 'audit', 'printer_prefs', 'generate_mrp', 'mrp_fill_print', 'mrp_reload_print'].includes(printAction);
     if (needsFiles && files.length === 0) {
       return res.status(400).json({ error: 'Select at least one valid PDF file.' });
     }
     const printer = cleanPrinter(body.printer);
     const labelPrinter = cleanPrinter(body.label_printer);
     const invoicePrinter = cleanPrinter(body.invoice_printer);
+    const mrpPrinter = cleanPrinter(body.mrp_printer);
+    const mrpFormat = String(body.mrp_format || '').toLowerCase() === 'a5' ? 'a5' : 'small';
     const labelSettings = cleanSettings(body.label_settings);
     const invoiceSettings = cleanSettings(body.invoice_settings);
     const autoMovePrinted = body.auto_move_printed !== false;
-    if (printAction === 'printer_prefs' && !printer && !labelPrinter && !invoicePrinter) {
+    if (printAction === 'printer_prefs' && !printer && !labelPrinter && !invoicePrinter && !mrpPrinter) {
       return res.status(400).json({ error: 'Select a printer first.' });
     }
+    const mrpExtra = ['generate_mrp', 'mrp_fill_print', 'mrp_reload_print'].includes(printAction)
+      ? {
+          batch_id: String(body.batch_id || '1').trim().slice(0, 64),
+          order_id: String(body.order_id || '').trim().slice(0, 64),
+          asin: String(body.asin || '').trim().toUpperCase().slice(0, 32),
+          qty: Math.max(1, Math.min(500, Number(body.qty) || 1)),
+          merchant_sku: String(body.merchant_sku || '').trim().slice(0, 128),
+          mrp: Number(body.mrp) || 0,
+          title: String(body.title || '').trim().slice(0, 400),
+          fnsku: String(body.fnsku || '').trim().slice(0, 64),
+          channel: String(body.channel || 'DF').trim().slice(0, 32),
+          invoice_file: String(body.invoice_file || '').trim().slice(0, 160),
+          print_now: body.print_now !== false,
+        }
+      : {};
     const job = await enqueueOpsJob(supabaseUrl, serviceKey, {
       type: 'scan',
       channel: 'print_queue',
@@ -866,9 +897,12 @@ export default async function handler(req, res) {
         printer,
         ...(labelPrinter ? { label_printer: labelPrinter } : {}),
         ...(invoicePrinter ? { invoice_printer: invoicePrinter } : {}),
+        ...(mrpPrinter ? { mrp_printer: mrpPrinter } : {}),
+        mrp_format: mrpFormat,
         ...(labelSettings ? { label_settings: labelSettings } : {}),
         ...(invoiceSettings ? { invoice_settings: invoiceSettings } : {}),
         auto_move_printed: autoMovePrinted,
+        ...mrpExtra,
       },
       priority: 95,
       requested_by: auth.email || '',

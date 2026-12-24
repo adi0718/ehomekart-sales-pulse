@@ -443,11 +443,20 @@ def scan_print_queue(date_str: str | None = None, *, include_printers: bool = Tr
     total_labels = sum(int(i["label_pages"] or 0) for i in items)
     total_invoices = sum(int(i["invoice_pages"] or 0) for i in items)
 
+    missing_mrp_alerts: list[dict[str, Any]] = []
+    try:
+        from mrp_labels import load_missing_mrp_alerts
+
+        missing_mrp_alerts = load_missing_mrp_alerts(d)
+    except Exception:
+        missing_mrp_alerts = []
+
     payload: dict[str, Any] = {
         "date": d,
         "folder": str(tp_dir),
         "scanned_at": _now_ist().isoformat(),
         "items": items,
+        "missing_mrp_alerts": missing_mrp_alerts,
         "summary": {
             "item_count": len(items),
             "label_pages": total_labels,
@@ -803,16 +812,53 @@ def maybe_auto_print_after_process(
     existing = [fn for fn in names if _safe_resolve_pdf(tp_dir, fn) is not None]
     if not existing:
         return {"auto_printed": False, "reason": "files_not_in_to_print", "date": d}
+
+    # Auto-generate DF-only MRP labels for any DF invoice PDFs in this batch
+    mrp_generated: list[str] = []
+    mrp_missing_total = 0
+    mrp_fmt = str(cfg.get("mrp_format") or "small").strip().lower()
+    for fn in list(existing):
+        meta = _parse_pdf_filename(fn)
+        if meta.get("channel") == "DF" and meta.get("kind") == "invoices":
+            inv_path = _safe_resolve_pdf(tp_dir, fn)
+            if inv_path is None:
+                continue
+            try:
+                from mrp_labels import (
+                    generate_df_mrp_for_invoice,
+                    load_missing_mrp_alerts,
+                    save_missing_mrp_alerts,
+                )
+
+                bcode = str(meta.get("code") or "1").lstrip("Bb") or "1"
+                gen = generate_df_mrp_for_invoice(inv_path, tp_dir, channel="DF", batch_code=bcode, fmt=mrp_fmt)
+                if gen.get("file_name") and _safe_resolve_pdf(tp_dir, gen["file_name"]) is not None:
+                    mrp_generated.append(gen["file_name"])
+                    existing.append(gen["file_name"])
+                if gen.get("missing_items"):
+                    alerts = load_missing_mrp_alerts(d)
+                    seen = {(str(a.get("batch_id") or ""), str(a.get("asin") or "").upper()) for a in alerts}
+                    for mi in gen["missing_items"]:
+                        key = (bcode, str(mi.get("asin") or "").upper())
+                        if key not in seen:
+                            alerts.append({**mi, "batch_id": bcode, "mrp_format": mrp_fmt, "detected_at": _now_ist().isoformat()})
+                            seen.add(key)
+                            mrp_missing_total += 1
+                    save_missing_mrp_alerts(d, alerts)
+            except Exception as exc:
+                print(f"[print_queue] DF MRP auto-gen skipped for {fn}: {exc}", flush=True)
+
     res = print_items_on_pc(
         d,
         existing,
         label_printer=str(cfg.get("label_printer") or DEFAULT_LABEL_PRINTER),
         invoice_printer=str(cfg.get("invoice_printer") or DEFAULT_INVOICE_PRINTER),
+        mrp_printer=str(cfg.get("mrp_printer") or "TSC DA310 (Copy 2)"),
         label_settings=cfg.get("label_settings") if isinstance(cfg.get("label_settings"), dict) else None,
         invoice_settings=cfg.get("invoice_settings") if isinstance(cfg.get("invoice_settings"), dict) else None,
         auto_move_printed=cfg.get("auto_move_printed", True) is not False,
     )
-    return {"auto_printed": True, **res}
+    return {"auto_printed": True, "mrp_generated": mrp_generated, "mrp_missing_count": mrp_missing_total, **res}
 
 
 def print_items_on_pc(
