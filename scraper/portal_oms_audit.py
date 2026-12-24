@@ -595,24 +595,44 @@ def _select_df_due_filter(pg, label):
     except Exception: pass
     return False
 
+def _snap_df_bar(pg):
+    try:
+        h = pg.evaluate_handle("""() => {
+            const els = [...document.querySelectorAll('div,section')].filter(e => {
+                const t = e.innerText || '';
+                const r = e.getBoundingClientRect();
+                return t.includes('NEW ORDERS') && t.includes('Shipments due by') && r.height > 50 && r.height < 260 && r.width > 500;
+            });
+            els.sort((a, b) => (a.getBoundingClientRect().width * a.getBoundingClientRect().height) - (b.getBoundingClientRect().width * b.getBoundingClientRect().height));
+            return els[0] || null;
+        }""")
+        el = h.as_element() if h else None
+        if el:
+            el.scroll_into_view_if_needed(timeout=4000)
+            pg.wait_for_timeout(200)
+            return el.screenshot(type="jpeg", quality=85, timeout=15000)
+    except Exception:
+        pass
+    return pg.screenshot(type="jpeg", quality=85, clip={"x": 0, "y": 85, "width": 1280, "height": 175}, timeout=15000)
+
 def _upload_df_stacked_proof(sb, pg, force=False):
     if sb is None: return ""
     try:
         from io import BytesIO
         from PIL import Image, ImageDraw
-        shots = [("TODAY", pg.screenshot(type="jpeg", quality=85, timeout=15000))]
+        shots = [("TODAY", _snap_df_bar(pg))]
         for lbl in ("Tomorrow", "All"):
             if _select_df_due_filter(pg, lbl):
-                shots.append((lbl.upper(), pg.screenshot(type="jpeg", quality=85, timeout=15000)))
+                shots.append((lbl.upper(), _snap_df_bar(pg)))
         _select_df_due_filter(pg, "Today")
         imgs = [(l, Image.open(BytesIO(b)).convert("RGB")) for l, b in shots]
-        w, bh = max(im.width for _, im in imgs), 34
+        w, bh = max(im.width for _, im in imgs), 28
         c = Image.new("RGB", (w, sum(im.height + bh for _, im in imgs)), (255, 255, 255))
         d, y = ImageDraw.Draw(c), 0
         for l, im in imgs:
-            d.rectangle([(0, y), (w, y + bh)], fill=(25, 35, 52)); d.text((14, y + 10), f"DF - {l}", fill=(255, 255, 255))
+            d.rectangle([(0, y), (w, y + bh)], fill=(25, 35, 52)); d.text((12, y + 7), f"DF - {l}", fill=(255, 255, 255))
             y += bh; c.paste(im, (0, y)); y += im.height
-        buf = BytesIO(); c.save(buf, format="JPEG", quality=82)
+        buf = BytesIO(); c.save(buf, format="JPEG", quality=85)
         sb.storage.from_(BUCKET_NAME).upload("portal_proof_df.jpg", buf.getvalue(), {"content-type": "image/jpeg", "x-upsert": "true"})
         return _now_ist().isoformat()
     except Exception as exc:
@@ -1708,6 +1728,17 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             to_disp = int(m_disp.group(1)) if m_disp else 0
             m_up = re.search(r"(\d+)\s*\n+\s*Upcoming\s+Orders\b", body_txt, re.I)
             upcoming = int(m_up.group(1)) if m_up else 0
+            _fk_b2 = (pg.evaluate("() => (document.body?.innerText || '')") or "").lower()
+            if "why do sellers love selling on flipkart" in _fk_b2 or "14 lakh+" in _fk_b2:
+                _ok, _rsn = try_auto_relogin(pg, "flipkart")
+                if _ok:
+                    pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
+                    pg.wait_for_timeout(6000)
+                    _fk_b2 = (pg.evaluate("() => (document.body?.innerText || '')") or "").lower()
+                if "why do sellers love selling on flipkart" in _fk_b2 or "14 lakh+" in _fk_b2:
+                    out["status"] = "session_expired"
+                    out["note"] = f"fk_marketing_page relogin={_rsn}"
+                    return out
             proof_ts = _upload_proof_screenshot(sb, "flipkart", pg, clip_mode="flipkart", force=force_proof)
 
             # Build actual per-order channel status map (e.g. "To Accept", "To Pack", "Upcoming Orders")
