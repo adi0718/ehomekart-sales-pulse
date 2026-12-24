@@ -1321,7 +1321,7 @@ class TestMrpLabels(unittest.TestCase):
         import print_queue as pq
 
         self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["paper"], "auto")
-        self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["scaling"], "fit")
+        self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["scaling"], "noscale")
         self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["orientation"], "landscape")
 
         with tempfile.TemporaryDirectory() as td:

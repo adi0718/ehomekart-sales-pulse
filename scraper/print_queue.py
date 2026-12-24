@@ -745,7 +745,7 @@ DEFAULT_DF_SMALL_LABEL_PRINTER = "TSC DA310 (Copy 2)"
 DEFAULT_DF_LARGE_LABEL_PRINTER = "HP LaserJet Pro MFP M126 plus series"
 DEFAULT_DF_SMALL_LABEL_SETTINGS: dict[str, Any] = {
     "paper": "auto",
-    "scaling": "fit",
+    "scaling": "noscale",
     "orientation": "landscape",
     "duplex": "simplex",
     "copies": 1,
