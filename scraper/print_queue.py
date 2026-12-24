@@ -463,7 +463,9 @@ def scan_print_queue(date_str: str | None = None, *, include_printers: bool = Tr
                 g["small_mrp_count"] = pg
             elif meta["kind"] == "mrp_a5" and not g["large_mrp_file"]:
                 g["large_mrp_file"] = p.name
-                g["large_mrp_count"] = pg
+                # A5 sheets contain up to eight labels. The filename records
+                # the label quantity, while pg is the number of PDF sheets.
+                g["large_mrp_count"] = meta["declared_pages"] or pg
             else:
                 g["extra_files"].append(p.name)
 
@@ -1785,6 +1787,8 @@ def backfill_missing_df_mrp_in_to_print(
     """
     from mrp_labels import (
         generate_df_mrp_for_invoice,
+        parse_df_invoice_pdf,
+        resolve_batch_mrp_items,
         load_missing_mrp_alerts,
         load_mrp_master_map,
         save_missing_mrp_alerts,
@@ -1804,13 +1808,22 @@ def backfill_missing_df_mrp_in_to_print(
     for inv_p in sorted(tp_dir.glob("DF_*_Invoices*.pdf")):
         meta = _parse_pdf_filename(inv_p.name)
         bcode = str(meta.get("code") or "1").lstrip("Bb") or "1"
-        has_small = any(re.match(rf"^DF_\d{{4}}_MRP\d+_B{re.escape(bcode)}\.pdf$", nm, re.I) for nm in existing_names)
-        has_a5 = any(re.match(rf"^DF_\d{{4}}_MRPA5_\d+_B{re.escape(bcode)}\.pdf$", nm, re.I) for nm in existing_names)
-        if has_small and has_a5:
+        hhmm = str(meta.get("time") or "").replace(":", "") or None
+        if not hhmm:
             continue
         if mmap is None:
             mmap = load_mrp_master_map()
-        hhmm = str(meta.get("time") or "").replace(":", "") or None
+        matched, _ = resolve_batch_mrp_items(parse_df_invoice_pdf(inv_p), mmap)
+        expected = len(matched)
+        def has_count(pattern: str) -> bool:
+            return any(
+                (m := re.fullmatch(pattern, nm, re.I)) and int(m.group(1)) == expected
+                for nm in existing_names
+            )
+        prefix = rf"DF_{hhmm}_"
+        suffix = rf"_B{re.escape(bcode)}\.pdf"
+        has_small = has_count(prefix + r"MRP(\d+)" + suffix)
+        has_a5 = has_count(prefix + r"MRPA5_(\d+)" + suffix)
         for fmt, already in (("small", has_small), ("a5", has_a5)):
             if already:
                 continue

@@ -441,23 +441,20 @@ def parse_df_invoice_items_from_text(text: str) -> list[dict[str, Any]]:
 
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     for i, ln in enumerate(lines):
-        m_asin = _DF_ASIN_LINE_RE.search(ln)
-        if not m_asin:
+        # PDF text extraction may split the title, pipe and ASIN across lines.
+        # Match explicit ASINs as well as the usual title | ASIN form.
+        matches = list(re.finditer(r"\bB0[A-Z0-9]{8}\b", ln, re.I))
+        if not matches:
             continue
-        asin = m_asin.group(1).upper()
-        # Look in nearby lines for Qty column (integer after unit price/discount)
-        qty = 1
-        window = " ".join(lines[i : min(len(lines), i + 5)])
-        # Pattern: `₹1,234.00 2 ₹2,468.00` or `Qty 2`
-        m_qty_word = re.search(r"\bqty[:\s]+(\d{1,3})\b", window, re.I)
-        if m_qty_word:
-            qty = max(1, int(m_qty_word.group(1)))
-        else:
-            # Find price followed by small integer quantity followed by price
+        for m_asin in matches:
+            asin = m_asin.group(0).upper()
+            if any(item["asin"] == asin for item in items):
+                continue
+            window = " ".join(lines[i : min(len(lines), i + 5)])
+            m_qty_word = re.search(r"\bqty[:\s]+(\d{1,3})\b", window, re.I)
             m_price_qty = re.search(r"(?:₹|Rs\.?)\s*[\d,]+\.\d{2}\s+(\d{1,3})\s+(?:₹|Rs\.?)\s*[\d,]+\.\d{2}", window)
-            if m_price_qty:
-                qty = max(1, int(m_price_qty.group(1)))
-        items.append({"order_id": order_id, "asin": asin, "qty": qty})
+            qty = max(1, int((m_qty_word or m_price_qty).group(1))) if (m_qty_word or m_price_qty) else 1
+            items.append({"order_id": order_id, "asin": asin, "qty": qty})
     return items
 
 

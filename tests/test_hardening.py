@@ -1373,6 +1373,35 @@ class TestMrpLabels(unittest.TestCase):
             self.assertAlmostEqual(d_lg[0].rect.height * 25.4 / 72.0, 297.0, delta=0.5)
             d_lg.close()
 
+    def test_df_invoice_backfill_without_oms_order_and_a5_label_count(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import fitz
+        import print_queue as pq
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            folder = root / "2026-12-24" / "TO_PRINT"
+            folder.mkdir(parents=True)
+            doc = fitz.open()
+            for i in range(14):
+                page = doc.new_page()
+                page.insert_text((50, 72), f"Order Number: 407-{1000000+i}-8625909\nProduct | B07CPY9TKC (RED)\nQty: 1")
+            doc.save(str(folder / "DF_1953_Invoices14_B20.pdf"))
+            doc.close()
+            # No OMS order lookup is available in this fixture.
+            master = {"B07CPY9TKC": {"asin": "B07CPY9TKC", "merchant_sku": "SKU", "mrp": 100, "title": "Toy"}}
+            with patch.object(pq, "_get_supabase_client", side_effect=AssertionError("unexpected OMS lookup")):
+                result = pq.backfill_missing_df_mrp_in_to_print("2026-12-24", root_dir=root, master_map=master)
+            self.assertEqual(len(result["generated"]), 2)
+            with fitz.open(str(folder / "DF_1953_MRPA5_14_B20.pdf")) as a5:
+                self.assertEqual(len(a5), 2)
+            with patch.object(pq, "DAILY_SLIPS_ROOT", root):
+                batch = pq.scan_print_queue("2026-12-24", include_printers=False)["items"][0]
+            self.assertEqual(batch["small_mrp_count"], 14)
+            self.assertEqual(batch["large_mrp_count"], 14)
+
     def test_print_queue_merges_df_batch_mrp_companions(self):
         import tempfile
         from pathlib import Path
