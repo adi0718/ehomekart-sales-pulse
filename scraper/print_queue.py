@@ -344,18 +344,26 @@ def _parse_pdf_filename(name: str) -> dict[str, Any]:
     kind = "labels" if ("label" in low or "lbl" in low) else ("invoices" if ("invoice" in low or "inv" in low) else "other")
 
     time_str = ""
-    m_mrp = re.match(r"^DF_(\d{4})_(MRPA5|MRP)_?(\d+)_(?:B?(.+))$", stem, re.I)
+    m_mrp = re.match(
+        r"^DF_(\d{4})_(MRPA5|A5_MRP|SMALL_MRP|MRP)_?(\d+)_(?:B?(.+))$",
+        stem,
+        re.I,
+    )
     if m_mrp:
         hhmm = m_mrp.group(1)
-        is_a5 = m_mrp.group(2).upper() == "MRPA5"
+        mrp_token = m_mrp.group(2).upper()
+        is_a5 = mrp_token in ("MRPA5", "A5_MRP")
         code = m_mrp.group(4) or ""
+        normalized_code = f"B{code}" if code and not code.upper().startswith("B") else code
         return {
             "channel": "DF",
             "time": f"{hhmm[:2]}:{hhmm[2:]}",
             "kind": "mrp_a5" if is_a5 else "mrp_small",
             "declared_pages": int(m_mrp.group(3)),
-            "code": f"B{code}" if code and not code.upper().startswith("B") else code,
-            "group_key": f"DF_{hhmm}_MRP_{code}",
+            "code": normalized_code,
+            # DF MRP companion files belong to their label/invoice batch, never
+            # to a standalone MRP group (which rendered as a ghost --/-- row).
+            "group_key": f"DF_{hhmm}_{normalized_code}" if normalized_code else f"DF_{hhmm}",
             "is_merged": False,
         }
 
@@ -432,6 +440,10 @@ def scan_print_queue(date_str: str | None = None, *, include_printers: bool = Tr
                     "label_pages": 0,
                     "invoice_file": "",
                     "invoice_pages": 0,
+                    "small_mrp_file": "",
+                    "small_mrp_count": 0,
+                    "large_mrp_file": "",
+                    "large_mrp_count": 0,
                     "extra_files": [],
                     "size_bytes": 0,
                     "modified_at": mtime_ist.isoformat(),
@@ -446,6 +458,12 @@ def scan_print_queue(date_str: str | None = None, *, include_printers: bool = Tr
             elif meta["kind"] == "invoices" and not g["invoice_file"]:
                 g["invoice_file"] = p.name
                 g["invoice_pages"] = pg
+            elif meta["kind"] == "mrp_small" and not g["small_mrp_file"]:
+                g["small_mrp_file"] = p.name
+                g["small_mrp_count"] = pg
+            elif meta["kind"] == "mrp_a5" and not g["large_mrp_file"]:
+                g["large_mrp_file"] = p.name
+                g["large_mrp_count"] = pg
             else:
                 g["extra_files"].append(p.name)
 

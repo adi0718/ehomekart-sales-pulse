@@ -24,6 +24,10 @@ export interface PrintQueueItem {
   label_pages: number;
   invoice_file: string;
   invoice_pages: number;
+  small_mrp_file?: string;
+  small_mrp_count?: number;
+  large_mrp_file?: string;
+  large_mrp_count?: number;
   extra_files?: string[];
   size_bytes: number;
   modified_at: string;
@@ -158,10 +162,12 @@ function filesForItem(item: PrintQueueItem): string[] {
   const out: string[] = [];
   if (item.label_file) out.push(item.label_file);
   if (item.invoice_file) out.push(item.invoice_file);
+  if (item.small_mrp_file) out.push(item.small_mrp_file);
+  if (item.large_mrp_file) out.push(item.large_mrp_file);
   if (Array.isArray(item.extra_files)) {
     for (const f of item.extra_files) if (f) out.push(f);
   }
-  return out;
+  return Array.from(new Set(out));
 }
 
 export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onCountChange }) => {
@@ -398,7 +404,13 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
     [prefs, session?.access_token]
   );
 
-  const items = manifest?.items || [];
+  const items = (manifest?.items || []).filter(
+    (item) =>
+      item.label_pages > 0 ||
+      item.invoice_pages > 0 ||
+      (item.small_mrp_count || 0) > 0 ||
+      (item.large_mrp_count || 0) > 0
+  );
   const missingMrpAlerts = manifest?.missing_mrp_alerts || [];
   const printers = manifest?.printers || [];
 
@@ -1208,8 +1220,9 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                     </span>
                   )}
                   <span className="text-slate-500 whitespace-nowrap">
-                    {item.label_pages > 0 ? `${item.label_pages} lbl` : '—'} ·{' '}
-                    {item.invoice_pages > 0 ? `${item.invoice_pages} inv` : '—'}
+                    {item.channel === 'DF' && ((item.small_mrp_count || 0) > 0 || (item.large_mrp_count || 0) > 0)
+                      ? `${item.label_pages} lbl · ${item.invoice_pages} inv · ${item.small_mrp_count || 0} sml lbl · ${item.large_mrp_count || 0} A5 Lbl`
+                      : `${item.label_pages} lbl · ${item.invoice_pages} inv`}
                   </span>
                 </label>
 

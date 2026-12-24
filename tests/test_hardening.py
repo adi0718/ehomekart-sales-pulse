@@ -1373,6 +1373,37 @@ class TestMrpLabels(unittest.TestCase):
             self.assertAlmostEqual(d_lg[0].rect.height * 25.4 / 72.0, 297.0, delta=0.5)
             d_lg.close()
 
+    def test_print_queue_merges_df_batch_mrp_companions(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import print_queue as pq
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            to_print = root / "2026-12-24" / "TO_PRINT"
+            to_print.mkdir(parents=True)
+            for name in (
+                "DF_1953_Labels14_B20.pdf",
+                "DF_1953_Invoices14_B20.pdf",
+                "DF_1953_MRP14_B20.pdf",
+                "DF_1953_MRPA5_14_B20.pdf",
+            ):
+                (to_print / name).write_bytes(b"%PDF-1.4 test")
+
+            with patch.object(pq, "DAILY_SLIPS_ROOT", root):
+                result = pq.scan_print_queue("2026-12-24", include_printers=False)
+
+            self.assertEqual(len(result["items"]), 1)
+            batch = result["items"][0]
+            self.assertEqual(batch["channel"], "DF")
+            self.assertEqual(batch["time"], "19:53")
+            self.assertEqual(batch["code"], "B20")
+            self.assertEqual(batch["label_pages"], 14)
+            self.assertEqual(batch["invoice_pages"], 14)
+            self.assertEqual(batch["small_mrp_count"], 14)
+            self.assertEqual(batch["large_mrp_count"], 14)
+
 
 if __name__ == "__main__":
     unittest.main()
