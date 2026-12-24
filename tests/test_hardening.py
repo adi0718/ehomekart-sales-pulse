@@ -1339,6 +1339,39 @@ class TestMrpLabels(unittest.TestCase):
                 self.assertTrue(pg.get_drawings())
             doc.close()
 
+    def test_mrp_label_sanitize_latex_and_exact_dimensions(self):
+        import tempfile
+        from pathlib import Path
+        import fitz
+        import mrp_labels as ml
+
+        row = ml._normalize_row({
+            "asin": "B0H49PXM23",
+            "merchant_sku": "FR-LEHAR_Blue",
+            "mrp": 980,
+            "title": "Baby Swing $31\\times35\\times39$ cm Ergonomic",
+        })
+        self.assertNotIn("$", row["title"])
+        self.assertNotIn("\\times", row["title"])
+        self.assertIn("31x35x39", row["title"])
+
+        with tempfile.TemporaryDirectory() as td:
+            sm = Path(td) / "sm.pdf"
+            lg = Path(td) / "lg.pdf"
+            ml.generate_mrp_labels_pdf([row], sm, fmt="small")
+            ml.generate_mrp_labels_pdf([row] * 6, lg, fmt="a5")
+
+            d_sm = fitz.open(str(sm))
+            self.assertAlmostEqual(d_sm[0].rect.width * 25.4 / 72.0, 50.0, delta=0.5)
+            self.assertAlmostEqual(d_sm[0].rect.height * 25.4 / 72.0, 25.0, delta=0.5)
+            d_sm.close()
+
+            d_lg = fitz.open(str(lg))
+            self.assertEqual(len(d_lg), 1)
+            self.assertAlmostEqual(d_lg[0].rect.width * 25.4 / 72.0, 210.0, delta=0.5)
+            self.assertAlmostEqual(d_lg[0].rect.height * 25.4 / 72.0, 148.0, delta=0.5)
+            d_lg.close()
+
 
 if __name__ == "__main__":
     unittest.main()

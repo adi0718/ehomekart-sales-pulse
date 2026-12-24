@@ -89,16 +89,25 @@ def _normalize_mrp_int_str(mrp: Any) -> str:
         return re.sub(r"\.00?$", "", s) or "0"
 
 
+def _sanitize_label_text(text: str) -> str:
+    """Strip any stray LaTeX/math markup (e.g. $31\\times35\\times39$ -> 31x35x39) and normalize whitespace."""
+    s = str(text or "")
+    s = s.replace("\\times", "x").replace("×", "x")
+    s = re.sub(r"\$([^$]+)\$", r"\1", s)
+    s = s.replace("$", "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def _normalize_row(raw: dict[str, Any]) -> dict[str, Any]:
     asin = str(raw.get("asin") or raw.get("ASIN") or "").strip().upper()
-    msku = str(raw.get("merchant_sku") or raw.get("Merchant SKU") or raw.get("msku") or "").strip()
+    msku = _sanitize_label_text(str(raw.get("merchant_sku") or raw.get("Merchant SKU") or raw.get("msku") or ""))
     mrp_val = raw.get("mrp") if "mrp" in raw else raw.get("MRP")
     mrp_str = _normalize_mrp_int_str(mrp_val)
     try:
         mrp_num = float(mrp_str)
     except Exception:
         mrp_num = 0.0
-    title = re.sub(r"\s+", " ", str(raw.get("title") or raw.get("TITLE") or "").strip())
+    title = _sanitize_label_text(str(raw.get("title") or raw.get("TITLE") or ""))
     fnsku = str(raw.get("fnsku") or raw.get("FNSKU") or "").strip() or None
     return {
         "asin": asin,
