@@ -746,7 +746,7 @@ DEFAULT_DF_LARGE_LABEL_PRINTER = "HP LaserJet Pro MFP M126 plus series"
 DEFAULT_DF_SMALL_LABEL_SETTINGS: dict[str, Any] = {
     "paper": "auto",
     "scaling": "fit",
-    "orientation": "auto",
+    "orientation": "landscape",
     "duplex": "simplex",
     "copies": 1,
     "layout": "1-up",

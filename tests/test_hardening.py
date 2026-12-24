@@ -1322,7 +1322,7 @@ class TestMrpLabels(unittest.TestCase):
 
         self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["paper"], "auto")
         self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["scaling"], "fit")
-        self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["orientation"], "auto")
+        self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["orientation"], "landscape")
 
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "sm.pdf"
