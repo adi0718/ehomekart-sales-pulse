@@ -648,7 +648,7 @@ def _draw_small_label(c: rl_canvas.Canvas, label: dict[str, Any]) -> None:
         leading_ratio=1.15,
     )
     c.setFont("Helvetica", fsize)
-    cur_y = title_hdr_y - 0.65 * mm - fsize
+    cur_y = title_hdr_y - 1.15 * mm - fsize
     for ln in lines:
         if cur_y < 0.3 * mm:
             break
@@ -711,8 +711,8 @@ def _draw_a5_cell(c: rl_canvas.Canvas, x: float, y: float, w: float, h: float, l
     # Row 2: bold `MRP:` + bold `Rs.<MRP>` + regular ` .00 (incl of all Taxes)`
     row2_y = y_div2 + 2.1 * mm
     tx = x + pad_x
-    mrp_p1 = "MRP: "
-    mrp_p2 = f"Rs.{mrp_str}"
+    mrp_p1 = "MRP:   "
+    mrp_p2 = f"Rs. {mrp_str}"
     mrp_p3 = " .00 (incl of all Taxes)"
     c.setFont("Helvetica-Bold", 9.0)
     c.drawString(tx, row2_y, mrp_p1)
