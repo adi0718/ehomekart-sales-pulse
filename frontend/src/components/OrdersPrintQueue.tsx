@@ -39,6 +39,8 @@ export interface PrintQueuePrinter {
 export interface MissingMrpAlert {
   batch_id: string;
   order_id: string;
+  invoice_number?: string;
+  awb?: string;
   asin: string;
   qty: number;
   mrp_format?: 'small' | 'a5';
@@ -1018,7 +1020,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             </span>
           </div>
           {missingMrpAlerts.map((al) => {
-            const key = `${al.batch_id}:${al.asin}`;
+            const key = `${al.batch_id}:${al.order_id || ''}:${al.invoice_number || al.awb || ''}:${al.asin}`;
             const form = mrpForms[key] || { merchant_sku: '', mrp: '', title: '', fnsku: '' };
             const isBusy = busyMrpKey === key;
             const update = (field: 'merchant_sku' | 'mrp' | 'title' | 'fnsku', val: string) =>
@@ -1031,6 +1033,8 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-800">
                   <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">Batch {al.batch_id}</span>
                   <span>Order: {al.order_id || '—'}</span>
+                  {al.invoice_number && <span className="text-slate-600">Inv: {al.invoice_number}</span>}
+                  {al.awb && <span className="text-slate-600">AWB: {al.awb}</span>}
                   <span className="font-mono font-bold text-indigo-700">{al.asin}</span>
                   <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">Qty {al.qty}</span>
                 </div>

@@ -896,10 +896,14 @@ def clear_missing_mrp_alert(
     *,
     asin: str,
     batch_id: str = "",
+    order_id: str = "",
+    invoice_number: str = "",
     root_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     target_asin = str(asin or "").strip().upper()
     target_batch = str(batch_id or "").strip()
+    target_oid = str(order_id or "").strip().upper()
+    target_inv = str(invoice_number or "").strip().upper()
     existing = load_missing_mrp_alerts(date_str, root_dir=root_dir)
     kept = [
         a
@@ -907,6 +911,8 @@ def clear_missing_mrp_alert(
         if not (
             str(a.get("asin") or "").strip().upper() == target_asin
             and (not target_batch or str(a.get("batch_id") or "").strip() == target_batch)
+            and (not target_oid or str(a.get("order_id") or "").strip().upper() == target_oid)
+            and (not target_inv or str(a.get("invoice_number") or a.get("awb") or "").strip().upper() == target_inv)
         )
     ]
     save_missing_mrp_alerts(date_str, kept, root_dir=root_dir)

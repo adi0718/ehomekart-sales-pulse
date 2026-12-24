@@ -1305,7 +1305,10 @@ def auto_resolve_missing_mrp_alerts(
             pass
 
     alert_sig = "|".join(
-        sorted(f"{a.get('batch_id','')}:{str(a.get('asin') or '').upper()}" for a in alerts)
+        sorted(
+            f"{a.get('batch_id','')}:{a.get('order_id','')}:{a.get('invoice_number') or a.get('awb') or ''}:{str(a.get('asin') or '').upper()}"
+            for a in alerts
+        )
     )
     cur_sig = (mtime_ns, fsize, alert_sig)
     prev_sig = _MRP_WATCHER_LAST_SIG.get(d)
@@ -1336,7 +1339,8 @@ def auto_resolve_missing_mrp_alerts(
         asin = str(al.get("asin") or "").strip().upper()
         batch_id = str(al.get("batch_id") or "1").strip()
         order_id = str(al.get("order_id") or "").strip()
-        ikey = f"{batch_id}|{order_id}|{asin}"
+        inv_or_awb = str(al.get("invoice_number") or al.get("awb") or "").strip().upper()
+        ikey = f"{batch_id}|{order_id}|{inv_or_awb}|{asin}"
         if ikey in resolved_keys:
             # Already handled previously — drop stale duplicate alert
             continue
@@ -1517,15 +1521,17 @@ def reprint_order(
         m_inv_pages: list[int] = []
         m_inv_texts: list[str] = []
 
-        # 1. Search invoice PDFs
+        # 1. Search ALL matching invoice pages (handles split invoices / multi-AWB sharing one order_id)
+        found_shipments: list[dict[str, Any]] = []
         for pdf_p, ch, page_texts in inv_index:
             for i, txt in enumerate(page_texts):
                 if q_low in txt.lower():
-                    found_ch = ch
                     m_full = re.search(r"\b(\d{3}-\d{7}-\d{7}|OD\d{14,22})\b", txt, re.I)
-                    found_full_oid = m_full.group(1).upper() if m_full else oid_query
+                    full_oid = m_full.group(1).upper() if m_full else oid_query
                     m_inv = re.search(r"Invoice\s*Number\s*[:#]?\s*([A-Z0-9-]+)", txt, re.I)
-                    found_inv_num = m_inv.group(1).strip() if m_inv else ""
+                    inv_num = m_inv.group(1).strip() if m_inv else ""
+                    m_awb = re.search(r"(?:AWB|Tracking\s*(?:ID|Number)?)\s*[:#]?\s*([A-Z0-9]{8,22})", txt, re.I)
+                    awb_num = m_awb.group(1).strip().upper() if m_awb else ""
                     pages = [i]
                     txts = [txt]
                     for j in range(i + 1, len(page_texts)):
@@ -1534,52 +1540,83 @@ def reprint_order(
                             break
                         pages.append(j)
                         txts.append(ntxt)
-                    m_inv_p = pdf_p
-                    m_inv_pages = pages
-                    m_inv_texts = txts
+                    found_shipments.append({
+                        "channel": ch,
+                        "order_id": full_oid,
+                        "invoice_number": inv_num,
+                        "awb": awb_num,
+                        "shipment_key": f"{full_oid}|{inv_num or awb_num or i}",
+                        "inv_pdf": pdf_p,
+                        "inv_pages": pages,
+                        "inv_texts": txts,
+                    })
+
+        # 2. If no invoice matched, fall back to label-only match (e.g. Flipkart OD...)
+        if not found_shipments:
+            for lp, ch, page_texts in lbl_index:
+                hits = [i for i, ltxt in enumerate(page_texts) if q_low in ltxt.lower()]
+                if hits:
+                    found_shipments.append({
+                        "channel": ch,
+                        "order_id": oid_query,
+                        "invoice_number": "",
+                        "awb": "",
+                        "shipment_key": f"{oid_query}|lbl_{hits[0]}",
+                        "inv_pdf": None,
+                        "inv_pages": [],
+                        "inv_texts": [],
+                        "lbl_pdf": lp,
+                        "lbl_pages": hits,
+                    })
                     break
-            if m_inv_p is not None:
-                break
 
-        # 2. Search label PDFs (by order_id, full_oid, or invoice_number)
-        m_lbl_p: Path | None = None
-        m_lbl_pages: list[int] = []
-        for lp, ch, page_texts in lbl_index:
-            hits = []
-            for i, ltxt in enumerate(page_texts):
-                lt_low = ltxt.lower()
-                if q_low in lt_low or (found_full_oid.lower() in lt_low) or (
-                    found_inv_num and found_inv_num.lower() in lt_low
-                ):
-                    hits.append(i)
-            if hits:
-                m_lbl_p = lp
-                m_lbl_pages = hits
-                if not found_ch:
-                    found_ch = ch
-                break
-
-        if m_inv_p is None and m_lbl_p is None:
+        if not found_shipments:
             not_found.append(oid_query)
             continue
 
-        matched_orders.append({
-            "order_id": found_full_oid,
-            "channel": found_ch,
-            "invoice_number": found_inv_num,
-            "invoice_pages": len(m_inv_pages),
-            "label_pages": len(m_lbl_pages),
-        })
-        if "invoice" in wanted and m_inv_p is not None and m_inv_pages:
-            inv_slices.append((m_inv_p, m_inv_pages))
-        if "shipping_label" in wanted and m_lbl_p is not None and m_lbl_pages:
-            lbl_slices.append((m_lbl_p, m_lbl_pages))
+        # 3. Pair shipping label to EACH shipment primarily by invoice_number / awb, else order_id
+        for sh in found_shipments:
+            m_lbl_p: Path | None = sh.get("lbl_pdf")
+            m_lbl_pages: list[int] = list(sh.get("lbl_pages") or [])
+            if m_lbl_p is None:
+                inv_tok = str(sh.get("invoice_number") or "").lower()
+                awb_tok = str(sh.get("awb") or "").lower()
+                oid_tok = str(sh.get("order_id") or "").lower()
+                for lp, _, page_texts in lbl_index:
+                    hits = []
+                    if inv_tok or awb_tok:
+                        for i, ltxt in enumerate(page_texts):
+                            lt_low = ltxt.lower()
+                            if (inv_tok and inv_tok in lt_low) or (awb_tok and awb_tok in lt_low):
+                                hits.append(i)
+                    if not hits and oid_tok:
+                        for i, ltxt in enumerate(page_texts):
+                            if oid_tok in ltxt.lower():
+                                hits.append(i)
+                    if hits:
+                        m_lbl_p = lp
+                        m_lbl_pages = hits
+                        break
 
-        if "small_mrp" in wanted or "large_mrp" in wanted:
-            if found_ch != "DF":
-                skipped_mrp.append({"order_id": found_full_oid, "channel": found_ch, "reason": "MRP skipped (DF only)"})
-            elif m_inv_texts:
-                all_mrp_items.extend(parse_df_invoice_items_from_text("\n".join(m_inv_texts)))
+            matched_orders.append({
+                "order_id": sh["order_id"],
+                "channel": sh["channel"],
+                "invoice_number": sh["invoice_number"],
+                "awb": sh["awb"],
+                "shipment_key": sh["shipment_key"],
+                "invoice_pages": len(sh["inv_pages"]),
+                "label_pages": len(m_lbl_pages),
+            })
+            if "invoice" in wanted and sh["inv_pdf"] is not None and sh["inv_pages"]:
+                inv_slices.append((sh["inv_pdf"], sh["inv_pages"]))
+            if "shipping_label" in wanted and m_lbl_p is not None and m_lbl_pages:
+                lbl_slices.append((m_lbl_p, m_lbl_pages))
+
+            if "small_mrp" in wanted or "large_mrp" in wanted:
+                if sh["channel"] != "DF":
+                    skipped_mrp.append({"order_id": sh["order_id"], "channel": sh["channel"], "reason": "MRP skipped (DF only)"})
+                elif sh["inv_texts"]:
+                    all_mrp_items.extend(parse_df_invoice_items_from_text("\n".join(sh["inv_texts"])))
 
     if not matched_orders:
         return {

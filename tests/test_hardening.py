@@ -1240,6 +1240,80 @@ class TestMrpLabels(unittest.TestCase):
             self.assertTrue(res["generated"]["shipping_label"].endswith("_LBL_3ord.pdf"))
             self.assertTrue(res["generated"]["small_mrp"].endswith("_MRP_3ord.pdf"))
 
+    def test_split_invoice_multi_awb_same_order_id(self):
+        import tempfile
+        from pathlib import Path
+        import fitz
+        import mrp_labels as ml
+        import print_queue as pq
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pr_dir = root / "2026-12-24" / "PRINTED"
+            pr_dir.mkdir(parents=True, exist_ok=True)
+
+            # Two split invoices sharing the exact same Order ID 407-4574360-8764348
+            inv = fitz.open()
+            inv.new_page().insert_text(
+                (50, 72),
+                "Order Number: 407-4574360-8764348\nInvoice Number: TVSdPBfCr\nAWB: 169428474845\nItem A | B0SPLIT001 (R)\nRs. 1,000.00 1 Rs. 1,000.00",
+            )
+            inv.new_page().insert_text(
+                (50, 72),
+                "Order Number: 407-4574360-8764348\nInvoice Number: T3SRPgfCr\nAWB: 169428460060\nItem B | B0SPLIT002 (B)\nRs. 1,500.00 2 Rs. 3,000.00",
+            )
+            inv.save(str(pr_dir / "DF_1200_Invoices2_B5.pdf"))
+            inv.close()
+
+            lbl = fitz.open()
+            lbl.new_page().insert_text((50, 72), "Label INV TVSdPBfCr AWB 169428474845")
+            lbl.new_page().insert_text((50, 72), "Label INV T3SRPgfCr AWB 169428460060")
+            lbl.save(str(pr_dir / "DF_1200_Labels2_B5.pdf"))
+            lbl.close()
+
+            master = {
+                "B0SPLIT001": {"asin": "B0SPLIT001", "merchant_sku": "SKU-A", "mrp": 1000, "mrp_str": "1000", "title": "Item A"},
+                "B0SPLIT002": {"asin": "B0SPLIT002", "merchant_sku": "SKU-B", "mrp": 1500, "mrp_str": "1500", "title": "Item B"},
+            }
+            res = pq.reprint_order(
+                "2026-12-24",
+                ["407-4574360-8764348"],
+                docs=["shipping_label", "invoice", "small_mrp"],
+                root_dir=root,
+                master_map=master,
+                print_now=False,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["matched"]), 2)
+            self.assertEqual(
+                {m["shipment_key"] for m in res["matched"]},
+                {"407-4574360-8764348|TVSdPBfCr", "407-4574360-8764348|T3SRPgfCr"},
+            )
+            # Small MRP PDF must have 1 + 2 = 3 labels
+            mrp_doc = fitz.open(res["generated"]["small_mrp"])
+            self.assertEqual(len(mrp_doc), 3)
+            mrp_doc.close()
+
+            # Independent missing-MRP alert clearing by invoice_number
+            ml.save_missing_mrp_alerts(
+                "2026-12-24",
+                [
+                    {"batch_id": "5", "order_id": "407-4574360-8764348", "invoice_number": "TVSdPBfCr", "asin": "B0SAME0001", "qty": 1},
+                    {"batch_id": "5", "order_id": "407-4574360-8764348", "invoice_number": "T3SRPgfCr", "asin": "B0SAME0001", "qty": 1},
+                ],
+                root_dir=root,
+            )
+            rem = ml.clear_missing_mrp_alert(
+                "2026-12-24",
+                asin="B0SAME0001",
+                batch_id="5",
+                order_id="407-4574360-8764348",
+                invoice_number="TVSdPBfCr",
+                root_dir=root,
+            )
+            self.assertEqual(len(rem), 1)
+            self.assertEqual(rem[0]["invoice_number"], "T3SRPgfCr")
+
 
 if __name__ == "__main__":
     unittest.main()
