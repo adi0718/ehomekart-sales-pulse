@@ -418,6 +418,10 @@ def scan_print_queue(date_str: str | None = None, *, include_printers: bool = Tr
     """Scan `TO_PRINT/` and `PRINTED/` for `date_str` and return a grouped UI manifest."""
     d = (date_str or today_ist_str()).strip()
     tp_dir, pr_dir, del_dir = _get_day_dirs(d)
+    try:
+        backfill_missing_df_mrp_in_to_print(d)
+    except Exception:
+        pass
 
     groups: dict[str, dict[str, Any]] = {}
     if tp_dir.exists():
