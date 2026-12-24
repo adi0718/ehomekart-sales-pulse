@@ -755,7 +755,7 @@ DEFAULT_DF_SMALL_LABEL_SETTINGS: dict[str, Any] = {
 }
 DEFAULT_DF_LARGE_LABEL_SETTINGS: dict[str, Any] = {
     "paper": "A5",
-    "scaling": "noscale",
+    "scaling": "fit",
     "orientation": "landscape",
     "duplex": "simplex",
     "copies": 1,
@@ -1697,18 +1697,26 @@ def reprint_order(
         }
         for key, pdf_file in generated.items():
             target, opts = route_map[key]
-            if target not in valid:
+            target_clean = re.sub(r"^\[LBL\]\s*", "", str(target or "").strip(), flags=re.I)
+            if target_clean not in valid:
+                print(f"[reprint_order] SKIP {key}: printer {target_clean!r} not in installed printers", flush=True)
                 continue
             if sumatra is not None:
-                subprocess.run(
-                    [str(sumatra), "-print-to", target, "-print-settings", _build_sumatra_settings(opts), "-silent", pdf_file],
+                psettings = _build_sumatra_settings(opts)
+                print(f"[reprint_order] PRINT {key} -> printer={target_clean!r} settings={psettings!r} file={pdf_file}", flush=True)
+                proc = subprocess.run(
+                    [str(sumatra), "-print-to", target_clean, "-print-settings", psettings, "-silent", pdf_file],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=60,
                     check=False,
                     creationflags=_SUBPROC_NO_WINDOW,
                 )
-                printed_files.append(Path(pdf_file).name)
+                print(f"[reprint_order] SumatraPDF rc={proc.returncode} for {key} ({Path(pdf_file).name})", flush=True)
+                if proc.returncode == 0:
+                    printed_files.append(Path(pdf_file).name)
+            else:
+                print(f"[reprint_order] WARN: SumatraPDF not found; PDF saved at {pdf_file}", flush=True)
 
     return {
         "ok": True,
