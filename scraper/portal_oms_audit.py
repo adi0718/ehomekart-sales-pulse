@@ -1737,7 +1737,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             out["status"] = "login_required"
             out["note"] = f"fk_marketing_page relogin={_rsn}"
             return out
-                if _ok:
+        if _ok:
                     pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
                     pg.wait_for_timeout(6000)
                     _fk_b2 = (pg.evaluate("() => (document.body?.innerText || '')") or "").lower()
