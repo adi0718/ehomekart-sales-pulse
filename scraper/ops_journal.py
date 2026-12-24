@@ -631,6 +631,144 @@ def resolve_attention(
         return 0
 
 
+def _parse_iso_ist(raw_ts: str | None) -> datetime | None:
+    if not raw_ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    except Exception:
+        return None
+
+
+def _is_false_positive_complete_docs(summary: str) -> bool:
+    """True when summary says invoice_only_missing_label despite X inv / X lbl (expected X) and emitted/skipped docs."""
+    import re as _re
+
+    s = summary or ""
+    if "invoice_only_missing_label" not in s:
+        return False
+    m = _re.search(r"(\d+)\s+inv\s*/\s*(\d+)\s+lbl\s*\(expected\s+(\d+)\)", s, _re.I)
+    if not m:
+        return False
+    inv_n, lbl_n, exp_n = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if exp_n < 1 or inv_n != exp_n or lbl_n != exp_n:
+        return False
+    emitted_ok = bool(_re.search(rf"\+{exp_n}\s+lbl\s*/\s*\+{exp_n}\s+inv", s, _re.I))
+    skipped_ok = bool(_re.search(rf"skipped\s+{2 * exp_n}\s+already\s+emitted", s, _re.I))
+    return emitted_ok or skipped_ok
+
+
+def reconcile_open_attention(
+    *,
+    client: Any = None,
+    now_ist: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Idempotent self-healing sweep: auto-mark open/retrying ops_attention rows handled ONLY when provably resolved."""
+    import re as _re
+
+    sb = client or _get_client()
+    if sb is None:
+        return []
+    resolved: list[dict[str, Any]] = []
+    try:
+        rows = (
+            sb.table("ops_attention")
+            .select("id,kind,channel,batch_id,summary,status,created_at,details_json")
+            .in_("status", ["open", "retrying"])
+            .limit(100)
+            .execute()
+            .data
+            or []
+        )
+        if not rows:
+            return []
+
+        ok_runs: list[dict[str, Any]] = []
+        try:
+            ok_runs = (
+                sb.table("ops_runs")
+                .select("id,job_id,channel,status,finished_at,started_at,progress_json,log_tail")
+                .eq("status", "ok")
+                .order("id", desc=True)
+                .limit(120)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            ok_runs = []
+
+        now_utc_iso = datetime.now(timezone.utc).isoformat()
+        for r in rows:
+            aid = r.get("id")
+            if not aid:
+                continue
+            kind = str(r.get("kind") or "").strip().lower()
+            ch = str(r.get("channel") or "").strip().lower()
+            summary = str(r.get("summary") or "")
+            summary_l = summary.lower()
+            batch_id = str(r.get("batch_id") or "").strip()
+            details = r.get("details_json") or {}
+            oms_bid = str(details.get("oms_batch_id") or "").strip()
+            created_ist = _parse_iso_ist(r.get("created_at"))
+            created_raw = str(r.get("created_at") or "")
+
+            # Safety guard: NEVER auto-close auth/captcha/session or awb_mismatch failures.
+            if kind in ("session_expired", "auth_failed", "captcha_required") or bool(details.get("awb_mismatch")):
+                continue
+            if any(tok in summary_l for tok in ("captcha", "auth_failed", "session expired", "awb_mismatch")):
+                continue
+
+            reason = ""
+            # (c) Flipkart portal_truth mismatch timestamped at/after 14:00 IST (next-day CPT rollover)
+            if kind == "portal_oms_mismatch" and ch == "flipkart" and created_ist is not None and created_ist.hour >= 14:
+                reason = "auto_fk_post_2pm_cpt"
+
+            # (b) False-positive invoice_only_missing_label with complete X/X (expected X) and emitted/skipped 2*X docs
+            if not reason and _is_false_positive_complete_docs(summary):
+                reason = "auto_reconciled"
+
+            # (a) Newer ops_runs row with status == 'ok' for the same channel + batch_id (or oms_batch_id)
+            if not reason and (batch_id or oms_bid):
+                ch_variants = _ATTN_CHANNEL_ALIASES.get(ch, {ch}) if ch else set()
+                tokens = {t for t in (batch_id, oms_bid) if t}
+                for okr in ok_runs:
+                    ok_ch = str(okr.get("channel") or "").strip().lower()
+                    if ch_variants and ok_ch not in ch_variants:
+                        continue
+                    ok_ts = str(okr.get("finished_at") or okr.get("started_at") or "")
+                    if created_raw and ok_ts and ok_ts < created_raw:
+                        continue
+                    prog_s = str(okr.get("progress_json") or "")
+                    tail_s = str(okr.get("log_tail") or "")
+                    if any(tok in prog_s or tok in tail_s for tok in tokens):
+                        reason = "auto_reconciled"
+                        break
+
+            # Also allow explicit retry chain marker "Fixed ... by #N"
+            if not reason and _re.search(r"\bfixed\b.*\bby\s*#\d+", summary, _re.I):
+                reason = "auto_reconciled"
+
+            if not reason:
+                continue
+
+            sb.table("ops_attention").update(
+                {
+                    "status": "handled",
+                    "handled_at": now_utc_iso,
+                    "handled_by": reason[:120],
+                }
+            ).eq("id", aid).in_("status", ["open", "retrying"]).execute()
+            resolved.append({"id": aid, "kind": kind, "channel": ch, "batch_id": batch_id, "reason": reason})
+        return resolved
+    except Exception as exc:
+        _warn_db_error("reconcile_open_attention", exc)
+        return []
+
+
 def promote_stale_retrying(
     *,
     soft_minutes: int = 10,

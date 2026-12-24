@@ -815,6 +815,15 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                     stamp_parent_job_resolved(int(parent_jid), job_id, client=client)
                 except Exception:
                     pass
+            try:
+                from ops_journal import reconcile_open_attention
+                rec_rows = reconcile_open_attention(client=client)
+                if rec_rows:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] auto-reconciled {len(rec_rows)} stale attention alert(s).", flush=True)
+            except Exception as _rec_exc:
+                with _LOG_LOCK:
+                    print(f"[ops_worker:{host}] reconcile_open_attention skipped ({_rec_exc})", flush=True)
 
         if jtype == "pick" and jch == "sellerflex" and not params.get("dry_run") and final_job_status in ("ok", "partial"):
             try:
@@ -1892,6 +1901,15 @@ def _lane_worker_loop(
                 except Exception as p_exc:
                     with _LOG_LOCK:
                         print(f"[ops_worker:{host}] promote_stale_retrying skipped ({p_exc})", flush=True)
+                try:
+                    from ops_journal import reconcile_open_attention
+                    rec_rows = reconcile_open_attention(client=client)
+                    if rec_rows:
+                        with _LOG_LOCK:
+                            print(f"[ops_worker:{host}] reconcile_open_attention closed {len(rec_rows)} alert(s).", flush=True)
+                except Exception as r_exc:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] reconcile_open_attention skipped ({r_exc})", flush=True)
                 try:
                     reap_res = client.rpc("reap_stale_ops_jobs", {"p_stale_sec": 900}).execute()
                     reaped_cnt = int(reap_res.data or 0)

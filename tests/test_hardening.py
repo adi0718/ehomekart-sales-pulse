@@ -642,5 +642,124 @@ class TestOpsJobStatusSync(unittest.TestCase):
         self.assertEqual(_resolve(1, "error"), "error")
 
 
+class TestReconcileAndFkCutoff(unittest.TestCase):
+    def test_false_positive_complete_docs_helper(self) -> None:
+        import ops_journal as oj
+
+        self.assertTrue(
+            oj._is_false_positive_complete_docs(
+                "24755287: invoice_only_missing_label: 4 inv / 4 lbl (expected 4) TO_PRINT: 0 new docs (skipped 8 already emitted)."
+            )
+        )
+        self.assertTrue(
+            oj._is_false_positive_complete_docs(
+                "invoice_only_missing_label: 4 inv / 4 lbl (expected 4) TO_PRINT (+4 lbl/+4 inv): DF_1404_Labels4_B13.pdf"
+            )
+        )
+        # True short / missing label must NOT match
+        self.assertFalse(
+            oj._is_false_positive_complete_docs(
+                "invoice_only_missing_label: 1 inv / 0 lbl (expected 1)"
+            )
+        )
+
+    def test_reconcile_open_attention_cases_abc_and_guards(self) -> None:
+        import ops_journal as oj
+
+        class _FakeResp:
+            def __init__(self, data):
+                self.data = data
+
+        class _FakeQuery:
+            def __init__(self, store, name):
+                self._store = store
+                self._name = name
+                self._mode = "select"
+                self._payload = None
+                self._filters = {}
+
+            def select(self, *_a, **_kw):
+                self._mode = "select"
+                return self
+
+            def update(self, payload):
+                self._mode = "update"
+                self._payload = payload
+                return self
+
+            def in_(self, col, vals):
+                self._filters[col] = set(vals)
+                return self
+
+            def eq(self, col, val):
+                self._filters[col] = {val}
+                return self
+
+            def order(self, *_a, **_kw):
+                return self
+
+            def limit(self, *_a, **_kw):
+                return self
+
+            def execute(self):
+                if self._mode == "select":
+                    rows = list(self._store[self._name])
+                    for col, allowed in self._filters.items():
+                        rows = [r for r in rows if r.get(col) in allowed]
+                    return _FakeResp(rows)
+                if self._mode == "update":
+                    updated = []
+                    for r in self._store[self._name]:
+                        if all(r.get(col) in allowed for col, allowed in self._filters.items()):
+                            r.update(self._payload)
+                            updated.append(r)
+                    return _FakeResp(updated)
+                return _FakeResp([])
+
+        class _FakeClient:
+            def __init__(self, attn, runs):
+                self.store = {"ops_attention": attn, "ops_runs": runs}
+
+            def table(self, name):
+                return _FakeQuery(self.store, name)
+
+        attn = [
+            # (a) Flex batch reconciled by newer ok run
+            {"id": 1, "kind": "label_mismatch", "channel": "flex", "batch_id": "P1798100765197326",
+             "summary": "0 docs", "status": "open", "created_at": "2026-12-24T08:30:00+00:00", "details_json": {}},
+            # (b) DF false positive invoice_only_missing_label with 4/4 and skipped 8
+            {"id": 2, "kind": "label_mismatch", "channel": "df", "batch_id": "24755287",
+             "summary": "24755287: invoice_only_missing_label: 4 inv / 4 lbl (expected 4) TO_PRINT: 0 new docs (skipped 8 already emitted).",
+             "status": "open", "created_at": "2026-12-24T08:38:00+00:00", "details_json": {}},
+            # (c) FK portal_oms_mismatch created at 14:15 IST (08:45 UTC) -> auto_fk_post_2pm_cpt
+            {"id": 3, "kind": "portal_oms_mismatch", "channel": "flipkart", "batch_id": "",
+             "summary": "PORTAL TRUTH: FLIPKART shows 2 unprocessed", "status": "open",
+             "created_at": "2026-12-24T08:45:00+00:00", "details_json": {}},
+            # Guard: FK portal_oms_mismatch created at 13:30 IST (08:00 UTC) -> MUST stay open
+            {"id": 4, "kind": "portal_oms_mismatch", "channel": "flipkart", "batch_id": "",
+             "summary": "PORTAL TRUTH: FLIPKART shows 2 unprocessed", "status": "open",
+             "created_at": "2026-12-24T08:00:00+00:00", "details_json": {}},
+            # Guard: real short count -> MUST stay open
+            {"id": 5, "kind": "label_mismatch", "channel": "df", "batch_id": "999999",
+             "summary": "invoice_only_missing_label: 1 inv / 0 lbl (expected 1)", "status": "open",
+             "created_at": "2026-12-24T08:40:00+00:00", "details_json": {}},
+            # Guard: auth/session expired -> MUST stay open
+            {"id": 6, "kind": "session_expired", "channel": "flex", "batch_id": "",
+             "summary": "Session expired", "status": "open",
+             "created_at": "2026-12-24T08:40:00+00:00", "details_json": {}},
+        ]
+        runs = [
+            {"id": 200, "job_id": 29199, "channel": "flex", "status": "ok",
+             "started_at": "2026-12-24T08:32:00+00:00", "finished_at": "2026-12-24T08:33:00+00:00",
+             "progress_json": {"batch": "P1798100765197326"}, "log_tail": ""},
+        ]
+        fc = _FakeClient(attn, runs)
+        resolved = oj.reconcile_open_attention(client=fc)
+        resolved_ids = {r["id"]: r["reason"] for r in resolved}
+        self.assertEqual(resolved_ids, {1: "auto_reconciled", 2: "auto_reconciled", 3: "auto_fk_post_2pm_cpt"})
+        still_open = {r["id"] for r in attn if r["status"] == "open"}
+        self.assertEqual(still_open, {4, 5, 6})
+
+
 if __name__ == "__main__":
     unittest.main()

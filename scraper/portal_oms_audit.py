@@ -1901,8 +1901,6 @@ def run_portal_oms_audit(
 
     # Load existing portal_oms_audit.json so single-channel audits merge instead of wiping other channels.
     portal_results: dict[str, dict[str, Any]] = {}
-    step(jr, "uploading audit result")
-    heartbeat(jr)
     if sb is not None:
         try:
             raw_prev = sb.storage.from_(BUCKET_NAME).download(AUDIT_OBJECT_NAME)
@@ -1949,7 +1947,22 @@ def run_portal_oms_audit(
 
     step(jr, "comparing portal vs OMS counts")
     heartbeat(jr)
-    mismatches = compare_portal_vs_oms(portal_results, oms_new, emitted_pdf_text=pdf_txt)
+    raw_mismatches = compare_portal_vs_oms(portal_results, oms_new, emitted_pdf_text=pdf_txt)
+    mismatches: list[dict[str, Any]] = []
+    for mm in raw_mismatches:
+        if mm.get("channel") == "flipkart" and now_dt.hour >= 14:
+            print(
+                f"[portal_truth] flipkart skipped after 14:00 IST (next-day CPT rollover); "
+                f"portal={mm.get('platform_unshipped', 0)} oms={mm.get('oms_new', 0)}",
+                flush=True,
+            )
+            resolve_attention(
+                channel="flipkart",
+                kinds=("portal_oms_mismatch",),
+                resolved_by="auto_fk_post_2pm_cpt",
+            )
+            continue
+        mismatches.append(mm)
     mismatch_chs = {m["channel"] for m in mismatches}
 
     # Auto-resolve cleared portal_oms_mismatch & session_expired cards; record open card on active mismatches
