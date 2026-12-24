@@ -2380,6 +2380,14 @@ def _process_channel_orders_impl(
                 "expected_order_ids": packed_order_ids,
             },
         )
+        try:
+            from datetime import datetime, timedelta, timezone
+            from scraper.print_queue import backfill_missing_df_mrp_in_to_print
+            _now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+            for _d in (0, 1):
+                backfill_missing_df_mrp_in_to_print((_now + timedelta(days=_d)).strftime('%Y-%m-%d'))
+        except Exception:
+            pass
         step(
             jr,
             "saved to Drive",
@@ -3120,6 +3128,14 @@ def _process_batch_id_impl(
             "do_not_ship_order_ids": b_ver["do_not_ship_order_ids"],
         },
     )
+    try:
+        from datetime import datetime, timedelta, timezone
+        from scraper.print_queue import backfill_missing_df_mrp_in_to_print
+        _now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        for _d in (0, 1):
+            backfill_missing_df_mrp_in_to_print((_now + timedelta(days=_d)).strftime('%Y-%m-%d'))
+    except Exception:
+        pass
     step(
         jr,
         "saved to Drive",
