@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>OMSGuru Auto-Login</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --ok: #16a34a;
+      --err: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 310px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+    }
+    .toggle-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 10px;
+    }
+    label {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    input[type="email"],
+    input[type="password"] {
+      width: 100%;
+      padding: 7px 9px;
+      margin-bottom: 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 12px;
+      outline: none;
+    }
+    input[type="email"]:focus,
+    input[type="password"]:focus {
+      border-color: var(--accent);
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+    }
+    button {
+      flex: 1;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      color: #fff;
+      background: var(--accent);
+      transition: background 0.15s;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary {
+      background: #334155;
+      color: var(--text);
+    }
+    button.secondary:hover { background: #475569; }
+    .status-line {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      margin-bottom: 4px;
+    }
+    .pill {
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      background: #334155;
+      color: #e2e8f0;
+    }
+    .pill.ok { background: var(--ok); color: #fff; }
+    .pill.err { background: var(--err); color: #fff; }
+    .meta {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .toast {
+      margin-top: 6px;
+      font-size: 11px;
+      color: #93c5fd;
+      min-height: 14px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>OMSGuru Auto-Login</h1>
+    <label class="toggle-wrap" for="enabled">
+      <input type="checkbox" id="enabled" />
+      <span>Enabled</span>
+    </label>
+  </div>
+
+  <div class="card">
+    <div class="status-line">
+      <span>Status</span>
+      <span id="statusPill" class="pill">—</span>
+    </div>
+    <div class="meta" id="statusMsg">Loading…</div>
+    <div class="meta" id="lastCheck">Last check: —</div>
+    <div class="meta" id="lastLogin">Last login: —</div>
+  </div>
+
+  <div class="card">
+    <label for="email">OMSGuru Email</label>
+    <input type="email" id="email" autocomplete="off" placeholder="you@company.com" />
+    <label for="password">OMSGuru Password (stored locally only)</label>
+    <input type="password" id="password" autocomplete="off" placeholder="Enter password" />
+    <div class="row">
+      <button id="saveBtn" class="secondary">Save</button>
+      <button id="checkBtn">Check &amp; Login Now</button>
+    </div>
+    <div class="toast" id="toast"></div>
+  </div>
+
+  <div class="meta">
+    Schedule (IST): 07:45, 08:28, then every 30m (08:30–17:00). Guard: max 2 attempts / 15m.
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
