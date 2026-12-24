@@ -436,6 +436,118 @@ def _extract_ids_in_pdf(
         return False, set(), set()
 
 
+_INVOICE_NUM_RE = re.compile(
+    r"\bInvoice\s*(?:Number|No\.?)\s*[:#-]?\s*([A-Z0-9][A-Z0-9\-/]{4,})",
+    re.I,
+)
+_ORDER_NUM_RE = re.compile(
+    r"\bOrder\s*(?:Number|No\.?|ID)\s*[:#-]?\s*(\d{3}-\d{7}-\d{7}|[A-Z0-9][A-Z0-9\-/]{6,})",
+    re.I,
+)
+
+
+def extract_unique_doc_ids(texts: list[str], *, kind: str = "invoice") -> set[str]:
+    """Extract unique Invoice Number (or Order Number) IDs across pages without double-counting overflow headers."""
+    pat = _INVOICE_NUM_RE if kind == "invoice" else _ORDER_NUM_RE
+    found: set[str] = set()
+    for txt in texts or []:
+        if not txt:
+            continue
+        for m in pat.finditer(txt):
+            val = m.group(1).strip().strip(":#-").upper()
+            if val and val not in ("NUMBER", "DATE", "DETAILS", "VALUE", "AMOUNT", "NO"):
+                found.add(val)
+    return found
+
+
+def verify_label_invoice_id_match(
+    *,
+    label_texts: list[str],
+    invoice_texts: list[str],
+    expected_orders: int,
+    label_pages: int,
+    invoice_pages: int,
+) -> dict[str, Any]:
+    """Multi-page-safe label vs invoice verification using Invoice Number -> Order Number -> floor page fallback."""
+    exp = max(1, int(expected_orders or 0))
+    lbl_pg = int(label_pages or 0)
+    inv_pg = int(invoice_pages or 0)
+
+    if lbl_pg < exp:
+        return {
+            "ok": False,
+            "mode": "page_floor",
+            "missing_ids": [],
+            "matched_count": 0,
+            "label_ids": [],
+            "invoice_ids": [],
+            "summary": f"MISMATCH: {lbl_pg} lbl < expected {exp} ({inv_pg} inv pg)",
+        }
+    if inv_pg < exp:
+        return {
+            "ok": False,
+            "mode": "page_floor",
+            "missing_ids": [],
+            "matched_count": 0,
+            "label_ids": [],
+            "invoice_ids": [],
+            "summary": f"MISMATCH: {inv_pg} inv pg < expected {exp} ({lbl_pg} lbl)",
+        }
+
+    lbl_inv_ids = extract_unique_doc_ids(label_texts, kind="invoice")
+    inv_inv_ids = extract_unique_doc_ids(invoice_texts, kind="invoice")
+    if lbl_inv_ids and inv_inv_ids:
+        missing = sorted(lbl_inv_ids - inv_inv_ids)
+        matched = sorted(lbl_inv_ids & inv_inv_ids)
+        ok = (not missing) and (len(matched) >= exp)
+        summary = (
+            f"{lbl_pg} lbl, {len(matched)} inv docs ({inv_pg} pg)"
+            if ok
+            else f"MISMATCH: missing Invoice Number(s) {missing} (matched {len(matched)}/{exp}, {inv_pg} inv pg)"
+        )
+        return {
+            "ok": ok,
+            "mode": "invoice_number",
+            "missing_ids": missing,
+            "matched_count": len(matched),
+            "label_ids": sorted(lbl_inv_ids),
+            "invoice_ids": sorted(inv_inv_ids),
+            "summary": summary,
+        }
+
+    lbl_ord_ids = extract_unique_doc_ids(label_texts, kind="order")
+    inv_ord_ids = extract_unique_doc_ids(invoice_texts, kind="order")
+    if lbl_ord_ids and inv_ord_ids:
+        missing = sorted(lbl_ord_ids - inv_ord_ids)
+        matched = sorted(lbl_ord_ids & inv_ord_ids)
+        ok = (not missing) and (len(matched) >= exp)
+        summary = (
+            f"{lbl_pg} lbl, {len(matched)} inv docs ({inv_pg} pg)"
+            if ok
+            else f"MISMATCH: missing Order Number(s) {missing} (matched {len(matched)}/{exp}, {inv_pg} inv pg)"
+        )
+        return {
+            "ok": ok,
+            "mode": "order_number",
+            "missing_ids": missing,
+            "matched_count": len(matched),
+            "label_ids": sorted(lbl_ord_ids),
+            "invoice_ids": sorted(inv_ord_ids),
+            "summary": summary,
+        }
+
+    # Unparseable / scanned PDF fallback: floor page counts (already verified >= exp above)
+    return {
+        "ok": True,
+        "mode": "page_floor_fallback",
+        "missing_ids": [],
+        "matched_count": exp,
+        "label_ids": [],
+        "invoice_ids": [],
+        "summary": f"{lbl_pg} lbl, {inv_pg} inv pg (floor fallback OK)",
+    }
+
+
 def should_emit_error_ntfy(
     *,
     is_ok: bool,

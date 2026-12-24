@@ -851,5 +851,83 @@ class TestReconcileAndFkCutoff(unittest.TestCase):
         self.assertEqual(jobs[1]["status"], "error")
 
 
+class TestMultiPageInvoiceMatching(unittest.TestCase):
+    def test_four_orders_seven_invoice_pages_matching_invoice_numbers(self) -> None:
+        import oms_process_orders as opo
+
+        lbl_texts = [
+            "Invoice Number: IN-1001 Order ID: 405-1111111-1111111",
+            "Invoice Number: IN-1002 Order ID: 405-2222222-2222222",
+            "Invoice Number: IN-1003 Order ID: 405-3333333-3333333",
+            "Invoice Number: IN-1004 Order ID: 405-4444444-4444444",
+        ]
+        inv_texts = [
+            "Tax Invoice/Bill of Supply/Cash Memo\nInvoice Number: IN-1001\nItems...",
+            "Tax Invoice/Bill of Supply/Cash Memo\nWhether tax is payable under reverse charge - No",
+            "Tax Invoice/Bill of Supply/Cash Memo\nInvoice Number: IN-1002\nItems...",
+            "Tax Invoice/Bill of Supply/Cash Memo\nWhether tax is payable under reverse charge - No",
+            "Tax Invoice/Bill of Supply/Cash Memo\nInvoice Number: IN-1003\nItems...",
+            "Tax Invoice/Bill of Supply/Cash Memo\nWhether tax is payable under reverse charge - No",
+            "Tax Invoice/Bill of Supply/Cash Memo\nInvoice Number: IN-1004\nItems...",
+        ]
+        res = opo.verify_label_invoice_id_match(
+            label_texts=lbl_texts,
+            invoice_texts=inv_texts,
+            expected_orders=4,
+            label_pages=4,
+            invoice_pages=7,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["mode"], "invoice_number")
+        self.assertEqual(res["matched_count"], 4)
+        self.assertEqual(res["summary"], "4 lbl, 4 inv docs (7 pg)")
+
+    def test_four_orders_one_missing_invoice_number_is_mismatch(self) -> None:
+        import oms_process_orders as opo
+
+        lbl_texts = [f"Invoice Number: IN-200{i}" for i in range(1, 5)]
+        inv_texts = [
+            "Invoice Number: IN-2001",
+            "Invoice Number: IN-2002",
+            "Invoice Number: IN-2003",
+            "Whether tax is payable under reverse charge - No",
+        ]
+        res = opo.verify_label_invoice_id_match(
+            label_texts=lbl_texts,
+            invoice_texts=inv_texts,
+            expected_orders=4,
+            label_pages=4,
+            invoice_pages=4,
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["missing_ids"], ["IN-2004"])
+
+    def test_unparseable_scanned_pdf_uses_floor_fallback(self) -> None:
+        import oms_process_orders as opo
+
+        res = opo.verify_label_invoice_id_match(
+            label_texts=["", "", "", ""],
+            invoice_texts=["", "", "", "", "", ""],
+            expected_orders=4,
+            label_pages=4,
+            invoice_pages=6,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["mode"], "page_floor_fallback")
+
+    def test_short_labels_or_short_invoices_mismatch(self) -> None:
+        import oms_process_orders as opo
+
+        r_lbl = opo.verify_label_invoice_id_match(
+            label_texts=[], invoice_texts=[], expected_orders=4, label_pages=3, invoice_pages=5
+        )
+        self.assertFalse(r_lbl["ok"])
+
+        r_inv = opo.verify_label_invoice_id_match(
+            label_texts=[], invoice_texts=[], expected_orders=4, label_pages=4, invoice_pages=3
+        )
+        self.assertFalse(r_inv["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
