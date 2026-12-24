@@ -331,6 +331,21 @@ def _parse_pdf_filename(name: str) -> dict[str, Any]:
     kind = "labels" if ("label" in low or "lbl" in low) else ("invoices" if ("invoice" in low or "inv" in low) else "other")
 
     time_str = ""
+    m_mrp = re.match(r"^DF_(\d{4})_(MRPA5|MRP)_?(\d+)_(?:B?(.+))$", stem, re.I)
+    if m_mrp:
+        hhmm = m_mrp.group(1)
+        is_a5 = m_mrp.group(2).upper() == "MRPA5"
+        code = m_mrp.group(4) or ""
+        return {
+            "channel": "DF",
+            "time": f"{hhmm[:2]}:{hhmm[2:]}",
+            "kind": "mrp_a5" if is_a5 else "mrp_small",
+            "declared_pages": int(m_mrp.group(3)),
+            "code": f"B{code}" if code and not code.upper().startswith("B") else code,
+            "group_key": f"DF_{hhmm}_MRP_{code}",
+            "is_merged": False,
+        }
+
     m_new = re.match(r"^(?:MERGED_)?(FLEX|DF|FC|FK|OTHER|MERGED)_(\d{4})_(Labels|Invoices)(\d+)(?:_(.+))?$", stem, re.I)
     if m_new:
         ch = m_new.group(1).upper()
@@ -807,14 +822,16 @@ def print_items_on_pc(
     *,
     label_printer: str = "",
     invoice_printer: str = "",
+    mrp_printer: str = "",
     label_settings: dict[str, Any] | None = None,
     invoice_settings: dict[str, Any] | None = None,
     auto_move_printed: bool = True,
 ) -> dict[str, Any]:
     """
     Send selected PDFs to their dedicated Windows printers (Labels -> label_printer,
-    Invoices -> invoice_printer). Uses SumatraPDF when installed (applies advanced CLI
-    settings & waits cleanly); otherwise falls back to Adobe Acrobat `/N /T`.
+    Invoices & A5 MRP sheets -> invoice_printer, Small 50x25mm MRP labels -> mrp_printer).
+    Uses SumatraPDF when installed (applies advanced CLI settings & waits cleanly);
+    otherwise falls back to Adobe Acrobat `/N /T`.
     When `auto_move_printed` is True, moves successfully spooled PDFs to `PRINTED/`.
     """
     import time
@@ -832,6 +849,9 @@ def print_items_on_pc(
     )
     eff_invoice_printer = (invoice_printer or "").strip() or (
         DEFAULT_INVOICE_PRINTER if DEFAULT_INVOICE_PRINTER in valid_names else fallback
+    )
+    eff_mrp_printer = (mrp_printer or "").strip() or (
+        "TSC DA310 (Copy 2)" if "TSC DA310 (Copy 2)" in valid_names else eff_label_printer
     )
 
     def _pick_printer(preferred: str, kind: str) -> str:
@@ -857,9 +877,15 @@ def print_items_on_pc(
             continue
         meta = _parse_pdf_filename(sp.name)
         kind = meta["kind"]
-        if kind == "invoices":
+        if kind in ("invoices", "mrp_a5"):
             target_printer = _pick_printer(eff_invoice_printer, "invoice")
             opts = {**DEFAULT_INVOICE_SETTINGS, **(invoice_settings if isinstance(invoice_settings, dict) else {})}
+            if kind == "mrp_a5":
+                opts["paper"] = "A5"
+                opts["orientation"] = "landscape"
+        elif kind == "mrp_small":
+            target_printer = _pick_printer(eff_mrp_printer, "mrp")
+            opts = {**DEFAULT_LABEL_SETTINGS, "paper": "50x25mm", "scaling": "noscale", "orientation": "auto"}
         else:
             target_printer = _pick_printer(eff_label_printer, "label")
             opts = {**DEFAULT_LABEL_SETTINGS, **(label_settings if isinstance(label_settings, dict) else {})}
@@ -1180,6 +1206,90 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         return res
     if action == "printer_prefs":
         return open_printer_preferences(printer or label_printer or invoice_printer)
+    if action in ("generate_mrp", "mrp_fill_print", "mrp_reload_print"):
+        from mrp_labels import (
+            clear_missing_mrp_alert,
+            format_mrp_pdf_filename,
+            generate_df_mrp_for_invoice,
+            generate_mrp_labels_pdf,
+            load_missing_mrp_alerts,
+            load_mrp_master_map,
+            save_missing_mrp_alerts,
+            save_mrp_master_entry,
+        )
+
+        mrp_printer = str(params.get("mrp_printer") or "").strip()
+        mrp_fmt = str(params.get("mrp_format") or "small").strip().lower()
+        batch_id = str(params.get("batch_id") or "1").strip()
+        tp_dir, _, _ = _get_day_dirs(date_str)
+        tp_dir.mkdir(parents=True, exist_ok=True)
+
+        if action == "generate_mrp":
+            channel = str(params.get("channel") or "DF").strip()
+            inv_file = str(params.get("invoice_file") or (files[0] if files else "")).strip()
+            inv_path = _safe_resolve_pdf(tp_dir, inv_file)
+            if inv_path is None:
+                return {"ok": False, "error": f"Invoice PDF not found: {inv_file}"}
+            gen = generate_df_mrp_for_invoice(inv_path, tp_dir, channel=channel, batch_code=batch_id, fmt=mrp_fmt)
+            if gen.get("missing_items"):
+                existing = load_missing_mrp_alerts(date_str)
+                seen = {(str(a.get("batch_id") or ""), str(a.get("asin") or "").upper()) for a in existing}
+                for mi in gen["missing_items"]:
+                    key = (batch_id, str(mi.get("asin") or "").upper())
+                    if key not in seen:
+                        existing.append({**mi, "batch_id": batch_id, "mrp_format": mrp_fmt, "detected_at": _now_ist().isoformat()})
+                        seen.add(key)
+                save_missing_mrp_alerts(date_str, existing)
+            sync_print_queue_manifest(date_str, force=True)
+            return gen
+
+        asin = str(params.get("asin") or "").strip().upper()
+        qty = max(1, int(params.get("qty") or 1))
+        order_id = str(params.get("order_id") or "").strip()
+        if action == "mrp_fill_print":
+            save_res = save_mrp_master_entry(
+                {
+                    "asin": asin,
+                    "merchant_sku": params.get("merchant_sku") or "",
+                    "mrp": params.get("mrp") or 0,
+                    "title": params.get("title") or "",
+                    "fnsku": params.get("fnsku") or "",
+                },
+                updated_by=actor,
+            )
+            entry = save_res["entry"]
+        else:
+            mmap = load_mrp_master_map()
+            entry = mmap.get(asin)
+            if entry is None:
+                return {"ok": False, "error": f"ASIN {asin} still not found in LABEL SHEET - RKW.xls"}
+            save_res = {"ok": True, "excel_synced": True, "excel_sync_pending": False}
+
+        labels_list = [{**entry, "order_id": order_id} for _ in range(qty)]
+        fname = format_mrp_pdf_filename(qty, batch_id, fmt=mrp_fmt)
+        out_path = generate_mrp_labels_pdf(labels_list, tp_dir / fname, fmt=mrp_fmt)
+        remaining_alerts = clear_missing_mrp_alert(date_str, asin=asin, batch_id=batch_id)
+        print_res: dict[str, Any] = {}
+        if os.name == "nt" and params.get("print_now", True):
+            print_res = print_items_on_pc(
+                date_str,
+                [fname],
+                printer_name=printer,
+                label_printer=label_printer,
+                invoice_printer=invoice_printer,
+                mrp_printer=mrp_printer,
+                auto_move_printed=auto_move_printed,
+            )
+        sync_print_queue_manifest(date_str, force=True)
+        return {
+            "ok": True,
+            "action": action,
+            "file_name": fname,
+            "pdf_path": str(out_path),
+            "remaining_alerts": remaining_alerts,
+            "save_result": save_res,
+            "print_result": print_res,
+        }
     if action == "print":
         tp_dir, _, _ = _get_day_dirs(date_str)
         oids = []

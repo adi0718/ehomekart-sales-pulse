@@ -62,6 +62,8 @@ interface PrinterAdvancedSettings {
 interface SavedPrintPrefs {
   labelPrinter: string;
   invoicePrinter: string;
+  mrpPrinter: string;
+  mrpFormat: 'small' | 'a5';
   labelSettings: PrinterAdvancedSettings;
   invoiceSettings: PrinterAdvancedSettings;
   autoMovePrinted: boolean;
@@ -75,6 +77,7 @@ interface OrdersPrintQueueProps {
 const PREFS_STORAGE_KEY = 'ehk_print_prefs_v1';
 const DEFAULT_LABEL_PRINTER = 'TSC DA310';
 const DEFAULT_INVOICE_PRINTER = 'HP LaserJet Pro MFP M126 plus series';
+const DEFAULT_MRP_PRINTER = 'TSC DA310 (Copy 2)';
 
 const DEFAULT_LABEL_SETTINGS: PrinterAdvancedSettings = {
   paper: '4x6',
@@ -106,6 +109,11 @@ function loadSavedPrefs(): SavedPrintPrefs {
           typeof p.invoicePrinter === 'string' && p.invoicePrinter
             ? p.invoicePrinter
             : DEFAULT_INVOICE_PRINTER,
+        mrpPrinter:
+          typeof p.mrpPrinter === 'string' && p.mrpPrinter
+            ? p.mrpPrinter
+            : DEFAULT_MRP_PRINTER,
+        mrpFormat: p.mrpFormat === 'a5' ? 'a5' : 'small',
         labelSettings: { ...DEFAULT_LABEL_SETTINGS, ...(p.labelSettings || {}) },
         invoiceSettings: { ...DEFAULT_INVOICE_SETTINGS, ...(p.invoiceSettings || {}) },
         autoMovePrinted: p.autoMovePrinted !== false,
@@ -117,6 +125,8 @@ function loadSavedPrefs(): SavedPrintPrefs {
   return {
     labelPrinter: DEFAULT_LABEL_PRINTER,
     invoicePrinter: DEFAULT_INVOICE_PRINTER,
+    mrpPrinter: DEFAULT_MRP_PRINTER,
+    mrpFormat: 'small',
     labelSettings: { ...DEFAULT_LABEL_SETTINGS },
     invoiceSettings: { ...DEFAULT_INVOICE_SETTINGS },
     autoMovePrinted: true,
@@ -217,8 +227,22 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             const invP = pList.find((p) => !p.is_label_printer) || pList.find((p) => p.default) || pList[0];
             nextInv = invP?.name || '';
           }
-          if (nextLabel === prev.labelPrinter && nextInv === prev.invoicePrinter) return prev;
-          return { ...prev, labelPrinter: nextLabel, invoicePrinter: nextInv };
+          let nextMrp = prev.mrpPrinter && valid.has(prev.mrpPrinter) ? prev.mrpPrinter : '';
+          if (!nextMrp) {
+            const mrpP =
+              pList.find((p) => p.name.toLowerCase().includes('copy 2')) ||
+              pList.find((p) => p.is_label_printer) ||
+              pList[0];
+            nextMrp = mrpP?.name || '';
+          }
+          if (
+            nextLabel === prev.labelPrinter &&
+            nextInv === prev.invoicePrinter &&
+            nextMrp === prev.mrpPrinter
+          ) {
+            return prev;
+          }
+          return { ...prev, labelPrinter: nextLabel, invoicePrinter: nextInv, mrpPrinter: nextMrp };
         });
       }
     } catch {
@@ -259,6 +283,8 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             printer: extra.printer || '',
             label_printer: prefs.labelPrinter,
             invoice_printer: prefs.invoicePrinter,
+            mrp_printer: prefs.mrpPrinter,
+            mrp_format: prefs.mrpFormat,
             label_settings: prefs.labelSettings,
             invoice_settings: prefs.invoiceSettings,
             auto_move_printed: prefs.autoMovePrinted,

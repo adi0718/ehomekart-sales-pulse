@@ -102,6 +102,7 @@ WATCHED_RELOAD_FILES = (
     "portal_oms_audit.py",
     "amazon_session_store.py",
     "print_queue.py",
+    "mrp_labels.py",
     "platform_fallback.py",
 )
 
@@ -1700,6 +1701,8 @@ def _planner_loop(host: str) -> None:
             try:
                 from print_queue import sync_print_queue_manifest
                 sync_print_queue_manifest(force=False)
+                from mrp_labels import retry_pending_excel_syncs
+                retry_pending_excel_syncs()
                 now_ist_pq = datetime.now(IST)
                 if now_ist_pq.hour >= 16:
                     tmr_str_pq = (now_ist_pq + timedelta(days=1)).strftime("%Y-%m-%d")

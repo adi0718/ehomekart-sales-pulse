@@ -929,5 +929,76 @@ class TestMultiPageInvoiceMatching(unittest.TestCase):
         self.assertFalse(r_inv["ok"])
 
 
+class TestMrpLabels(unittest.TestCase):
+    def test_parse_df_invoice_items_and_qty(self):
+        import mrp_labels as ml
+
+        txt = (
+            "Order Number: 404-1234567-7654321\n"
+            "eHomeKart Kids Rocker | B07PNVKMMQ (RED)\n"
+            "₹1,200.00 2 ₹2,400.00\n"
+            "Zippy Zoo Ride On | B0H4QQGKGZ (BLUE)\n"
+            "₹2,610.00 1 ₹2,610.00\n"
+        )
+        items = ml.parse_df_invoice_items_from_text(txt)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0], {"order_id": "404-1234567-7654321", "asin": "B07PNVKMMQ", "qty": 2})
+        self.assertEqual(items[1], {"order_id": "404-1234567-7654321", "asin": "B0H4QQGKGZ", "qty": 1})
+
+    def test_qty_repetition_order_and_missing_flag(self):
+        import mrp_labels as ml
+
+        master = {
+            "B07PNVKMMQ": {"asin": "B07PNVKMMQ", "merchant_sku": "B07PNVKMMQ", "mrp": 2400, "mrp_str": "2400", "title": "Rocker"},
+        }
+        inv_items = [
+            {"order_id": "404-1111111-1111111", "asin": "B07PNVKMMQ", "qty": 3},
+            {"order_id": "404-2222222-2222222", "asin": "B0MISSING1", "qty": 2},
+        ]
+        matched, missing = ml.resolve_batch_mrp_items(inv_items, master)
+        self.assertEqual(len(matched), 3)
+        self.assertEqual([m["asin"] for m in matched], ["B07PNVKMMQ", "B07PNVKMMQ", "B07PNVKMMQ"])
+        self.assertEqual(missing, [{"order_id": "404-2222222-2222222", "asin": "B0MISSING1", "qty": 2}])
+
+    def test_flex_and_flipkart_never_generate_mrp(self):
+        import mrp_labels as ml
+
+        for ch in ("flex", "Amazon Flex", "flipkart", "fk", "FirstCry", "fc"):
+            res = ml.generate_df_mrp_for_invoice("dummy.pdf", "/tmp", channel=ch, batch_code="1")
+            self.assertTrue(res["skipped"])
+            self.assertEqual(res["matched_count"], 0)
+            self.assertIsNone(res["pdf_path"])
+
+    def test_alert_clear_and_filename_parse(self):
+        import tempfile
+        from pathlib import Path
+        import mrp_labels as ml
+        import print_queue as pq
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ml.save_missing_mrp_alerts(
+                "2026-12-24",
+                [
+                    {"batch_id": "B12", "order_id": "404-1", "asin": "B0MISSING1", "qty": 1},
+                    {"batch_id": "B12", "order_id": "404-2", "asin": "B0KEEP0002", "qty": 2},
+                ],
+                root_dir=root,
+            )
+            rem = ml.clear_missing_mrp_alert("2026-12-24", asin="B0MISSING1", batch_id="B12", root_dir=root)
+            self.assertEqual(len(rem), 1)
+            self.assertEqual(rem[0]["asin"], "B0KEEP0002")
+
+        m_sm = pq._parse_pdf_filename("DF_1435_MRP4_B12.pdf")
+        self.assertEqual(m_sm["channel"], "DF")
+        self.assertEqual(m_sm["kind"], "mrp_small")
+        self.assertEqual(m_sm["declared_pages"], 4)
+
+        m_a5 = pq._parse_pdf_filename("DF_1435_MRPA5_6_B12.pdf")
+        self.assertEqual(m_a5["channel"], "DF")
+        self.assertEqual(m_a5["kind"], "mrp_a5")
+        self.assertEqual(m_a5["declared_pages"], 6)
+
+
 if __name__ == "__main__":
     unittest.main()
