@@ -611,8 +611,28 @@ def emit_delta_print_packet(
                 continue
 
             file_new_keys: set[str] = set()
+            last_inv_key: str | None = None
             for pg in reader.pages:
-                keys = _extract_page_identities(pg, pdf_path)
+                if kind == "invoice":
+                    _t = re.sub(r"\s+", " ", (pg.extract_text() or "")).strip()
+                    _m_ord = _RE_AMZ_ORDER_ID.search(_t)
+                    _m_awb = re.search(r"(?:AWB|Tracking\s*(?:ID|No\.?|Number))\s*[:#-]?\s*([A-Z0-9]{8,})", _t, re.I)
+                    _m_inv = re.search(r"Invoice\s*(?:Number|No\.?)\s*[:#-]?\s*([A-Z0-9][A-Z0-9/-]{3,})", _t, re.I)
+                    if _m_ord and _m_awb:
+                        last_inv_key = f"ord_awb:{_m_ord.group(1)}_{_m_awb.group(1).upper()}"
+                        keys = {last_inv_key}
+                    elif _m_ord and _m_inv:
+                        last_inv_key = f"ord_inv:{_m_ord.group(1)}_{_m_inv.group(1).upper()}"
+                        keys = {last_inv_key}
+                    elif _m_inv:
+                        last_inv_key = f"invno:{_m_inv.group(1).upper()}"
+                        keys = {last_inv_key}
+                    elif last_inv_key:
+                        keys = {last_inv_key}
+                    else:
+                        keys = _extract_page_identities(pg, pdf_path)
+                else:
+                    keys = _extract_page_identities(pg, pdf_path)
                 if any(k in seen_before_file[bucket] for k in keys):
                     result["skipped_duplicate_pages"] += 1
                     continue
