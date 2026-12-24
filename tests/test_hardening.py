@@ -1133,6 +1133,61 @@ class TestMrpLabels(unittest.TestCase):
                 self.assertEqual(len(r["generated_files"]), 1)
                 self.assertTrue((root / "2026-12-24" / "TO_PRINT" / r["generated_files"][0]).exists())
 
+    def test_reprint_df_order_multipage_and_unknown(self):
+        import tempfile
+        from pathlib import Path
+        import fitz
+        import print_queue as pq
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pr_dir = root / "2026-12-24" / "PRINTED"
+            pr_dir.mkdir(parents=True, exist_ok=True)
+
+            # Build 3-page DF invoice PDF: order1 (2 pages) + order2 (1 page)
+            inv_pdf = pr_dir / "DF_1000_Invoices3_B1.pdf"
+            doc = fitz.open()
+            p1 = doc.new_page()
+            p1.insert_text((50, 72), "Order Number: 407-9428990-8498743\nInvoice Number: IN-9991\nToy | B07PNVKMMQ (RED)\nRs. 1,200.00 2 Rs. 2,400.00")
+            p2 = doc.new_page()
+            p2.insert_text((50, 72), "Continuation Page - Authorized Signatory")
+            p3 = doc.new_page()
+            p3.insert_text((50, 72), "Order Number: 407-1111111-2222222\nInvoice Number: IN-9992\nOther | B0H4QQGKGZ (BLUE)\nRs. 2,610.00 1 Rs. 2,610.00")
+            doc.save(str(inv_pdf))
+            doc.close()
+
+            # Build DF shipping label PDF matched by Invoice Number IN-9991
+            lbl_pdf = pr_dir / "DF_1000_Labels2_B1.pdf"
+            ldoc = fitz.open()
+            lp1 = ldoc.new_page()
+            lp1.insert_text((50, 72), "Shipping Label INV IN-9991")
+            lp2 = ldoc.new_page()
+            lp2.insert_text((50, 72), "Shipping Label INV IN-9992")
+            ldoc.save(str(lbl_pdf))
+            ldoc.close()
+
+            master = {"B07PNVKMMQ": {"asin": "B07PNVKMMQ", "merchant_sku": "SKU-R", "mrp": 2400, "mrp_str": "2400", "title": "Kids Rocker"}}
+            res = pq.reprint_df_order(
+                "2026-12-24",
+                "407-9428990-8498743",
+                docs=["small_mrp", "large_mrp", "shipping_label", "invoice"],
+                root_dir=root,
+                master_map=master,
+                print_now=False,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["invoice_pages"], 2)
+            self.assertEqual(res["invoice_number"], "IN-9991")
+            self.assertEqual(set(res["generated"].keys()), {"small_mrp", "large_mrp", "shipping_label", "invoice"})
+            # Originals untouched
+            self.assertTrue(inv_pdf.exists())
+            self.assertTrue(lbl_pdf.exists())
+
+            # Unknown order ID -> clean error
+            miss = pq.reprint_df_order("2026-12-24", "999-0000000-0000000", root_dir=root, master_map=master, print_now=False)
+            self.assertFalse(miss["ok"])
+            self.assertIn("not found", miss["error"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

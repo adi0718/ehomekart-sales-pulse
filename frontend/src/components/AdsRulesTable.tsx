@@ -42,7 +42,7 @@ const DEFAULT_CFG: AdsBotConfig = {
 };
 
 export const AdsRulesTable: React.FC<AdsRulesTableProps> = ({ session, isOwner, onConfigChange }) => {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [cfg, setCfg] = useState<AdsBotConfig>(DEFAULT_CFG);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);

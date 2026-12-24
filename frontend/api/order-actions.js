@@ -789,6 +789,7 @@ export default async function handler(req, res) {
       'generate_mrp',
       'mrp_fill_print',
       'mrp_reload_print',
+      'reprint_df_order',
     ];
     const printAction = String(body.print_action || 'scan').trim().toLowerCase();
     if (!allowedPrintActions.includes(printAction)) {
@@ -887,7 +888,7 @@ export default async function handler(req, res) {
     const files = rawFiles
       .map((f) => String(f || '').trim())
       .filter((f) => f && safePdfRe.test(f));
-    const needsFiles = !['scan', 'audit', 'printer_prefs', 'generate_mrp', 'mrp_fill_print', 'mrp_reload_print'].includes(printAction);
+    const needsFiles = !['scan', 'audit', 'printer_prefs', 'generate_mrp', 'mrp_fill_print', 'mrp_reload_print', 'reprint_df_order'].includes(printAction);
     if (needsFiles && files.length === 0) {
       return res.status(400).json({ error: 'Select at least one valid PDF file.' });
     }
@@ -908,7 +909,7 @@ export default async function handler(req, res) {
     if (printAction === 'printer_prefs' && !printer && !labelPrinter && !invoicePrinter && !mrpPrinter) {
       return res.status(400).json({ error: 'Select a printer first.' });
     }
-    const mrpExtra = ['generate_mrp', 'mrp_fill_print', 'mrp_reload_print'].includes(printAction)
+    const mrpExtra = ['generate_mrp', 'mrp_fill_print', 'mrp_reload_print', 'reprint_df_order'].includes(printAction)
       ? {
           batch_id: String(body.batch_id || '1').trim().slice(0, 64),
           order_id: String(body.order_id || '').trim().slice(0, 64),
@@ -921,6 +922,13 @@ export default async function handler(req, res) {
           channel: String(body.channel || 'DF').trim().slice(0, 32),
           invoice_file: String(body.invoice_file || '').trim().slice(0, 160),
           print_now: body.print_now !== false,
+          ...(Array.isArray(body.docs)
+            ? {
+                docs: body.docs
+                  .map((d) => String(d || '').trim().toLowerCase())
+                  .filter((d) => ['small_mrp', 'large_mrp', 'shipping_label', 'invoice'].includes(d)),
+              }
+            : {}),
         }
       : {};
     const job = await enqueueOpsJob(supabaseUrl, serviceKey, {

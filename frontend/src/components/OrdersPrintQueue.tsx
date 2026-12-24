@@ -184,6 +184,15 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
   const [prefs, setPrefs] = useState<SavedPrintPrefs>(() => loadSavedPrefs());
   const [showLabelAdv, setShowLabelAdv] = useState<boolean>(false);
   const [showInvoiceAdv, setShowInvoiceAdv] = useState<boolean>(false);
+  const [showPrinterSettings, setShowPrinterSettings] = useState<boolean>(false);
+  const [reprintOrderId, setReprintOrderId] = useState<string>('');
+  const [reprintDocs, setReprintDocs] = useState<Record<'small_mrp' | 'large_mrp' | 'shipping_label' | 'invoice', boolean>>({
+    small_mrp: true,
+    large_mrp: false,
+    shipping_label: false,
+    invoice: false,
+  });
+  const [reprinting, setReprinting] = useState<boolean>(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [mrpForms, setMrpForms] = useState<Record<string, { merchant_sku: string; mrp: string; title: string; fnsku: string }>>({});
   const [busyMrpKey, setBusyMrpKey] = useState<string | null>(null);
@@ -657,6 +666,18 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
           />
           <button
             type="button"
+            onClick={() => setShowPrinterSettings((v) => !v)}
+            className={`inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg border cursor-pointer ${
+              showPrinterSettings
+                ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+            {showPrinterSettings ? 'Hide Printer Settings' : 'Printer Settings (4)'}
+          </button>
+          <button
+            type="button"
             onClick={() => runQueueAction('scan')}
             disabled={busyAction !== null}
             className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
@@ -671,7 +692,8 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
         </div>
       </div>
 
-      {/* Dedicated 2x2 Printer Grid: LABELS, INVOICES, DF SMALL LABEL, DF LARGE LABEL */}
+      {/* Dedicated 2x2 Printer Grid: collapsed by default */}
+      {showPrinterSettings && (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {/* Label Printer Card */}
         <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
@@ -839,6 +861,91 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
               {prefs.mrpFormat === 'a5' ? 'Active Default' : 'Set Default'}
             </button>
           </div>
+        </div>
+      </div>
+      )}
+
+      {/* Reprint Single DF Order (also live test tool for DF Small & Large MRP printers) */}
+      <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-slate-800">Reprint Single DF Order</span>
+          <span className="text-[10px] text-slate-500">Finds order in {dateStr} TO_PRINT / PRINTED without modifying originals.</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <input
+            type="text"
+            placeholder="DF Order ID (e.g. 407-9428990-8498743)"
+            value={reprintOrderId}
+            onChange={(e) => setReprintOrderId(e.target.value)}
+            className="flex-1 min-w-[200px] border border-slate-200 rounded-md px-2.5 py-1.5 bg-white text-slate-800"
+          />
+          {([
+            ['small_mrp', 'Small MRP (50×25)'],
+            ['large_mrp', 'Large MRP (A5)'],
+            ['shipping_label', 'Shipping Label'],
+            ['invoice', 'Invoice'],
+          ] as const).map(([key, label]) => (
+            <label key={key} className="inline-flex items-center gap-1 text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={reprintDocs[key]}
+                onChange={(e) => setReprintDocs((prev) => ({ ...prev, [key]: e.target.checked }))}
+                className="rounded border-slate-300 text-indigo-600"
+              />
+              {label}
+            </label>
+          ))}
+          <button
+            type="button"
+            disabled={reprinting || !reprintOrderId.trim()}
+            onClick={async () => {
+              if (!session?.access_token) return;
+              const docs = (Object.entries(reprintDocs).filter(([, v]) => v).map(([k]) => k));
+              if (docs.length === 0) {
+                setToast({ kind: 'err', text: 'Select at least one document type.' });
+                return;
+              }
+              setReprinting(true);
+              setToast(null);
+              try {
+                const resp = await fetch('/api/order-actions', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${session.access_token}`,
+                  },
+                  body: JSON.stringify({
+                    action: 'print_queue',
+                    print_action: 'reprint_df_order',
+                    date: dateStr,
+                    order_id: reprintOrderId.trim(),
+                    docs,
+                    mrp_printer: prefs.mrpPrinter,
+                    df_small_label_printer: prefs.mrpPrinter,
+                    df_large_label_printer: prefs.invoicePrinter,
+                    label_printer: prefs.labelPrinter,
+                    invoice_printer: prefs.invoicePrinter,
+                    print_now: true,
+                  }),
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok || !data?.ok) {
+                  setToast({ kind: 'err', text: data?.error || 'Reprint request failed.' });
+                } else {
+                  setToast({ kind: 'ok', text: `Queued reprint (${docs.join(', ')}) for ${reprintOrderId.trim()} on office-pc.` });
+                  window.setTimeout(loadManifest, 4500);
+                }
+              } catch (err) {
+                setToast({ kind: 'err', text: err instanceof Error ? err.message : 'Reprint failed' });
+              } finally {
+                setReprinting(false);
+              }
+            }}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            {reprinting ? 'Queuing…' : 'Print Order'}
+          </button>
         </div>
       </div>
 

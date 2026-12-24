@@ -1391,6 +1391,211 @@ def auto_resolve_missing_mrp_alerts(
     }
 
 
+def reprint_df_order(
+    date_str: str,
+    order_id: str,
+    docs: list[str] | None = None,
+    *,
+    root_dir: Path | None = None,
+    master_map: dict[str, dict[str, Any]] | None = None,
+    df_small_label_printer: str = "",
+    df_large_label_printer: str = "",
+    label_printer: str = "",
+    invoice_printer: str = "",
+    print_now: bool = True,
+) -> dict[str, Any]:
+    """
+    Reprint a single Amazon DF order's selected documents (`small_mrp`, `large_mrp`,
+    `shipping_label`, `invoice`) without modifying or moving any original batch PDFs.
+    Saves extracted/generated single-order PDFs into `<day>/PRINTED/_reprints/`.
+    """
+    from mrp_labels import (
+        generate_mrp_labels_pdf,
+        load_missing_mrp_alerts,
+        load_mrp_master_map,
+        parse_df_invoice_items_from_text,
+        resolve_batch_mrp_items,
+        save_missing_mrp_alerts,
+    )
+
+    d = (date_str or today_ist_str()).strip()
+    oid_query = str(order_id or "").strip()
+    if not oid_query:
+        return {"ok": False, "error": "Enter a DF Order ID."}
+    wanted = {str(x).strip().lower() for x in (docs or ["small_mrp"]) if str(x).strip()}
+    if not wanted:
+        return {"ok": False, "error": "Select at least one document type to print."}
+
+    base = root_dir or DAILY_SLIPS_ROOT
+    day_dir = base / d
+    tp_dir = day_dir / "TO_PRINT"
+    pr_dir = day_dir / "PRINTED"
+    reprint_dir = pr_dir / "_reprints"
+    reprint_dir.mkdir(parents=True, exist_ok=True)
+
+    search_dirs = [p for p in (tp_dir, pr_dir) if p.exists()]
+    inv_pdfs: list[Path] = []
+    lbl_pdfs: list[Path] = []
+    for sd in search_dirs:
+        for p in sorted(sd.glob("DF_*_Invoices*.pdf")):
+            if p.is_file():
+                inv_pdfs.append(p)
+        for p in sorted(sd.glob("DF_*_Labels*.pdf")):
+            if p.is_file():
+                lbl_pdfs.append(p)
+
+    fitz = _fitz_mod()
+    matched_inv_pdf: Path | None = None
+    matched_inv_pages: list[int] = []
+    matched_full_oid = ""
+    matched_inv_num = ""
+    inv_page_texts: list[str] = []
+
+    for pdf_p in inv_pdfs:
+        doc = fitz.open(str(pdf_p))
+        try:
+            page_texts = [doc[i].get_text("text") or "" for i in range(len(doc))]
+            for i, txt in enumerate(page_texts):
+                if oid_query.lower() in txt.lower():
+                    m_full = re.search(r"\b(\d{3}-\d{7}-\d{7})\b", txt)
+                    matched_full_oid = m_full.group(1) if m_full else oid_query
+                    m_inv = re.search(r"Invoice\s*Number\s*[:#]?\s*([A-Z0-9-]+)", txt, re.I)
+                    matched_inv_num = m_inv.group(1).strip() if m_inv else ""
+                    pages = [i]
+                    inv_page_texts = [txt]
+                    # Include multi-page continuation pages until next order starts
+                    for j in range(i + 1, len(page_texts)):
+                        ntxt = page_texts[j]
+                        if re.search(r"Order\s*Number\s*[:#]?\s*\d{3}-\d{7}-\d{7}", ntxt, re.I):
+                            break
+                        pages.append(j)
+                        inv_page_texts.append(ntxt)
+                    matched_inv_pdf = pdf_p
+                    matched_inv_pages = pages
+                    break
+        finally:
+            doc.close()
+        if matched_inv_pdf is not None:
+            break
+
+    if matched_inv_pdf is None:
+        return {"ok": False, "error": f"DF Order ID '{oid_query}' not found in {d} TO_PRINT/ or PRINTED/."}
+
+    safe_oid = re.sub(r"[^A-Za-z0-9-]+", "", matched_full_oid or oid_query)
+    ts = _now_ist().strftime("%H%M%S")
+    generated: dict[str, str] = {}
+    missing_items: list[dict[str, Any]] = []
+    printed: list[str] = []
+
+    # 1. Invoice extraction
+    if "invoice" in wanted:
+        out_inv = reprint_dir / f"REPRINT_DF_{safe_oid}_{ts}_Invoice.pdf"
+        src = fitz.open(str(matched_inv_pdf))
+        out = fitz.open()
+        try:
+            for pi in matched_inv_pages:
+                out.insert_pdf(src, from_page=pi, to_page=pi)
+            out.save(str(out_inv))
+        finally:
+            out.close()
+            src.close()
+        generated["invoice"] = str(out_inv)
+
+    # 2. Shipping Label extraction (by order_id or invoice_number)
+    if "shipping_label" in wanted:
+        found_lbl_pdf: Path | None = None
+        found_lbl_pages: list[int] = []
+        for lp in lbl_pdfs:
+            ldoc = fitz.open(str(lp))
+            try:
+                for i in range(len(ldoc)):
+                    ltxt = ldoc[i].get_text("text") or ""
+                    if (matched_full_oid and matched_full_oid in ltxt) or (
+                        matched_inv_num and matched_inv_num.lower() in ltxt.lower()
+                    ):
+                        found_lbl_pdf = lp
+                        found_lbl_pages.append(i)
+            finally:
+                ldoc.close()
+            if found_lbl_pages:
+                break
+        if found_lbl_pdf is not None and found_lbl_pages:
+            out_lbl = reprint_dir / f"REPRINT_DF_{safe_oid}_{ts}_Label.pdf"
+            src = fitz.open(str(found_lbl_pdf))
+            out = fitz.open()
+            try:
+                for pi in found_lbl_pages:
+                    out.insert_pdf(src, from_page=pi, to_page=pi)
+                out.save(str(out_lbl))
+            finally:
+                out.close()
+                src.close()
+            generated["shipping_label"] = str(out_lbl)
+
+    # 3. Small / Large MRP labels
+    if "small_mrp" in wanted or "large_mrp" in wanted:
+        inv_items = parse_df_invoice_items_from_text("\n".join(inv_page_texts))
+        mmap = master_map if master_map is not None else load_mrp_master_map()
+        matched_mrp, missing_items = resolve_batch_mrp_items(inv_items, mmap)
+        if matched_mrp:
+            if "small_mrp" in wanted:
+                out_sm = reprint_dir / f"REPRINT_DF_{safe_oid}_{ts}_MRP_Small.pdf"
+                generate_mrp_labels_pdf(matched_mrp, out_sm, fmt="small")
+                generated["small_mrp"] = str(out_sm)
+            if "large_mrp" in wanted:
+                out_lg = reprint_dir / f"REPRINT_DF_{safe_oid}_{ts}_MRP_A5.pdf"
+                generate_mrp_labels_pdf(matched_mrp, out_lg, fmt="a5")
+                generated["large_mrp"] = str(out_lg)
+        if missing_items:
+            existing_alerts = load_missing_mrp_alerts(d, root_dir=base)
+            seen = {(str(a.get("batch_id") or ""), str(a.get("asin") or "").upper()) for a in existing_alerts}
+            for mi in missing_items:
+                key = ("REPRINT", str(mi.get("asin") or "").upper())
+                if key not in seen:
+                    existing_alerts.append(
+                        {**mi, "batch_id": "REPRINT", "order_id": matched_full_oid, "detected_at": _now_ist().isoformat()}
+                    )
+                    seen.add(key)
+            save_missing_mrp_alerts(d, existing_alerts, root_dir=base)
+
+    # Optional print (never executed in unit tests with print_now=False)
+    if print_now and os.name == "nt" and generated:
+        printers = _list_windows_printers()
+        valid = {p["name"] for p in printers}
+        sumatra = _find_sumatra_pdf()
+        route_map = {
+            "small_mrp": (df_small_label_printer or DEFAULT_DF_SMALL_LABEL_PRINTER, DEFAULT_DF_SMALL_LABEL_SETTINGS),
+            "large_mrp": (df_large_label_printer or DEFAULT_DF_LARGE_LABEL_PRINTER, DEFAULT_DF_LARGE_LABEL_SETTINGS),
+            "shipping_label": (label_printer or DEFAULT_LABEL_PRINTER, DEFAULT_LABEL_SETTINGS),
+            "invoice": (invoice_printer or DEFAULT_INVOICE_PRINTER, DEFAULT_INVOICE_SETTINGS),
+        }
+        for key, pdf_file in generated.items():
+            target, opts = route_map[key]
+            if target not in valid:
+                continue
+            if sumatra is not None:
+                subprocess.run(
+                    [str(sumatra), "-print-to", target, "-print-settings", _build_sumatra_settings(opts), "-silent", pdf_file],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=60,
+                    check=False,
+                    creationflags=_SUBPROC_NO_WINDOW,
+                )
+                printed.append(key)
+
+    return {
+        "ok": True,
+        "date": d,
+        "order_id": matched_full_oid,
+        "invoice_number": matched_inv_num,
+        "invoice_pages": len(matched_inv_pages),
+        "generated": generated,
+        "printed": printed,
+        "missing_items": missing_items,
+    }
+
+
 def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
     action = str(params.get("print_action") or "scan").strip().lower()
     date_str = str(params.get("date") or today_ist_str()).strip()
@@ -1451,6 +1656,19 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         return res
     if action == "printer_prefs":
         return open_printer_preferences(printer or label_printer or invoice_printer)
+    if action == "reprint_df_order":
+        res = reprint_df_order(
+            date_str,
+            str(params.get("order_id") or ""),
+            docs=params.get("docs") if isinstance(params.get("docs"), list) else None,
+            df_small_label_printer=str(params.get("df_small_label_printer") or params.get("mrp_printer") or ""),
+            df_large_label_printer=str(params.get("df_large_label_printer") or ""),
+            label_printer=label_printer,
+            invoice_printer=invoice_printer,
+            print_now=params.get("print_now", True) is not False,
+        )
+        sync_print_queue_manifest(date_str, force=True)
+        return res
     if action in ("generate_mrp", "mrp_fill_print", "mrp_reload_print"):
         from mrp_labels import (
             clear_missing_mrp_alert,
