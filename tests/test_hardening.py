@@ -512,5 +512,77 @@ class TestUrgentDocAndWrongPageGuards(unittest.TestCase):
         self.assertEqual(mock_ntfy.call_count, 1)
 
 
+class TestAutoReloginHardening(unittest.TestCase):
+    def test_cooldown_is_45_minutes_and_alert_is_redacted(self) -> None:
+        import auto_relogin
+        from unittest.mock import patch
+
+        self.assertEqual(auto_relogin.COOLDOWN_SECONDS, 45 * 60)
+        with patch("ops_journal.record_attention") as mock_att, patch(
+            "notify_ntfy.send_ntfy_card"
+        ) as mock_ntfy:
+            auto_relogin._emit_relogin_alert("amazon_df", "captcha_required")
+        self.assertEqual(mock_att.call_count, 1)
+        self.assertEqual(mock_ntfy.call_count, 1)
+        self.assertEqual(mock_att.call_args.kwargs["status"], "open")
+        self.assertIn("captcha_required", mock_att.call_args.kwargs["summary"])
+
+    def test_passkey_detection_and_auth_page_upload_guard(self) -> None:
+        import auto_relogin
+        import amazon_session_store
+        from unittest.mock import MagicMock
+
+        pg_passkey = MagicMock()
+        pg_passkey.url = "https://www.amazon.in/ap/signin"
+        pg_passkey.evaluate.return_value = "Please sign in with a passkey to continue"
+        self.assertTrue(auto_relogin._has_amazon_passkey_prompt(pg_passkey))
+
+        ctx_auth = MagicMock()
+        pg_auth = MagicMock()
+        pg_auth.url = "https://www.amazon.in/ap/mfa?arb=123"
+        ctx_auth.pages = [pg_auth]
+        self.assertTrue(amazon_session_store._is_context_on_auth_page(ctx_auth))
+
+        ctx_ok = MagicMock()
+        pg_ok = MagicMock()
+        pg_ok.url = "https://www.vendorcentral.in/hz/vendor/members/df/orders"
+        ctx_ok.pages = [pg_ok]
+        self.assertFalse(amazon_session_store._is_context_on_auth_page(ctx_ok))
+
+    def test_try_auto_relogin_respects_cooldown_and_emits_alert_on_captcha(self) -> None:
+        import json
+        import tempfile
+        import time
+        import auto_relogin
+        from unittest.mock import MagicMock, patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            locks_dir = Path(tmp)
+            cd_file = locks_dir / "relogin_amazon_df.json"
+            cd_file.write_text(json.dumps({"until": time.time() + 1800, "reason": "login_failed"}), encoding="utf-8")
+
+            auto_relogin._ATTEMPTED_PORTALS.discard("amazon_df")
+            with patch.object(auto_relogin, "LOCKS_DIR", locks_dir), patch.object(
+                auto_relogin, "load_office_env"
+            ):
+                ok, reason = auto_relogin.try_auto_relogin(MagicMock(), "amazon_df")
+            self.assertFalse(ok)
+            self.assertEqual(reason, "cooldown")
+
+            cd_file.unlink()
+            auto_relogin._ATTEMPTED_PORTALS.discard("amazon_df")
+            with patch.object(auto_relogin, "LOCKS_DIR", locks_dir), patch.object(
+                auto_relogin, "load_office_env"
+            ), patch.object(
+                auto_relogin, "_relogin_amazon_like", return_value=(False, "captcha_required")
+            ), patch.object(auto_relogin, "_emit_relogin_alert") as mock_alert:
+                ok2, reason2 = auto_relogin.try_auto_relogin(MagicMock(), "amazon_df")
+            self.assertFalse(ok2)
+            self.assertEqual(reason2, "captcha_required")
+            mock_alert.assert_called_once_with("amazon_df", "captcha_required")
+            saved = json.loads(cd_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["reason"], "captcha_required")
+
+
 if __name__ == "__main__":
     unittest.main()

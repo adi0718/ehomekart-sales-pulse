@@ -545,8 +545,9 @@ def open_portal_context(
                                 print(f"Injected newer manual_relogin cookies from {cloud_object_name} into {profile_name}.")
                                 marker.write_text(str(max(time.time(), manual_ts, cloud_ts)), encoding="utf-8")
                             else:
-                                # Skip routine runner_sync cookies from the other PC to preserve localStorage & refresh tokens
-                                marker.write_text(str(max(local_ts, cloud_ts)), encoding="utf-8")
+                                # Skip routine runner_sync cookies from the other PC to preserve localStorage & refresh tokens,
+                                # and do NOT bump .last_cloud_sync_ts so a newer manual_relogin won't be masked.
+                                pass
                     except Exception as exc:
                         print(f"Note: could not sync newer cloud cookies into {profile_name}: {exc}")
             try:
@@ -594,6 +595,18 @@ def open_portal_context(
     return browser, context, source, None
 
 
+def _is_context_on_auth_page(context: Any) -> bool:
+    auth_tokens = ("/ap/signin", "/ap/mfa", "/ap/cvf", "/ap/challenge", "/users/sign_in")
+    try:
+        for pg in getattr(context, "pages", []) or []:
+            u = (getattr(pg, "url", "") or "").lower()
+            if any(tok in u for tok in auth_tokens):
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def close_portal_context(
     browser: Any | None,
     context: Any,
@@ -605,6 +618,9 @@ def close_portal_context(
     allow_ephemeral_persist: bool = False,
 ) -> None:
     can_persist = persist_cloud and cloud_object_name and (profile_dir is not None or allow_ephemeral_persist or os.name != "nt")
+    if can_persist and _is_context_on_auth_page(context):
+        print(f"Skipping {cloud_object_name} upload: context is currently on an auth/sign-in page.")
+        can_persist = False
     if can_persist:
         try:
             loaded_ts = float(getattr(context, "_ehk_cloud_loaded_ts", 0.0) or 0.0)

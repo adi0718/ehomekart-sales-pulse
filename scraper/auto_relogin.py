@@ -26,6 +26,16 @@ from amazon_session_store import load_office_env
 from profile_lock import LOCKS_DIR
 
 _ATTEMPTED_PORTALS: set[str] = set()
+COOLDOWN_SECONDS = 45 * 60
+
+_ABORT_IMMEDIATE_REASONS = (
+    "captcha_required",
+    "passkey_required",
+    "invalid_password",
+    "invalid_credentials",
+    "otp_required",
+    "account_locked",
+)
 
 _SIGNIN_TOKENS = (
     "/ap/signin",
@@ -61,6 +71,72 @@ def _has_amazon_captcha(page: Any) -> bool:
         except Exception:
             continue
     return False
+
+
+def _has_amazon_passkey_prompt(page: Any) -> bool:
+    u = (page.url or "").lower()
+    if "passkey" in u or "webauthn" in u:
+        return True
+    try:
+        txt = (page.evaluate("() => (document.body?.innerText || '')") or "").lower()
+        if any(tok in txt for tok in ("sign in with a passkey", "use your passkey", "create a passkey", "touch your security key")):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _has_amazon_password_error(page: Any) -> bool:
+    selectors = ("#auth-error-message-box", ".a-alert-error .a-alert-content")
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible():
+                txt = (loc.inner_text() or "").lower()
+                if any(
+                    tok in txt
+                    for tok in (
+                        "your password is incorrect",
+                        "incorrect password",
+                        "wrong password",
+                        "we cannot find an account",
+                        "there was a problem",
+                    )
+                ):
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+def _emit_relogin_alert(portal: str, reason: str) -> None:
+    """Emit redacted ops_attention + ntfy notification without ever leaking credentials/tokens."""
+    safe_portal = re.sub(r"[^a-z0-9_]", "", (portal or "").lower()) or "unknown"
+    safe_reason = re.sub(r"[^a-z0-9_:]", "", (reason or "").lower()) or "login_failed"
+    summary = f"Auto-relogin stopped for {safe_portal}: {safe_reason}"
+    try:
+        import ops_journal
+
+        ops_journal.record_attention(
+            "session_expired",
+            channel=safe_portal,
+            summary=summary,
+            details={"portal": safe_portal, "reason": safe_reason},
+            status="open",
+        )
+    except Exception:
+        pass
+    try:
+        import notify_ntfy
+
+        notify_ntfy.send_ntfy_card(
+            title=f"Login needed: {safe_portal}",
+            body=summary,
+            tags="warning",
+            priority="high",
+        )
+    except Exception:
+        pass
 
 
 def _fill_first_visible(page: Any, selectors: tuple[str, ...], value: str) -> bool:
@@ -181,6 +257,8 @@ def _relogin_amazon_like(page: Any, portal: str) -> tuple[bool, str]:
 
     if _has_amazon_captcha(page):
         return False, "captcha_required"
+    if _has_amazon_passkey_prompt(page):
+        return False, "passkey_required"
 
     # Step 1: Email step (Amazon commonly splits email -> Continue -> password)
     email_selectors = (
@@ -211,6 +289,8 @@ def _relogin_amazon_like(page: Any, portal: str) -> tuple[bool, str]:
 
     if _has_amazon_captcha(page):
         return False, "captcha_required"
+    if _has_amazon_passkey_prompt(page):
+        return False, "passkey_required"
 
     # Wait briefly for password field if page is transitioning
     try:
@@ -220,6 +300,8 @@ def _relogin_amazon_like(page: Any, portal: str) -> tuple[bool, str]:
 
     if _has_amazon_captcha(page):
         return False, "captcha_required"
+    if _has_amazon_passkey_prompt(page):
+        return False, "passkey_required"
 
     if not _fill_first_visible(page, pwd_selectors, password):
         # Could already be past password directly to MFA? Check before failing
@@ -240,6 +322,10 @@ def _relogin_amazon_like(page: Any, portal: str) -> tuple[bool, str]:
 
     if _has_amazon_captcha(page):
         return False, "captcha_required"
+    if _has_amazon_passkey_prompt(page):
+        return False, "passkey_required"
+    if _has_amazon_password_error(page):
+        return False, "invalid_password"
 
     # Step 3: 2SV / TOTP challenge if requested
     otp_selectors = ("input#auth-mfa-otpcode", "input[name='otpCode']", "input[name*='otp' i]")
@@ -271,7 +357,12 @@ def _relogin_amazon_like(page: Any, portal: str) -> tuple[bool, str]:
             return False, "otp_field_not_found"
         _check_box_if_visible(
             page,
-            ("input#auth-mfa-remember-device", "input[name='rememberDevice']", "input[type='checkbox']"),
+            (
+                "input#auth-mfa-remember-device",
+                "input[name='rememberDevice']",
+                "input[id*='remember-device' i]",
+                "label:has-text(\"Don't require OTP\") input[type='checkbox']",
+            ),
         )
         _click_first_visible(
             page,
@@ -281,6 +372,10 @@ def _relogin_amazon_like(page: Any, portal: str) -> tuple[bool, str]:
 
     if _has_amazon_captcha(page):
         return False, "captcha_required"
+    if _has_amazon_passkey_prompt(page):
+        return False, "passkey_required"
+    if _has_amazon_password_error(page):
+        return False, "invalid_password"
 
     if _wait_off_auth(page, timeout_ms=20000):
         page.wait_for_timeout(1500)
@@ -513,10 +608,12 @@ def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
     else:
         print(f"[auto_relogin] Auto-relogin failed for {key}: {reason}")
         if reason != "missing_credentials":
-            cd_sec = 6 * 3600 if reason in ("captcha_required", "otp_required") else 45 * 60
+            cd_sec = COOLDOWN_SECONDS
             try:
                 cd_file.parent.mkdir(parents=True, exist_ok=True)
                 cd_file.write_text(json.dumps({"until": time.time() + cd_sec, "reason": reason}), encoding="utf-8")
             except Exception:
                 pass
+            if reason in _ABORT_IMMEDIATE_REASONS:
+                _emit_relogin_alert(key, reason)
     return ok, reason
