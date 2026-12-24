@@ -746,7 +746,7 @@ DEFAULT_DF_LARGE_LABEL_PRINTER = "HP LaserJet Pro MFP M126 plus series"
 DEFAULT_DF_SMALL_LABEL_SETTINGS: dict[str, Any] = {
     "paper": "auto",
     "scaling": "noscale",
-    "orientation": "landscape",
+    "orientation": "portrait",
     "duplex": "simplex",
     "copies": 1,
     "layout": "1-up",
@@ -754,12 +754,12 @@ DEFAULT_DF_SMALL_LABEL_SETTINGS: dict[str, Any] = {
     "offset_y_mm": 0,
 }
 DEFAULT_DF_LARGE_LABEL_SETTINGS: dict[str, Any] = {
-    "paper": "A5",
-    "scaling": "fit",
-    "orientation": "landscape",
+    "paper": "A4",
+    "scaling": "noscale",
+    "orientation": "portrait",
     "duplex": "simplex",
     "copies": 1,
-    "layout": "2x3",
+    "layout": "2x4",
     "offset_x_mm": 0,
     "offset_y_mm": 0,
 }
@@ -1753,6 +1753,65 @@ def reprint_df_order(
 ) -> dict[str, Any]:
     """Backward-compatible wrapper around `reprint_order`."""
     return reprint_order(date_str, [order_id], docs=docs, **kwargs)
+
+
+def backfill_missing_df_mrp_in_to_print(
+    date_str: str | None = None,
+    *,
+    root_dir: Path | None = None,
+    master_map: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """
+    Safe idempotent backfill: find any DF invoice PDF in `<date>/TO_PRINT/` missing its
+    companion Small MRP or Large A5 MRP PDF and generate both (NO auto-printing).
+    """
+    from mrp_labels import (
+        generate_df_mrp_for_invoice,
+        load_missing_mrp_alerts,
+        load_mrp_master_map,
+        save_missing_mrp_alerts,
+    )
+
+    d = (date_str or today_ist_str()).strip()
+    base = root_dir or DAILY_SLIPS_ROOT
+    tp_dir = base / d / "TO_PRINT"
+    if not tp_dir.exists():
+        return {"ok": True, "date": d, "generated": [], "skipped": "no_to_print_dir"}
+
+    existing_names = {p.name for p in tp_dir.glob("*.pdf")}
+    generated: list[str] = []
+    missing_total = 0
+    mmap: dict[str, dict[str, Any]] | None = master_map
+
+    for inv_p in sorted(tp_dir.glob("DF_*_Invoices*.pdf")):
+        meta = _parse_pdf_filename(inv_p.name)
+        bcode = str(meta.get("code") or "1").lstrip("Bb") or "1"
+        has_small = any(re.match(rf"^DF_\d{{4}}_MRP\d+_B{re.escape(bcode)}\.pdf$", nm, re.I) for nm in existing_names)
+        has_a5 = any(re.match(rf"^DF_\d{{4}}_MRPA5_\d+_B{re.escape(bcode)}\.pdf$", nm, re.I) for nm in existing_names)
+        if has_small and has_a5:
+            continue
+        if mmap is None:
+            mmap = load_mrp_master_map()
+        hhmm = str(meta.get("time") or "").replace(":", "") or None
+        for fmt, already in (("small", has_small), ("a5", has_a5)):
+            if already:
+                continue
+            gen = generate_df_mrp_for_invoice(inv_p, tp_dir, channel="DF", batch_code=bcode, fmt=fmt, hhmm=hhmm, master_map=mmap)
+            if gen.get("file_name"):
+                generated.append(gen["file_name"])
+                existing_names.add(gen["file_name"])
+            if gen.get("missing_items") and fmt == "small":
+                alerts = load_missing_mrp_alerts(d, root_dir=base)
+                seen = {(str(a.get("batch_id") or ""), str(a.get("asin") or "").upper()) for a in alerts}
+                for mi in gen["missing_items"]:
+                    key = (bcode, str(mi.get("asin") or "").upper())
+                    if key not in seen:
+                        alerts.append({**mi, "batch_id": bcode, "detected_at": _now_ist().isoformat()})
+                        seen.add(key)
+                        missing_total += 1
+                save_missing_mrp_alerts(d, alerts, root_dir=base)
+
+    return {"ok": True, "date": d, "generated": generated, "missing_alerts_added": missing_total}
 
 
 def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:

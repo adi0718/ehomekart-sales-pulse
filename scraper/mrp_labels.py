@@ -769,42 +769,54 @@ def generate_mrp_labels_pdf(
     output_path: str | Path,
     *,
     fmt: str = "small",
+    offset_x_mm: float = 0.0,
+    offset_y_mm: float = 0.0,
 ) -> Path:
     """
-    Generate a crisp vector PDF of MRP labels in exact order.
-      - fmt="small": 50.0 x 25.0 mm, 1-up
-      - fmt="a5":    210 x 148 mm A5 Landscape, 2 cols x 3 rows = 6 labels/sheet (98 x 44 mm each)
+    Generate a crisp vector PDF of MRP labels on a FULL A4 Portrait (210 x 297 mm) canvas,
+    anchored strictly at the TOP-LEFT corner (matching BarTender exact output):
+      - fmt="small": 50.0 x 25.0 mm 1-up label at top-left of A4 Portrait (rest blank).
+      - fmt="a5":    2 cols x 4 rows = 8 labels/page inside top-left 148 x 210 mm A5 zone
+                     (right 62 mm & bottom 87 mm of A4 Portrait completely blank).
     """
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    mode = "a5" if str(fmt or "").strip().lower() in ("a5", "large", "a5_6up") else "small"
+    mode = "a5" if str(fmt or "").strip().lower() in ("a5", "large", "a5_6up", "a5_8up") else "small"
+
+    a4_w = 210.0 * mm
+    a4_h = 297.0 * mm
+    ox = float(offset_x_mm or 0.0) * mm
+    oy = float(offset_y_mm or 0.0) * mm
+
+    c = rl_canvas.Canvas(str(out), pagesize=(a4_w, a4_h))
 
     if mode == "small":
-        c = rl_canvas.Canvas(str(out), pagesize=(50.0 * mm, 25.0 * mm))
         for item in labels:
+            c.saveState()
+            # Anchor 50 x 25 mm label at top-left corner of A4 Portrait
+            c.translate(ox, a4_h - 25.0 * mm - oy)
             _draw_small_label(c, item)
+            c.restoreState()
             c.showPage()
         c.save()
         return out
 
-    # Format B: A5 Landscape (210 x 148 mm), 2 cols x 3 rows
-    page_w = 210.0 * mm
-    page_h = 148.0 * mm
-    cell_w = 98.0 * mm
-    cell_h = 44.0 * mm
-    margin_x = 5.0 * mm
-    margin_y = 5.0 * mm
-    col_gap = 4.0 * mm
+    # Format B: Top-left A5 Portrait zone (148 x 210 mm) on full A4 Portrait (210 x 297 mm)
+    # 2 cols x 4 rows = 8 labels/page; cell = 70 x 49 mm with clean margins & gutters
+    cell_w = 70.0 * mm
+    cell_h = 49.0 * mm
+    margin_x = 2.5 * mm
+    margin_y = 2.5 * mm
+    col_gap = 3.0 * mm
     row_gap = 3.0 * mm
 
-    c = rl_canvas.Canvas(str(out), pagesize=(page_w, page_h))
-    per_sheet = 6
+    per_sheet = 8
     for idx, item in enumerate(labels):
         slot = idx % per_sheet
         col = slot % 2
-        row = slot // 2  # 0=top, 1=mid, 2=bottom
-        x = margin_x + col * (cell_w + col_gap)
-        y = page_h - margin_y - (row + 1) * cell_h - row * row_gap
+        row = slot // 2  # 0=top .. 3=bottom within top-left 148x210mm zone
+        x = ox + margin_x + col * (cell_w + col_gap)
+        y = a4_h - oy - margin_y - (row + 1) * cell_h - row * row_gap
         _draw_a5_cell(c, x, y, cell_w, cell_h, item)
         if slot == per_sheet - 1 and idx < len(labels) - 1:
             c.showPage()

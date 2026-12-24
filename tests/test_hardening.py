@@ -1322,7 +1322,7 @@ class TestMrpLabels(unittest.TestCase):
 
         self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["paper"], "auto")
         self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["scaling"], "noscale")
-        self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["orientation"], "landscape")
+        self.assertEqual(pq.DEFAULT_DF_SMALL_LABEL_SETTINGS["orientation"], "portrait")
 
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "sm.pdf"
@@ -1359,17 +1359,18 @@ class TestMrpLabels(unittest.TestCase):
             sm = Path(td) / "sm.pdf"
             lg = Path(td) / "lg.pdf"
             ml.generate_mrp_labels_pdf([row], sm, fmt="small")
-            ml.generate_mrp_labels_pdf([row] * 6, lg, fmt="a5")
+            ml.generate_mrp_labels_pdf([row] * 9, lg, fmt="a5")
 
+            # Both PDFs MUST use full A4 Portrait (210 x 297 mm) canvas anchored at top-left
             d_sm = fitz.open(str(sm))
-            self.assertAlmostEqual(d_sm[0].rect.width * 25.4 / 72.0, 50.0, delta=0.5)
-            self.assertAlmostEqual(d_sm[0].rect.height * 25.4 / 72.0, 25.0, delta=0.5)
+            self.assertAlmostEqual(d_sm[0].rect.width * 25.4 / 72.0, 210.0, delta=0.5)
+            self.assertAlmostEqual(d_sm[0].rect.height * 25.4 / 72.0, 297.0, delta=0.5)
             d_sm.close()
 
             d_lg = fitz.open(str(lg))
-            self.assertEqual(len(d_lg), 1)
+            self.assertEqual(len(d_lg), 2)  # 9 labels -> 8-up (2x4) = 2 A4 Portrait pages
             self.assertAlmostEqual(d_lg[0].rect.width * 25.4 / 72.0, 210.0, delta=0.5)
-            self.assertAlmostEqual(d_lg[0].rect.height * 25.4 / 72.0, 148.0, delta=0.5)
+            self.assertAlmostEqual(d_lg[0].rect.height * 25.4 / 72.0, 297.0, delta=0.5)
             d_lg.close()
 
 
