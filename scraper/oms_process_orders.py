@@ -568,6 +568,25 @@ def should_emit_error_ntfy(
     return True
 
 
+def _read_doc_texts_safe(paths: list[Path]) -> list[str]:
+    """Best-effort text extraction for PDFs and HTML/ZPL label files; empty strings on unreadable/binary stubs."""
+    texts: list[str] = []
+    for p in paths:
+        try:
+            suf = p.suffix.lower()
+            if suf == ".pdf":
+                from pypdf import PdfReader  # type: ignore
+
+                reader = PdfReader(io.BytesIO(p.read_bytes()))
+                for pg in reader.pages:
+                    texts.append(pg.extract_text() or "")
+            elif suf in (".html", ".htm", ".txt", ".zpl"):
+                texts.append(p.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            texts.append("")
+    return texts
+
+
 def verify_invoice_and_label_files(
     saved_files: list[Path],
     expected_count: int,
@@ -578,6 +597,8 @@ def verify_invoice_and_label_files(
     """Strict doc verification gate: never allow invoice-only (0 labels) to pass or auto-resolve."""
     nonempty_lbl_files = []
     nonempty_inv_files = []
+    lbl_paths: list[Path] = []
+    inv_paths: list[Path] = []
     for fpath in saved_files or []:
         try:
             p = Path(fpath)
@@ -590,10 +611,14 @@ def verify_invoice_and_label_files(
             # Merged 1-PDF packing slip packs both label + invoice per shipment
             nonempty_lbl_files.append(p.name)
             nonempty_inv_files.append(p.name)
+            lbl_paths.append(p)
+            inv_paths.append(p)
         elif "label" in nm or "shippingzpl" in nm:
             nonempty_lbl_files.append(p.name)
+            lbl_paths.append(p)
         elif "invoice" in nm:
             nonempty_inv_files.append(p.name)
+            inv_paths.append(p)
     expected_min = max(1, int(expected_count or 0))
     lbl_ok = bool(nonempty_lbl_files) and int(label_pages or 0) >= expected_min
     inv_ok = bool(nonempty_inv_files) and int(invoice_pages or 0) >= expected_min
@@ -609,13 +634,23 @@ def verify_invoice_and_label_files(
         (bool(nonempty_inv_files) or int(invoice_pages or 0) >= 1)
         and labels_short
     )
+    id_match: dict[str, Any] = {"ok": True, "mode": "skipped", "missing_ids": [], "summary": ""}
+    if lbl_ok and inv_ok and not invoice_only_missing_label:
+        id_match = verify_label_invoice_id_match(
+            label_texts=_read_doc_texts_safe(lbl_paths),
+            invoice_texts=_read_doc_texts_safe(inv_paths),
+            expected_orders=expected_min,
+            label_pages=int(label_pages or 0),
+            invoice_pages=int(invoice_pages or 0),
+        )
     return {
-        "ok": lbl_ok and inv_ok and not invoice_only_missing_label,
+        "ok": lbl_ok and inv_ok and not invoice_only_missing_label and bool(id_match.get("ok", True)),
         "label_files": nonempty_lbl_files,
         "invoice_files": nonempty_inv_files,
         "label_pages": int(label_pages or 0),
         "invoice_pages": int(invoice_pages or 0),
         "invoice_only_missing_label": invoice_only_missing_label,
+        "id_match": id_match,
     }
 
 
