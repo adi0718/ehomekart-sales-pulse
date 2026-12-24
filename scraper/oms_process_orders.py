@@ -458,7 +458,7 @@ def verify_invoice_and_label_files(
             # Merged 1-PDF packing slip packs both label + invoice per shipment
             nonempty_lbl_files.append(p.name)
             nonempty_inv_files.append(p.name)
-        elif "label" in nm:
+        elif "label" in nm or "shippingzpl" in nm:
             nonempty_lbl_files.append(p.name)
         elif "invoice" in nm:
             nonempty_inv_files.append(p.name)
@@ -2731,7 +2731,7 @@ def _process_batch_id_impl(
                         batch_id,
                         batch_name,
                         r"\b(?:New|Processing|In Progress)\s*:\s*[1-9]",
-                        max_wait_sec=45,
+                        max_wait_sec=65,
                         skipped_out=skipped_batch_orders,
                     )
                     print("POST_PACK_STATUS:", post_status or "(checking notifications)")
@@ -3300,6 +3300,18 @@ def main() -> None:
                                     worst_rc = max(worst_rc, rc)
                                     overall_rc = max(overall_rc, rc)
                                     if not is_short_b:
+                                        recheck_st = ""
+                                        try:
+                                            recheck_st = _read_batch_status(pg, str(b.get("batch_id") or ""))
+                                        except Exception:
+                                            recheck_st = ""
+                                        if re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", recheck_st, re.I):
+                                            print(
+                                                f"[OUTAGE_BREAKER] Fresh re-check shows batch {b.get('batch_id')} progressed ({recheck_st}); not counting as 0-move.",
+                                                flush=True,
+                                            )
+                                            consecutive_clean_zero = 0
+                                            continue
                                         consecutive_clean_zero += 1
                                         if consecutive_clean_zero >= 2:
                                             outage_deferral = compute_outage_deferral(prepack_manifest, idx)

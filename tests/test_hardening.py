@@ -429,6 +429,21 @@ class TestUrgentDocAndWrongPageGuards(unittest.TestCase):
             self.assertFalse(empty_res["ok"])
             self.assertTrue(empty_res["invoice_only_missing_label"])
 
+            # Amazon DF saves raw labels as *_ShippingZpl.html
+            df_inv = Path(tmp) / "Amazon_DF__24755287_Invoices.pdf"
+            df_inv.write_bytes(b"%PDF-1.4 df invoices")
+            df_zpl = Path(tmp) / "Amazon_DF__24755287_ShippingZpl.html"
+            df_zpl.write_text("<html><body>zpl label 1</body></html>", encoding="utf-8")
+            zpl_res = opo.verify_invoice_and_label_files([df_inv, df_zpl], 4, label_pages=4, invoice_pages=4)
+            self.assertTrue(zpl_res["ok"])
+            self.assertFalse(zpl_res["invoice_only_missing_label"])
+            self.assertIn(df_zpl.name, zpl_res["label_files"])
+
+            # True invoice-only DF folder (no label / ShippingZpl file) must still fail
+            df_inv_only = opo.verify_invoice_and_label_files([df_inv], 4, label_pages=0, invoice_pages=4)
+            self.assertFalse(df_inv_only["ok"])
+            self.assertTrue(df_inv_only["invoice_only_missing_label"])
+
     def test_df_tour_popup_and_account_switcher_recovery(self) -> None:
         import portal_oms_audit as poa
         from unittest.mock import MagicMock
