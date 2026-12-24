@@ -1176,8 +1176,8 @@ class TestMrpLabels(unittest.TestCase):
                 print_now=False,
             )
             self.assertTrue(res["ok"])
-            self.assertEqual(res["invoice_pages"], 2)
-            self.assertEqual(res["invoice_number"], "IN-9991")
+            self.assertEqual(res["matched"][0]["invoice_pages"], 2)
+            self.assertEqual(res["matched"][0]["invoice_number"], "IN-9991")
             self.assertEqual(set(res["generated"].keys()), {"small_mrp", "large_mrp", "shipping_label", "invoice"})
             # Originals untouched
             self.assertTrue(inv_pdf.exists())
@@ -1186,7 +1186,59 @@ class TestMrpLabels(unittest.TestCase):
             # Unknown order ID -> clean error
             miss = pq.reprint_df_order("2026-12-24", "999-0000000-0000000", root_dir=root, master_map=master, print_now=False)
             self.assertFalse(miss["ok"])
-            self.assertIn("not found", miss["error"].lower())
+            self.assertIn("no matching", miss["error"].lower())
+
+    def test_bulk_reprint_parse_and_multichannel_skip_mrp(self):
+        import tempfile
+        from pathlib import Path
+        import fitz
+        import print_queue as pq
+
+        parsed = pq.parse_order_ids("407-1111111-1111111, OD1234567890123456\t407-1111111-1111111\n404-2222222-2222222")
+        self.assertEqual(parsed, ["407-1111111-1111111", "OD1234567890123456", "404-2222222-2222222"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pr_dir = root / "2026-12-24" / "PRINTED"
+            pr_dir.mkdir(parents=True, exist_ok=True)
+
+            # DF invoice + label
+            d1 = fitz.open()
+            d1.new_page().insert_text((50, 72), "Order Number: 407-1111111-1111111\nInvoice Number: DF-1\nToy | B07PNVKMMQ (R)\nRs. 1,000.00 1 Rs. 1,000.00")
+            d1.save(str(pr_dir / "DF_1000_Invoices1_B1.pdf"))
+            d1.close()
+
+            # FLEX invoice
+            d2 = fitz.open()
+            d2.new_page().insert_text((50, 72), "Order Number: 404-2222222-2222222\nInvoice Number: FL-1")
+            d2.save(str(pr_dir / "FLEX_1000_Invoices1_P1.pdf"))
+            d2.close()
+
+            # Flipkart label (OD...)
+            d3 = fitz.open()
+            d3.new_page().insert_text((50, 72), "Flipkart Label OD1234567890123456")
+            d3.save(str(pr_dir / "FK_1000_Labels1_B1.pdf"))
+            d3.close()
+
+            master = {"B07PNVKMMQ": {"asin": "B07PNVKMMQ", "merchant_sku": "SKU-R", "mrp": 1000, "mrp_str": "1000", "title": "Toy"}}
+            res = pq.reprint_order(
+                "2026-12-24",
+                ["407-1111111-1111111", "404-2222222-2222222", "OD1234567890123456", "MISSING-999"],
+                docs=["shipping_label", "invoice", "small_mrp"],
+                root_dir=root,
+                master_map=master,
+                print_now=False,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["matched"]), 3)
+            self.assertEqual(res["not_found"], ["MISSING-999"])
+            # Flex & Flipkart MRP gracefully skipped
+            skipped_chs = {x["channel"] for x in res["skipped_mrp"]}
+            self.assertEqual(skipped_chs, {"FLEX", "FLIPKART"})
+            # Single combined PDF per doc type
+            self.assertTrue(res["generated"]["invoice"].endswith("_INV_3ord.pdf"))
+            self.assertTrue(res["generated"]["shipping_label"].endswith("_LBL_3ord.pdf"))
+            self.assertTrue(res["generated"]["small_mrp"].endswith("_MRP_3ord.pdf"))
 
 
 if __name__ == "__main__":

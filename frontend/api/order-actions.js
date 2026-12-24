@@ -790,6 +790,7 @@ export default async function handler(req, res) {
       'mrp_fill_print',
       'mrp_reload_print',
       'reprint_df_order',
+      'reprint_order',
     ];
     const printAction = String(body.print_action || 'scan').trim().toLowerCase();
     if (!allowedPrintActions.includes(printAction)) {
@@ -888,7 +889,7 @@ export default async function handler(req, res) {
     const files = rawFiles
       .map((f) => String(f || '').trim())
       .filter((f) => f && safePdfRe.test(f));
-    const needsFiles = !['scan', 'audit', 'printer_prefs', 'generate_mrp', 'mrp_fill_print', 'mrp_reload_print', 'reprint_df_order'].includes(printAction);
+    const needsFiles = !['scan', 'audit', 'printer_prefs', 'generate_mrp', 'mrp_fill_print', 'mrp_reload_print', 'reprint_df_order', 'reprint_order'].includes(printAction);
     if (needsFiles && files.length === 0) {
       return res.status(400).json({ error: 'Select at least one valid PDF file.' });
     }
@@ -909,10 +910,13 @@ export default async function handler(req, res) {
     if (printAction === 'printer_prefs' && !printer && !labelPrinter && !invoicePrinter && !mrpPrinter) {
       return res.status(400).json({ error: 'Select a printer first.' });
     }
-    const mrpExtra = ['generate_mrp', 'mrp_fill_print', 'mrp_reload_print', 'reprint_df_order'].includes(printAction)
+    const mrpExtra = ['generate_mrp', 'mrp_fill_print', 'mrp_reload_print', 'reprint_df_order', 'reprint_order'].includes(printAction)
       ? {
           batch_id: String(body.batch_id || '1').trim().slice(0, 64),
           order_id: String(body.order_id || '').trim().slice(0, 64),
+          ...(Array.isArray(body.order_ids)
+            ? { order_ids: body.order_ids.map((x) => String(x || '').trim().slice(0, 64)).filter(Boolean).slice(0, 200) }
+            : {}),
           asin: String(body.asin || '').trim().toUpperCase().slice(0, 32),
           qty: Math.max(1, Math.min(500, Number(body.qty) || 1)),
           merchant_sku: String(body.merchant_sku || '').trim().slice(0, 128),

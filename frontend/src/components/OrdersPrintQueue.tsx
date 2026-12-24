@@ -865,25 +865,65 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
       </div>
       )}
 
-      {/* Reprint Single DF Order (also live test tool for DF Small & Large MRP printers) */}
+      {/* Reprint Orders (Single or Bulk) with live client-side channel detection */}
       <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-slate-800">Reprint Single DF Order</span>
-          <span className="text-[10px] text-slate-500">Finds order in {dateStr} TO_PRINT / PRINTED without modifying originals.</span>
+          <span className="text-xs font-semibold text-slate-800">Reprint Orders (Single or Bulk)</span>
+          <span className="text-[10px] text-slate-500">DF · FLEX · FLIPKART — MRP labels are DF-only.</span>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[11px]">
-          <input
-            type="text"
-            placeholder="DF Order ID (e.g. 407-9428990-8498743)"
+        <div className="flex flex-col gap-2 text-[11px]">
+          <textarea
+            rows={Math.min(4, Math.max(1, reprintOrderId.split(/\r?\n/).length))}
+            placeholder="Paste 1 or more Order IDs (comma, tab, or newline separated — e.g. 407-... or OD...)"
             value={reprintOrderId}
             onChange={(e) => setReprintOrderId(e.target.value)}
-            className="flex-1 min-w-[200px] border border-slate-200 rounded-md px-2.5 py-1.5 bg-white text-slate-800"
+            className="w-full border border-slate-200 rounded-md px-2.5 py-1.5 bg-white text-slate-800 font-mono text-[11px] resize-y"
           />
+          {reprintOrderId.trim() && (() => {
+            const seen = new Set<string>();
+            const parsed: string[] = [];
+            for (const tok of reprintOrderId.split(/[,;\t\r\n]+/)) {
+              const t = tok.trim().toUpperCase();
+              if (t && !seen.has(t)) {
+                seen.add(t);
+                parsed.push(t);
+              }
+            }
+            const counts: Record<string, number> = { DF: 0, FLEX: 0, FLIPKART: 0, AMAZON: 0, UNKNOWN: 0 };
+            for (const id of parsed) {
+              if (id.startsWith('OD')) counts.FLIPKART++;
+              else if (/^\d{3}-\d{7}-\d{7}$/.test(id)) counts.AMAZON++;
+              else counts.UNKNOWN++;
+            }
+            return (
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-semibold">
+                  {parsed.length} {parsed.length === 1 ? 'order' : 'orders'}
+                </span>
+                {counts.FLIPKART > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 font-semibold">
+                    {parsed.length === 1 ? 'Detected: FLIPKART' : `${counts.FLIPKART} FLIPKART`}
+                  </span>
+                )}
+                {counts.AMAZON > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-200 font-semibold">
+                    {parsed.length === 1 ? 'Detected: AMAZON (DF/FLEX)' : `${counts.AMAZON} AMAZON (DF/FLEX)`}
+                  </span>
+                )}
+                {counts.UNKNOWN > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                    {counts.UNKNOWN} Other/Suffix
+                  </span>
+                )}
+              </div>
+            );
+          })()}
+          <div className="flex flex-wrap items-center gap-2">
           {([
-            ['small_mrp', 'Small MRP (50×25)'],
-            ['large_mrp', 'Large MRP (A5)'],
             ['shipping_label', 'Shipping Label'],
             ['invoice', 'Invoice'],
+            ['small_mrp', 'Small MRP (50×25) [DF]'],
+            ['large_mrp', 'Large MRP (A5) [DF]'],
           ] as const).map(([key, label]) => (
             <label key={key} className="inline-flex items-center gap-1 text-slate-700 cursor-pointer select-none">
               <input
@@ -900,10 +940,19 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             disabled={reprinting || !reprintOrderId.trim()}
             onClick={async () => {
               if (!session?.access_token) return;
-              const docs = (Object.entries(reprintDocs).filter(([, v]) => v).map(([k]) => k));
+              const docs = Object.entries(reprintDocs).filter(([, v]) => v).map(([k]) => k);
               if (docs.length === 0) {
                 setToast({ kind: 'err', text: 'Select at least one document type.' });
                 return;
+              }
+              const seen = new Set<string>();
+              const order_ids: string[] = [];
+              for (const tok of reprintOrderId.split(/[,;\t\r\n]+/)) {
+                const t = tok.trim().toUpperCase();
+                if (t && !seen.has(t)) {
+                  seen.add(t);
+                  order_ids.push(t);
+                }
               }
               setReprinting(true);
               setToast(null);
@@ -916,9 +965,10 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                   },
                   body: JSON.stringify({
                     action: 'print_queue',
-                    print_action: 'reprint_df_order',
+                    print_action: 'reprint_order',
                     date: dateStr,
-                    order_id: reprintOrderId.trim(),
+                    order_ids,
+                    order_id: order_ids[0] || '',
                     docs,
                     mrp_printer: prefs.mrpPrinter,
                     df_small_label_printer: prefs.mrpPrinter,
@@ -932,7 +982,10 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                 if (!resp.ok || !data?.ok) {
                   setToast({ kind: 'err', text: data?.error || 'Reprint request failed.' });
                 } else {
-                  setToast({ kind: 'ok', text: `Queued reprint (${docs.join(', ')}) for ${reprintOrderId.trim()} on office-pc.` });
+                  setToast({
+                    kind: 'ok',
+                    text: `Queued bulk reprint (${order_ids.length} order${order_ids.length === 1 ? '' : 's'}: ${docs.join(', ')}) on office-pc.`,
+                  });
                   window.setTimeout(loadManifest, 4500);
                 }
               } catch (err) {
@@ -941,11 +994,12 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                 setReprinting(false);
               }
             }}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+            className="ml-auto inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            {reprinting ? 'Queuing…' : 'Print Order'}
+            {reprinting ? 'Queuing…' : 'Print Orders'}
           </button>
+          </div>
         </div>
       </div>
 
