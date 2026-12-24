@@ -50,7 +50,7 @@ from amazon_session_store import (
 )
 from auto_relogin import try_auto_relogin
 from notify_ntfy import send_ntfy_card
-from ops_journal import record_attention, resolve_attention
+from ops_journal import OpsRunJournal, heartbeat, record_attention, resolve_attention, step
 
 IST = timezone(timedelta(hours=5, minutes=30))
 AUDIT_OBJECT_NAME = "portal_oms_audit.json"
@@ -1861,10 +1861,22 @@ def run_portal_oms_audit(
     channels: list[str] | None = None,
     notify: bool = True,
     force_proof: bool = False,
+    run_id: int | None = None,
+    runner_host: str = "",
 ) -> dict[str, Any]:
     """Run independent read-only portal audit across configured channels and upload snapshot."""
     load_office_env()
     sb = _get_supabase_client()
+    jr: OpsRunJournal | None = None
+    if run_id is not None:
+        jr = OpsRunJournal(
+            run_id=int(run_id),
+            job_type="scan",
+            channel="portal_audit",
+            runner_host=str(runner_host or os.getenv("COMPUTERNAME") or "office-pc"),
+        )
+    step(jr, "starting portal audit")
+    heartbeat(jr)
     now_dt = _now_ist()
     date_str = now_dt.strftime("%Y-%m-%d")
     wanted = [c.strip().lower() for c in (channels or ["flex", "df", "flipkart"]) if c.strip()]
@@ -1889,6 +1901,8 @@ def run_portal_oms_audit(
 
     # Load existing portal_oms_audit.json so single-channel audits merge instead of wiping other channels.
     portal_results: dict[str, dict[str, Any]] = {}
+    step(jr, "uploading audit result")
+    heartbeat(jr)
     if sb is not None:
         try:
             raw_prev = sb.storage.from_(BUCKET_NAME).download(AUDIT_OBJECT_NAME)
@@ -1913,18 +1927,28 @@ def run_portal_oms_audit(
                 }
                 continue
             if ch == "flex":
+                step(jr, "auditing Seller Flex")
+                heartbeat(jr)
                 new_res = _audit_sellerflex(p, sb, force_proof=force_proof)
             elif ch == "df":
+                step(jr, "auditing Amazon DF")
+                heartbeat(jr)
                 new_res = _audit_amazon_df(p, sb, force_proof=force_proof)
             elif ch == "flipkart":
+                step(jr, "auditing Flipkart")
+                heartbeat(jr)
                 new_res = _audit_flipkart(p, sb, force_proof=force_proof)
             else:
+                step(jr, f"auditing {ch}")
+                heartbeat(jr)
                 new_res = fns[ch](p)
             # Preserve prior proof_updated_at when proof updates are paused after 4pm IST.
             if not new_res.get("proof_updated_at") and (portal_results.get(ch) or {}).get("proof_updated_at"):
                 new_res["proof_updated_at"] = portal_results[ch]["proof_updated_at"]
             portal_results[ch] = new_res
 
+    step(jr, "comparing portal vs OMS counts")
+    heartbeat(jr)
     mismatches = compare_portal_vs_oms(portal_results, oms_new, emitted_pdf_text=pdf_txt)
     mismatch_chs = {m["channel"] for m in mismatches}
 
@@ -1990,6 +2014,8 @@ def run_portal_oms_audit(
         "oms_new": oms_new,
         "mismatches": mismatches,
     }
+    step(jr, "uploading audit result")
+    heartbeat(jr)
     if sb is not None:
         try:
             sb.storage.from_(BUCKET_NAME).upload(

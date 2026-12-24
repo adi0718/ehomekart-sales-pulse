@@ -542,6 +542,8 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 channels=chs,
                 notify=not bool(params_fast.get("no_notify", False)),
                 force_proof=bool(params_fast.get("force_proof", False)),
+                run_id=run_id,
+                runner_host=host,
             )
             # Immediately rebuild all_orders_cpt.json so CPT Channel Status reflects the fresh portal audit.
             try:
