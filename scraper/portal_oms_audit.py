@@ -1706,7 +1706,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
         _fk_body = pg.evaluate("() => (document.body?.innerText || '')")
         _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or ("why do sellers love selling on flipkart" in _fk_body.lower())
         if _fk_logged_out:
-            relogin_ok, relogin_reason = try_auto_relogin(pg, "flipkart")
+            relogin_ok, relogin_reason = ((pg.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=35000), pg.wait_for_timeout(2500)) and None) or try_auto_relogin(pg, "flipkart")
             if relogin_ok:
                 pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
                 pg.wait_for_timeout(4500)
@@ -1730,7 +1730,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             upcoming = int(m_up.group(1)) if m_up else 0
             _fk_b2 = (pg.evaluate("() => (document.body?.innerText || '')") or "").lower()
             if "why do sellers love selling on flipkart" in _fk_b2 or "14 lakh+" in _fk_b2:
-                _ok, _rsn = try_auto_relogin(pg, "flipkart")
+                _ok, _rsn = ((pg.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=35000), pg.wait_for_timeout(2500)) and None) or try_auto_relogin(pg, "flipkart")
                 if _ok:
                     pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
                     pg.wait_for_timeout(6000)
