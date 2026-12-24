@@ -671,8 +671,8 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
         </div>
       </div>
 
-      {/* Dedicated Label, Invoice & MRP Printer Selectors */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+      {/* Dedicated 2x2 Printer Grid: LABELS, INVOICES, DF SMALL LABEL, DF LARGE LABEL */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {/* Label Printer Card */}
         <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -753,35 +753,16 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
           {showInvoiceAdv && renderAdvancedPanel('invoice')}
         </div>
 
-        {/* MRP Label Printer Card (Amazon DF only) */}
+        {/* DF SMALL LABEL Printer Card (50x25mm, 1-up, TSC DA310 (Copy 2)) */}
         <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/40 p-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
               <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px]">
-                DF MRP
+                DF SMALL LABEL
               </span>
-              <span className="text-slate-500 font-normal">Printer (Small)</span>
+              <span className="text-slate-500 font-normal">Printer</span>
             </div>
-            <div className="inline-flex rounded-md border border-emerald-200 bg-white overflow-hidden text-[10px]">
-              <button
-                type="button"
-                onClick={() => setPrefs((p) => ({ ...p, mrpFormat: 'small' }))}
-                className={`px-1.5 py-0.5 font-semibold cursor-pointer ${
-                  prefs.mrpFormat === 'small' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                50×25
-              </button>
-              <button
-                type="button"
-                onClick={() => setPrefs((p) => ({ ...p, mrpFormat: 'a5' }))}
-                className={`px-1.5 py-0.5 font-semibold cursor-pointer ${
-                  prefs.mrpFormat === 'a5' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                A5 6-up
-              </button>
-            </div>
+            <span className="text-[10px] text-emerald-800 font-medium">50×25mm · 1-up · 100%</span>
           </div>
           <select
             value={prefs.mrpPrinter}
@@ -802,9 +783,62 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
               ))
             )}
           </select>
-          <p className="mt-1 text-[10px] text-slate-500">
-            {prefs.mrpFormat === 'a5' ? 'A5 6-up routes to Invoice printer.' : '50×25mm thermal routes to MRP printer.'}
-          </p>
+          <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500">
+            <span>Portrait · No Scale · Copies: 1 · Simplex</span>
+            <button
+              type="button"
+              onClick={() => setPrefs((p) => ({ ...p, mrpFormat: 'small' }))}
+              className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                prefs.mrpFormat === 'small' ? 'bg-emerald-600 text-white' : 'bg-white border border-emerald-200 text-emerald-800'
+              }`}
+            >
+              {prefs.mrpFormat === 'small' ? 'Active Default' : 'Set Default'}
+            </button>
+          </div>
+        </div>
+
+        {/* DF LARGE LABEL Printer Card (A5 210x148mm, 2x3 6-up) */}
+        <div className="rounded-lg border border-purple-200/80 bg-purple-50/40 p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200 text-[10px]">
+                DF LARGE LABEL
+              </span>
+              <span className="text-slate-500 font-normal">Printer</span>
+            </div>
+            <span className="text-[10px] text-purple-800 font-medium">A5 · 2×3 (6-up) · 100%</span>
+          </div>
+          <select
+            value={prefs.invoicePrinter}
+            onChange={(e) => setPrefs((p) => ({ ...p, invoicePrinter: e.target.value }))}
+            className="mt-1.5 w-full text-xs border border-slate-200 rounded-lg px-2 py-1.5 bg-white text-slate-800"
+          >
+            {printers.length === 0 ? (
+              <option value={prefs.invoicePrinter}>
+                {prefs.invoicePrinter || 'HP LaserJet Pro MFP M126 plus series'}
+              </option>
+            ) : (
+              printers.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.is_label_printer ? '[LBL] ' : ''}
+                  {p.name}
+                  {p.default ? ' (Default)' : ''}
+                </option>
+              ))
+            )}
+          </select>
+          <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500">
+            <span>Landscape · No Scale · Copies: 1 · Simplex</span>
+            <button
+              type="button"
+              onClick={() => setPrefs((p) => ({ ...p, mrpFormat: 'a5' }))}
+              className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                prefs.mrpFormat === 'a5' ? 'bg-purple-600 text-white' : 'bg-white border border-purple-200 text-purple-800'
+              }`}
+            >
+              {prefs.mrpFormat === 'a5' ? 'Active Default' : 'Set Default'}
+            </button>
+          </div>
         </div>
       </div>
 

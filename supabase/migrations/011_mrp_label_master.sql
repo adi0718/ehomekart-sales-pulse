@@ -34,3 +34,6 @@ create policy "authenticated_read_mrp_label_master"
     on public.mrp_label_master
     for select
     using (auth.role() = 'authenticated');
+
+grant all on public.mrp_label_master to service_role;
+grant select on public.mrp_label_master to authenticated;

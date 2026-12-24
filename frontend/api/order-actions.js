@@ -810,7 +810,12 @@ export default async function handler(req, res) {
       const paper = /^[A-Za-z0-9x.-]{1,16}$/.test(String(raw.paper || '').trim())
         ? String(raw.paper).trim()
         : 'auto';
-      return { copies, scaling, orientation, duplex, paper };
+      const offset_x_mm = Math.max(-50, Math.min(50, Number(raw.offset_x_mm) || 0));
+      const offset_y_mm = Math.max(-50, Math.min(50, Number(raw.offset_y_mm) || 0));
+      const layout = ['1-up', '2x3'].includes(String(raw.layout || '').toLowerCase())
+        ? String(raw.layout).toLowerCase()
+        : undefined;
+      return { copies, scaling, orientation, duplex, paper, offset_x_mm, offset_y_mm, ...(layout ? { layout } : {}) };
     };
     if (printAction === 'save_config') {
       const inc = body.config && typeof body.config === 'object' ? body.config : body;
@@ -822,8 +827,33 @@ export default async function handler(req, res) {
         auto_move_printed: inc.auto_move_printed !== false,
         label_printer: cleanPrinter(inc.label_printer) || 'TSC DA310',
         invoice_printer: cleanPrinter(inc.invoice_printer) || 'HP LaserJet Pro MFP M126 plus series',
-        mrp_printer: cleanPrinter(inc.mrp_printer) || 'TSC DA310 (Copy 2)',
-        mrp_format: String(inc.mrp_format || '').toLowerCase() === 'a5' ? 'a5' : 'small',
+        df_small_label_printer: cleanPrinter(inc.df_small_label_printer || inc.mrp_printer) || 'TSC DA310 (Copy 2)',
+        df_large_label_printer: cleanPrinter(inc.df_large_label_printer || inc.invoice_printer) || 'HP LaserJet Pro MFP M126 plus series',
+        df_mrp_mode: ['small', 'large', 'both'].includes(String(inc.df_mrp_mode || inc.mrp_format || '').toLowerCase())
+          ? String(inc.df_mrp_mode || inc.mrp_format).toLowerCase()
+          : 'small',
+        mrp_printer: cleanPrinter(inc.df_small_label_printer || inc.mrp_printer) || 'TSC DA310 (Copy 2)',
+        mrp_format: String(inc.mrp_format || inc.df_mrp_mode || '').toLowerCase() === 'a5' || String(inc.df_mrp_mode || '').toLowerCase() === 'large' ? 'a5' : 'small',
+        df_small_label_settings: cleanSettings(inc.df_small_label_settings) || {
+          paper: '50x25mm',
+          scaling: 'noscale',
+          orientation: 'portrait',
+          duplex: 'simplex',
+          copies: 1,
+          layout: '1-up',
+          offset_x_mm: 0,
+          offset_y_mm: 0,
+        },
+        df_large_label_settings: cleanSettings(inc.df_large_label_settings) || {
+          paper: 'A5',
+          scaling: 'noscale',
+          orientation: 'landscape',
+          duplex: 'simplex',
+          copies: 1,
+          layout: '2x3',
+          offset_x_mm: 0,
+          offset_y_mm: 0,
+        },
         label_settings: cleanSettings(inc.label_settings) || {
           paper: '4x6',
           scaling: 'fit',
@@ -864,10 +894,16 @@ export default async function handler(req, res) {
     const printer = cleanPrinter(body.printer);
     const labelPrinter = cleanPrinter(body.label_printer);
     const invoicePrinter = cleanPrinter(body.invoice_printer);
-    const mrpPrinter = cleanPrinter(body.mrp_printer);
-    const mrpFormat = String(body.mrp_format || '').toLowerCase() === 'a5' ? 'a5' : 'small';
+    const mrpPrinter = cleanPrinter(body.df_small_label_printer || body.mrp_printer);
+    const dfLargeLabelPrinter = cleanPrinter(body.df_large_label_printer);
+    const dfMrpMode = ['small', 'large', 'both'].includes(String(body.df_mrp_mode || body.mrp_format || '').toLowerCase())
+      ? String(body.df_mrp_mode || body.mrp_format).toLowerCase()
+      : 'small';
+    const mrpFormat = String(body.mrp_format || '').toLowerCase() === 'a5' || dfMrpMode === 'large' ? 'a5' : 'small';
     const labelSettings = cleanSettings(body.label_settings);
     const invoiceSettings = cleanSettings(body.invoice_settings);
+    const dfSmallLabelSettings = cleanSettings(body.df_small_label_settings);
+    const dfLargeLabelSettings = cleanSettings(body.df_large_label_settings);
     const autoMovePrinted = body.auto_move_printed !== false;
     if (printAction === 'printer_prefs' && !printer && !labelPrinter && !invoicePrinter && !mrpPrinter) {
       return res.status(400).json({ error: 'Select a printer first.' });
@@ -897,10 +933,14 @@ export default async function handler(req, res) {
         printer,
         ...(labelPrinter ? { label_printer: labelPrinter } : {}),
         ...(invoicePrinter ? { invoice_printer: invoicePrinter } : {}),
-        ...(mrpPrinter ? { mrp_printer: mrpPrinter } : {}),
+        ...(mrpPrinter ? { mrp_printer: mrpPrinter, df_small_label_printer: mrpPrinter } : {}),
+        ...(dfLargeLabelPrinter ? { df_large_label_printer: dfLargeLabelPrinter } : {}),
+        df_mrp_mode: dfMrpMode,
         mrp_format: mrpFormat,
         ...(labelSettings ? { label_settings: labelSettings } : {}),
         ...(invoiceSettings ? { invoice_settings: invoiceSettings } : {}),
+        ...(dfSmallLabelSettings ? { df_small_label_settings: dfSmallLabelSettings } : {}),
+        ...(dfLargeLabelSettings ? { df_large_label_settings: dfLargeLabelSettings } : {}),
         auto_move_printed: autoMovePrinted,
         ...mrpExtra,
       },

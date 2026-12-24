@@ -730,6 +730,28 @@ def open_printer_preferences(printer_name: str) -> dict[str, Any]:
 
 DEFAULT_LABEL_PRINTER = "TSC DA310"
 DEFAULT_INVOICE_PRINTER = "HP LaserJet Pro MFP M126 plus series"
+DEFAULT_DF_SMALL_LABEL_PRINTER = "TSC DA310 (Copy 2)"
+DEFAULT_DF_LARGE_LABEL_PRINTER = "HP LaserJet Pro MFP M126 plus series"
+DEFAULT_DF_SMALL_LABEL_SETTINGS: dict[str, Any] = {
+    "paper": "50x25mm",
+    "scaling": "noscale",
+    "orientation": "portrait",
+    "duplex": "simplex",
+    "copies": 1,
+    "layout": "1-up",
+    "offset_x_mm": 0,
+    "offset_y_mm": 0,
+}
+DEFAULT_DF_LARGE_LABEL_SETTINGS: dict[str, Any] = {
+    "paper": "A5",
+    "scaling": "noscale",
+    "orientation": "landscape",
+    "duplex": "simplex",
+    "copies": 1,
+    "layout": "2x3",
+    "offset_x_mm": 0,
+    "offset_y_mm": 0,
+}
 DEFAULT_LABEL_SETTINGS: dict[str, Any] = {
     "paper": "4x6",
     "scaling": "fit",
@@ -872,8 +894,12 @@ def print_items_on_pc(
     label_printer: str = "",
     invoice_printer: str = "",
     mrp_printer: str = "",
+    df_small_label_printer: str = "",
+    df_large_label_printer: str = "",
     label_settings: dict[str, Any] | None = None,
     invoice_settings: dict[str, Any] | None = None,
+    df_small_label_settings: dict[str, Any] | None = None,
+    df_large_label_settings: dict[str, Any] | None = None,
     auto_move_printed: bool = True,
 ) -> dict[str, Any]:
     """
@@ -899,8 +925,11 @@ def print_items_on_pc(
     eff_invoice_printer = (invoice_printer or "").strip() or (
         DEFAULT_INVOICE_PRINTER if DEFAULT_INVOICE_PRINTER in valid_names else fallback
     )
-    eff_mrp_printer = (mrp_printer or "").strip() or (
-        "TSC DA310 (Copy 2)" if "TSC DA310 (Copy 2)" in valid_names else eff_label_printer
+    eff_mrp_printer = (df_small_label_printer or mrp_printer or "").strip() or (
+        DEFAULT_DF_SMALL_LABEL_PRINTER if DEFAULT_DF_SMALL_LABEL_PRINTER in valid_names else eff_label_printer
+    )
+    eff_df_large_printer = (df_large_label_printer or "").strip() or (
+        DEFAULT_DF_LARGE_LABEL_PRINTER if DEFAULT_DF_LARGE_LABEL_PRINTER in valid_names else eff_invoice_printer
     )
 
     def _pick_printer(preferred: str, kind: str) -> str:
@@ -926,15 +955,15 @@ def print_items_on_pc(
             continue
         meta = _parse_pdf_filename(sp.name)
         kind = meta["kind"]
-        if kind in ("invoices", "mrp_a5"):
+        if kind == "invoices":
             target_printer = _pick_printer(eff_invoice_printer, "invoice")
             opts = {**DEFAULT_INVOICE_SETTINGS, **(invoice_settings if isinstance(invoice_settings, dict) else {})}
-            if kind == "mrp_a5":
-                opts["paper"] = "A5"
-                opts["orientation"] = "landscape"
+        elif kind == "mrp_a5":
+            target_printer = _pick_printer(eff_df_large_printer, "df_large_label")
+            opts = {**DEFAULT_DF_LARGE_LABEL_SETTINGS, **(df_large_label_settings if isinstance(df_large_label_settings, dict) else {})}
         elif kind == "mrp_small":
-            target_printer = _pick_printer(eff_mrp_printer, "mrp")
-            opts = {**DEFAULT_LABEL_SETTINGS, "paper": "50x25mm", "scaling": "noscale", "orientation": "auto"}
+            target_printer = _pick_printer(eff_mrp_printer, "df_small_label")
+            opts = {**DEFAULT_DF_SMALL_LABEL_SETTINGS, **(df_small_label_settings if isinstance(df_small_label_settings, dict) else {})}
         else:
             target_printer = _pick_printer(eff_label_printer, "label")
             opts = {**DEFAULT_LABEL_SETTINGS, **(label_settings if isinstance(label_settings, dict) else {})}
