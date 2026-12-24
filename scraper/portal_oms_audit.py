@@ -1733,6 +1733,10 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             _fk_b2 = (pg.evaluate("() => (document.body?.innerText || '')") or "").lower()
             if "why do sellers love selling on flipkart" in _fk_b2 or "14 lakh+" in _fk_b2:
                 _ok, _rsn = ((pg.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=35000), pg.wait_for_timeout(2500)) and None) or try_auto_relogin(pg, "flipkart")
+        if not _ok:
+            out["status"] = "login_required"
+            out["note"] = f"fk_marketing_page relogin={_rsn}"
+            return out
                 if _ok:
                     pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
                     pg.wait_for_timeout(6000)
