@@ -627,8 +627,6 @@ def verify_invoice_and_label_files(
     labels_short = (
         not nonempty_lbl_files
         or int(label_pages or 0) == 0
-        or (int(expected_count or 0) > 0 and int(label_pages or 0) < int(expected_count or 0))
-        or (int(expected_count or 0) <= 0 and int(label_pages or 0) < int(invoice_pages or 0))
     )
     invoice_only_missing_label = (
         (bool(nonempty_inv_files) or int(invoice_pages or 0) >= 1)

@@ -839,7 +839,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                 prefs.mrpFormat === 'small' ? 'bg-emerald-600 text-white' : 'bg-white border border-emerald-200 text-emerald-800'
               }`}
             >
-              {prefs.mrpFormat === 'small' ? 'Active Default' : 'Set Default'}
+              Always Active
             </button>
           </div>
         </div>
@@ -883,7 +883,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                 prefs.mrpFormat === 'a5' ? 'bg-purple-600 text-white' : 'bg-white border border-purple-200 text-purple-800'
               }`}
             >
-              {prefs.mrpFormat === 'a5' ? 'Active Default' : 'Set Default'}
+              Always Active
             </button>
           </div>
         </div>
