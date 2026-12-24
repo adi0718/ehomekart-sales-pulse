@@ -760,6 +760,96 @@ class TestReconcileAndFkCutoff(unittest.TestCase):
         still_open = {r["id"] for r in attn if r["status"] == "open"}
         self.assertEqual(still_open, {4, 5, 6})
 
+    def test_reconcile_false_positive_runs_flips_only_complete_docs(self) -> None:
+        import ops_journal as oj
+
+        class _FakeResp:
+            def __init__(self, data):
+                self.data = data
+
+        class _FakeQuery:
+            def __init__(self, store, name):
+                self._store = store
+                self._name = name
+                self._mode = "select"
+                self._payload = None
+                self._filters = {}
+
+            def select(self, *_a, **_kw):
+                self._mode = "select"
+                return self
+
+            def update(self, payload):
+                self._mode = "update"
+                self._payload = payload
+                return self
+
+            def in_(self, col, vals):
+                self._filters[col] = set(vals)
+                return self
+
+            def eq(self, col, val):
+                self._filters[col] = {val}
+                return self
+
+            def order(self, *_a, **_kw):
+                return self
+
+            def limit(self, *_a, **_kw):
+                return self
+
+            def execute(self):
+                if self._mode == "select":
+                    rows = list(self._store[self._name])
+                    for col, allowed in self._filters.items():
+                        rows = [r for r in rows if r.get(col) in allowed]
+                    return _FakeResp(rows)
+                if self._mode == "update":
+                    updated = []
+                    for r in self._store[self._name]:
+                        if all(r.get(col) in allowed for col, allowed in self._filters.items()):
+                            r.update(self._payload)
+                            updated.append(r)
+                    return _FakeResp(updated)
+                return _FakeResp([])
+
+        class _FakeClient:
+            def __init__(self, runs, jobs):
+                self.store = {"ops_runs": runs, "ops_jobs": jobs}
+
+            def table(self, name):
+                return _FakeQuery(self.store, name)
+
+        runs = [
+            {
+                "id": 1604, "job_id": 29196, "channel": "df", "status": "error",
+                "current_step": "label mismatch",
+                "error_summary": "invoice_only_missing_label: 4 inv / 4 lbl (expected 4) TO_PRINT (+4 lbl/+4 inv): DF_1404_Labels4_B13.pdf",
+                "progress_json": {},
+            },
+            {
+                "id": 1700, "job_id": 29999, "channel": "df", "status": "error",
+                "current_step": "label mismatch",
+                "error_summary": "invoice_only_missing_label: 1 inv / 0 lbl (expected 1)",
+                "progress_json": {},
+            },
+        ]
+        jobs = [
+            {"id": 29196, "status": "error", "params": {}},
+            {"id": 29999, "status": "error", "params": {}},
+        ]
+        fc = _FakeClient(runs, jobs)
+        out = oj.reconcile_false_positive_runs(client=fc)
+        self.assertEqual([x["run_id"] for x in out], [1604])
+        self.assertEqual(runs[0]["status"], "ok")
+        self.assertEqual(runs[0]["error_summary"], "")
+        self.assertIn("invoice_only_missing_label", runs[0]["progress_json"]["orig_error_summary"])
+        self.assertEqual(jobs[0]["status"], "ok")
+        self.assertEqual(jobs[0]["params"]["resolved_by_job_id"], 29196)
+        # True missing-label error must stay error
+        self.assertEqual(runs[1]["status"], "error")
+        self.assertEqual(jobs[1]["status"], "error")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -769,6 +769,103 @@ def reconcile_open_attention(
         return []
 
 
+def reconcile_false_positive_runs(
+    *,
+    client: Any = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Idempotent sweep: flip false-positive complete-docs invoice_only_missing_label ops_runs/ops_jobs from error/partial to ok (Fixed)."""
+    sb = client or _get_client()
+    if sb is None:
+        return []
+    reconciled: list[dict[str, Any]] = []
+    try:
+        runs = (
+            sb.table("ops_runs")
+            .select("id,job_id,channel,status,current_step,error_summary,progress_json")
+            .in_("status", ["error", "partial"])
+            .order("id", desc=True)
+            .limit(limit)
+            .execute()
+            .data
+            or []
+        )
+        if not runs:
+            return []
+
+        now_utc_iso = datetime.now(timezone.utc).isoformat()
+        for r in runs:
+            rid = r.get("id")
+            if not rid:
+                continue
+            err_sum = str(r.get("error_summary") or "")
+            if not _is_false_positive_complete_docs(err_sum):
+                continue
+            # Safety guard: NEVER flip real auth/captcha/session or awb_mismatch failures.
+            err_l = err_sum.lower()
+            if any(tok in err_l for tok in ("session expired", "auth_failed", "captcha", "awb_mismatch")):
+                continue
+
+            prog = dict(r.get("progress_json") or {}) if isinstance(r.get("progress_json"), dict) else {}
+            if not prog.get("orig_error_summary"):
+                prog["orig_error_summary"] = err_sum
+            prog["auto_reconciled"] = True
+            prog["reconciled_reason"] = "shippingzpl_false_positive"
+            prog["reconciled_at"] = now_utc_iso
+
+            sb.table("ops_runs").update(
+                {
+                    "status": "ok",
+                    "current_step": "auto-reconciled (complete docs)",
+                    "error_summary": "",
+                    "progress_json": prog,
+                }
+            ).eq("id", rid).in_("status", ["error", "partial"]).execute()
+
+            jid = r.get("job_id")
+            if jid:
+                try:
+                    jrows = (
+                        sb.table("ops_jobs")
+                        .select("id,status,params")
+                        .eq("id", jid)
+                        .limit(1)
+                        .execute()
+                        .data
+                        or []
+                    )
+                    if jrows:
+                        jrow = jrows[0]
+                        if str(jrow.get("status") or "") in ("error", "partial"):
+                            jparams = dict(jrow.get("params") or {}) if isinstance(jrow.get("params"), dict) else {}
+                            if not jparams.get("orig_error_summary"):
+                                jparams["orig_error_summary"] = err_sum
+                            jparams["resolved_by_job_id"] = int(jid)
+                            jparams["resolved_at"] = now_utc_iso
+                            jparams["reconciled_reason"] = "shippingzpl_false_positive"
+                            sb.table("ops_jobs").update(
+                                {
+                                    "status": "ok",
+                                    "params": jparams,
+                                }
+                            ).eq("id", jid).in_("status", ["error", "partial"]).execute()
+                except Exception as j_exc:
+                    _warn_db_error("reconcile_false_positive_runs.ops_jobs", j_exc)
+
+            reconciled.append(
+                {
+                    "run_id": int(rid),
+                    "job_id": int(jid) if jid else None,
+                    "channel": str(r.get("channel") or ""),
+                    "orig_error_summary": err_sum,
+                }
+            )
+        return reconciled
+    except Exception as exc:
+        _warn_db_error("reconcile_false_positive_runs", exc)
+        return []
+
+
 def promote_stale_retrying(
     *,
     soft_minutes: int = 10,

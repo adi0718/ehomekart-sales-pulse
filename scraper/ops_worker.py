@@ -816,11 +816,15 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 except Exception:
                     pass
             try:
-                from ops_journal import reconcile_open_attention
+                from ops_journal import reconcile_open_attention, reconcile_false_positive_runs
                 rec_rows = reconcile_open_attention(client=client)
-                if rec_rows:
+                fp_rows = reconcile_false_positive_runs(client=client)
+                if rec_rows or fp_rows:
                     with _LOG_LOCK:
-                        print(f"[ops_worker:{host}] auto-reconciled {len(rec_rows)} stale attention alert(s).", flush=True)
+                        print(
+                            f"[ops_worker:{host}] auto-reconciled {len(rec_rows)} attention + {len(fp_rows)} false-positive run(s).",
+                            flush=True,
+                        )
             except Exception as _rec_exc:
                 with _LOG_LOCK:
                     print(f"[ops_worker:{host}] reconcile_open_attention skipped ({_rec_exc})", flush=True)
@@ -1902,11 +1906,15 @@ def _lane_worker_loop(
                     with _LOG_LOCK:
                         print(f"[ops_worker:{host}] promote_stale_retrying skipped ({p_exc})", flush=True)
                 try:
-                    from ops_journal import reconcile_open_attention
+                    from ops_journal import reconcile_open_attention, reconcile_false_positive_runs
                     rec_rows = reconcile_open_attention(client=client)
-                    if rec_rows:
+                    fp_rows = reconcile_false_positive_runs(client=client)
+                    if rec_rows or fp_rows:
                         with _LOG_LOCK:
-                            print(f"[ops_worker:{host}] reconcile_open_attention closed {len(rec_rows)} alert(s).", flush=True)
+                            print(
+                                f"[ops_worker:{host}] reconcile closed {len(rec_rows)} alert(s) + {len(fp_rows)} false-positive run(s).",
+                                flush=True,
+                            )
                 except Exception as r_exc:
                     with _LOG_LOCK:
                         print(f"[ops_worker:{host}] reconcile_open_attention skipped ({r_exc})", flush=True)
