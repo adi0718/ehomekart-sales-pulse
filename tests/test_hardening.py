@@ -444,6 +444,22 @@ class TestUrgentDocAndWrongPageGuards(unittest.TestCase):
             self.assertFalse(df_inv_only["ok"])
             self.assertTrue(df_inv_only["invoice_only_missing_label"])
 
+    def test_should_emit_error_ntfy_gates_transient_vs_real_failures(self) -> None:
+        import oms_process_orders as opo
+
+        # Settled OK / auto-reconciled / silent retry must NOT emit error ntfy
+        self.assertFalse(opo.should_emit_error_ntfy(is_ok=True))
+        self.assertFalse(opo.should_emit_error_ntfy(is_ok=False, auto_reconciled=True))
+        self.assertFalse(opo.should_emit_error_ntfy(is_ok=False, silent_retry=True))
+
+        # Real failures must ALWAYS emit error ntfy even if auto_reconciled/silent_retry were set
+        self.assertTrue(opo.should_emit_error_ntfy(is_ok=False, silent_retry=True, invoice_only_missing_label=True))
+        self.assertTrue(opo.should_emit_error_ntfy(is_ok=False, auto_reconciled=True, auth_or_captcha=True))
+        self.assertTrue(opo.should_emit_error_ntfy(is_ok=False, silent_retry=True, awb_mismatch=True))
+        self.assertTrue(opo.should_emit_error_ntfy(is_ok=False, auto_reconciled=True, zero_docs_post_reconcile=True))
+        # Unsuppressed failure alerts normally
+        self.assertTrue(opo.should_emit_error_ntfy(is_ok=False))
+
     def test_df_tour_popup_and_account_switcher_recovery(self) -> None:
         import portal_oms_audit as poa
         from unittest.mock import MagicMock

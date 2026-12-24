@@ -436,6 +436,26 @@ def _extract_ids_in_pdf(
         return False, set(), set()
 
 
+def should_emit_error_ntfy(
+    *,
+    is_ok: bool,
+    silent_retry: bool = False,
+    auto_reconciled: bool = False,
+    invoice_only_missing_label: bool = False,
+    auth_or_captcha: bool = False,
+    awb_mismatch: bool = False,
+    zero_docs_post_reconcile: bool = False,
+) -> bool:
+    """Gate ntfy error notifications on final settled state; always alert on real failures."""
+    if is_ok:
+        return False
+    if invoice_only_missing_label or auth_or_captcha or awb_mismatch or zero_docs_post_reconcile:
+        return True
+    if silent_retry or auto_reconciled:
+        return False
+    return True
+
+
 def verify_invoice_and_label_files(
     saved_files: list[Path],
     expected_count: int,
@@ -2991,10 +3011,10 @@ def _process_batch_id_impl(
     batch_inv_only = bool(audit_result.get("invoice_only_missing_label"))
     if batch_can_auto_resolve and not batch_inv_only:
         resolve_attention(channel=att_ch, kinds=("missed_slot", "worker_error"), resolved_by="auto_resolved")
-        resolve_kinds: tuple[str, ...] = ("label_mismatch", "dispatch_pending")
+        resolve_kinds: tuple[str, ...] = ("label_mismatch", "dispatch_pending", "pack_failed")
         if not has_partial:
             resolve_kinds = resolve_kinds + ("stuck_new",)
-        resolve_attention(channel=att_ch, kinds=resolve_kinds, batch_id=batch_name, resolved_by="auto_resolved")
+        resolve_attention(channel=att_ch, kinds=resolve_kinds, batch_id=batch_name, resolved_by="auto_reconciled")
         resolve_attention(channel="omsguru", kinds=("session_expired",), resolved_by="auto_resolved")
     elif not ok_batch or batch_inv_only:
         if docs_batch_ok and not batch_inv_only and not b_ver["do_not_ship_order_ids"] and not batch_awb_mismatches:
@@ -3044,7 +3064,16 @@ def _process_batch_id_impl(
     try:
         from notify_ntfy import send_ntfy_card
 
-        if not suppress_batch_ntfy:
+        if not should_emit_error_ntfy(
+            is_ok=bool(audit_result.get("ok")) and not batch_awb_mismatches,
+            silent_retry=suppress_batch_ntfy,
+            auto_reconciled=bool(batch_can_auto_resolve and not batch_inv_only),
+            invoice_only_missing_label=batch_inv_only,
+            awb_mismatch=bool(batch_awb_mismatches),
+            zero_docs_post_reconcile=(int(audit_result.get("label_pages", 0) or 0) == 0 and int(audit_result.get("invoice_pages", 0) or 0) == 0),
+        ) and not (bool(audit_result.get("ok")) and not batch_awb_mismatches):
+            pass
+        elif not suppress_batch_ntfy:
             rows = [
                 ("Batch ID", channel_label, batch_name),
                 ("Post Status", "OMSGuru", post_status or "Submitted"),
@@ -3309,6 +3338,12 @@ def main() -> None:
                                             print(
                                                 f"[OUTAGE_BREAKER] Fresh re-check shows batch {b.get('batch_id')} progressed ({recheck_st}); not counting as 0-move.",
                                                 flush=True,
+                                            )
+                                            resolve_attention(
+                                                channel="flex",
+                                                kinds=("missed_slot", "worker_error", "label_mismatch", "dispatch_pending", "pack_failed"),
+                                                batch_id=str(b.get("batch_id") or ""),
+                                                resolved_by="auto_reconciled",
                                             )
                                             consecutive_clean_zero = 0
                                             continue
