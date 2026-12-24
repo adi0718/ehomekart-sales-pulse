@@ -242,30 +242,94 @@ def clear_post_login_interstitials(
         acted = False
 
         # Step 1: Finish the entire multi-step onboarding tour modal before touching elements behind it.
-        for _step in range(6):
-            if "navigating your accounts" not in low and "take the tour" not in low:
+        # Vendor Central uses Amazon Katal web components (kat-button/kat-modal with shadow DOM).
+        for _step in range(8):
+            if not any(
+                tok in low
+                for tok in (
+                    "see more of your business",
+                    "navigating your accounts",
+                    "step 1 of 3",
+                    "step 2 of 3",
+                    "step 3 of 3",
+                    "take the tour",
+                )
+            ):
                 break
             clicked_tour = False
-            for sel in (
-                "button:has-text('Done')",
-                "button:has-text('Finish')",
-                "button:has-text('Got it')",
-                "button:has-text('Skip')",
-                "button:has-text('Next')",
-                "button[aria-label='Close']",
-                "[aria-label*='close' i]",
-                "button:has-text('×')",
-            ):
+            tour_labels = ("Done", "Finish", "Got it", "Skip", "Next", "Close")
+            for lbl in tour_labels:
+                for sel in (
+                    f"kat-button[label='{lbl}' i]",
+                    f"button:has-text('{lbl}')",
+                    f"[role='button']:has-text('{lbl}')",
+                    f"button[aria-label='{lbl}' i]",
+                ):
+                    try:
+                        btn = page.locator(sel).first
+                        if btn.count() > 0 and btn.is_visible():
+                            btn.click(force=True, timeout=3000)
+                            page.wait_for_timeout(900)
+                            acted = True
+                            clicked_tour = True
+                            break
+                    except Exception:
+                        continue
+                if clicked_tour:
+                    break
                 try:
-                    btn = page.locator(sel).first
-                    if btn.count() > 0 and btn.is_visible():
-                        btn.click(force=True, timeout=3000)
+                    tbtn = page.get_by_text(lbl, exact=True).first
+                    if tbtn.count() > 0 and tbtn.is_visible():
+                        tbtn.click(force=True, timeout=3000)
                         page.wait_for_timeout(900)
                         acted = True
                         clicked_tour = True
                         break
                 except Exception:
                     continue
+            if not clicked_tour:
+                try:
+                    js_clicked = bool(
+                        page.evaluate(
+                            """(labels) => {
+                                const want = new Set(labels.map(s => s.toLowerCase()));
+                                function walk(root) {
+                                    if (!root) return null;
+                                    const els = root.querySelectorAll('kat-button, button, [role="button"], a');
+                                    for (const el of els) {
+                                        const lbl = (el.getAttribute('label') || el.getAttribute('aria-label') || el.textContent || '').trim().toLowerCase();
+                                        if (want.has(lbl)) {
+                                            const r = el.getBoundingClientRect();
+                                            if (r.width > 0 && r.height > 0) {
+                                                el.click();
+                                                return lbl;
+                                            }
+                                        }
+                                        if (el.shadowRoot) {
+                                            const hit = walk(el.shadowRoot);
+                                            if (hit) return hit;
+                                        }
+                                    }
+                                    const all = root.querySelectorAll('*');
+                                    for (const el of all) {
+                                        if (el.shadowRoot) {
+                                            const hit = walk(el.shadowRoot);
+                                            if (hit) return hit;
+                                        }
+                                    }
+                                    return null;
+                                }
+                                return walk(document);
+                            }""",
+                            list(tour_labels),
+                        )
+                    )
+                    if js_clicked:
+                        page.wait_for_timeout(900)
+                        acted = True
+                        clicked_tour = True
+                except Exception:
+                    pass
             if not clicked_tour:
                 break
             try:
@@ -305,6 +369,7 @@ def clear_post_login_interstitials(
             # Click the confirmation 'Select account' button if present
             if picked_acct:
                 for confirm_sel in (
+                    "kat-button[label='Select account' i]",
                     "button:has-text('Select account')",
                     "[role='button']:has-text('Select account')",
                     "input[type='submit'][value*='Select account' i]",
