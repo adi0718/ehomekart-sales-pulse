@@ -580,6 +580,45 @@ def _upload_proof_screenshot(
         return ""
 
 
+def _select_df_due_filter(pg, label):
+    try:
+        for el in pg.locator("select").all():
+            for idx, txt in enumerate(el.locator("option").all_inner_texts()):
+                if re.search(rf"^\s*{re.escape(label)}\s*$", txt, re.I):
+                    el.select_option(index=idx, timeout=4000); pg.wait_for_timeout(2500); return True
+        dd = pg.locator("button:has-text('Today'),button:has-text('Tomorrow'),button:has-text('All')").first
+        if dd.count() > 0 and dd.is_visible():
+            dd.click(timeout=4000); pg.wait_for_timeout(500)
+            opt = pg.locator(f"[role='option']:has-text('{label}'),li:has-text('{label}')").first
+            if opt.count() > 0 and opt.is_visible():
+                opt.click(timeout=4000); pg.wait_for_timeout(2500); return True
+    except Exception: pass
+    return False
+
+def _upload_df_stacked_proof(sb, pg, force=False):
+    if sb is None: return ""
+    try:
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+        shots = [("TODAY", pg.screenshot(type="jpeg", quality=85, timeout=15000))]
+        for lbl in ("Tomorrow", "All"):
+            if _select_df_due_filter(pg, lbl):
+                shots.append((lbl.upper(), pg.screenshot(type="jpeg", quality=85, timeout=15000)))
+        _select_df_due_filter(pg, "Today")
+        imgs = [(l, Image.open(BytesIO(b)).convert("RGB")) for l, b in shots]
+        w, bh = max(im.width for _, im in imgs), 34
+        c = Image.new("RGB", (w, sum(im.height + bh for _, im in imgs)), (255, 255, 255))
+        d, y = ImageDraw.Draw(c), 0
+        for l, im in imgs:
+            d.rectangle([(0, y), (w, y + bh)], fill=(25, 35, 52)); d.text((14, y + 10), f"DF - {l}", fill=(255, 255, 255))
+            y += bh; c.paste(im, (0, y)); y += im.height
+        buf = BytesIO(); c.save(buf, format="JPEG", quality=82)
+        sb.storage.from_(BUCKET_NAME).upload("portal_proof_df.jpg", buf.getvalue(), {"content-type": "image/jpeg", "x-upsert": "true"})
+        return _now_ist().isoformat()
+    except Exception as exc:
+        print(f"[portal_oms_audit] stacked DF proof fallback ({exc})", flush=True)
+        return _upload_proof_screenshot(sb, "df", pg, clip_mode="df", force=force)
+
 def _parse_flex_today_slots(pg: Any) -> list[dict[str, Any]]:
     """Parse Seller Flex 'Your orders for today' table rows into structured slot dicts."""
     try:
@@ -1303,7 +1342,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         for oid in oids[:50]:
             order_status_map.setdefault(oid, "New")
 
-        proof_ts = _upload_proof_screenshot(sb, "df", pg, clip_mode="df", force=force_proof)
+        proof_ts = _upload_df_stacked_proof(sb, pg, force=force_proof)
 
         # Scrape Shipped orders AFTER proof screenshot using Vendor Central DF's real filter checkboxes:
         # uncheck "Unshipped", check "Shipped", and set page size to 100 so today's shipped orders fit on 1 page.
