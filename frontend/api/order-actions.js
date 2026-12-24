@@ -108,11 +108,20 @@ function mergeConfig(stored, split = {}) {
   return base;
 }
 
+function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const signal =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+  return fetch(url, signal ? { ...options, signal } : options);
+}
+
 async function loadOpsSchedules(supabaseUrl, serviceKey) {
   try {
-    const resp = await fetch(
+    const resp = await fetchWithTimeout(
       `${supabaseUrl}/rest/v1/ops_schedule?select=channel,enabled,time_slots,date_filter,updated_by,updated_at`,
-      { headers: sbHeaders(serviceKey), cache: 'no-store' }
+      { headers: sbHeaders(serviceKey), cache: 'no-store' },
+      8000
     );
     if (!resp.ok) return null;
     const rows = await resp.json().catch(() => null);
@@ -394,9 +403,10 @@ function sbHeaders(serviceKey, extra = {}) {
 
 async function getWorkerStatus(supabaseUrl, serviceKey) {
   try {
-    const resp = await fetch(
+    const resp = await fetchWithTimeout(
       `${supabaseUrl}/rest/v1/ops_workers?select=host,last_heartbeat_at,active_job_id,status,meta_json&order=host.asc`,
-      { headers: sbHeaders(serviceKey), cache: 'no-store' }
+      { headers: sbHeaders(serviceKey), cache: 'no-store' },
+      8000
     );
     if (!resp.ok) return { tableReady: false, workers: [], online: [] };
     const rows = await resp.json().catch(() => []);

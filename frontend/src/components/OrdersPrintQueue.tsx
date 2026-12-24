@@ -210,14 +210,21 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
   const loadManifest = useCallback(async () => {
     if (!session?.access_token) return;
     setLoading(true);
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 12000);
     try {
       const resp = await fetch(
         `/api/order-actions?print_queue=1&date=${encodeURIComponent(dateStr)}`,
         {
           headers: { Authorization: `Bearer ${session.access_token}` },
           cache: 'no-store',
+          signal: ctrl.signal,
         }
       );
+      if (resp.status === 504) {
+        setToast({ kind: 'err', text: 'Supabase DB timing out (504) — retrying automatically.' });
+        return;
+      }
       if (!resp.ok) return;
       const data = await resp.json();
       const m = (data?.manifest || null) as PrintQueueManifest | null;
@@ -271,6 +278,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
     } catch {
       // ignore transient network errors on background poll
     } finally {
+      window.clearTimeout(timer);
       setLoading(false);
     }
   }, [dateStr, onCountChange, session?.access_token, todayIst]);
