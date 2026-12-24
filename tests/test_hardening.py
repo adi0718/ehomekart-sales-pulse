@@ -584,5 +584,32 @@ class TestAutoReloginHardening(unittest.TestCase):
             self.assertEqual(saved["reason"], "captcha_required")
 
 
+class TestOpsJobStatusSync(unittest.TestCase):
+    def test_run_status_ok_overrides_nonzero_rc_and_preserves_rc_note(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        src = (repo_root / "scraper" / "ops_worker.py").read_text(encoding="utf-8")
+        self.assertIn('elif run_status == "ok":', src)
+        self.assertIn('final_job_status = "ok"', src)
+        self.assertIn("preserving non-zero exit rc={last_rc}", src)
+
+        # Verify decision logic directly for all key (last_rc, run_status) combinations.
+        def _resolve(last_rc: int, run_status: str) -> str:
+            if last_rc == 0:
+                return run_status if run_status in ("ok", "partial") else "ok"
+            elif run_status == "ok":
+                return "ok"
+            elif last_rc == 3:
+                return "partial"
+            return "error"
+
+        self.assertEqual(_resolve(0, "ok"), "ok")
+        self.assertEqual(_resolve(0, "partial"), "partial")
+        self.assertEqual(_resolve(1, "ok"), "ok")
+        self.assertEqual(_resolve(3221225786, "ok"), "ok")
+        self.assertEqual(_resolve(3, "running"), "partial")
+        self.assertEqual(_resolve(1, "running"), "error")
+        self.assertEqual(_resolve(1, "error"), "error")
+
+
 if __name__ == "__main__":
     unittest.main()

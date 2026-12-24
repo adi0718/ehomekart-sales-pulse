@@ -729,6 +729,13 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
 
         if last_rc == 0:
             final_job_status = run_status if run_status in ("ok", "partial") else "ok"
+        elif run_status == "ok":
+            # Keep ops_jobs in sync when ops_runs already finished cleanly as 'ok'
+            # (e.g. transient/cleanup non-zero exit after finish_run).
+            final_job_status = "ok"
+            rc_note = f"[ops_worker:{host}] run #{run_id} finished ok in ops_runs; preserving non-zero exit rc={last_rc}"
+            print(rc_note, flush=True)
+            tail_str = (tail_str + "\n" + rc_note)[-4000:]
         elif last_rc == 3:
             final_job_status = "partial"
         else:
