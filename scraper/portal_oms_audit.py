@@ -1191,6 +1191,8 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
         )
         # Fetch live per-order statuses from Seller Flex 'All orders' + active picklists API
         flex_status_map, flex_map_note = _extract_flex_all_orders_status_map(pg) if ready else ({}, "skip")
+        if "Why do sellers love" in (pg.content() or ""):
+            out["status"] = "login_required"; out["note"] = "Marketing page"
         out["status"] = "ok"
         out["slots"] = slots
         out["unshipped_count"] = new_cnt + asgn_cnt
