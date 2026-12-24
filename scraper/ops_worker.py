@@ -1703,6 +1703,10 @@ def _planner_loop(host: str) -> None:
                 sync_print_queue_manifest(force=False)
                 from mrp_labels import retry_pending_excel_syncs
                 retry_pending_excel_syncs()
+                from print_queue import auto_resolve_missing_mrp_alerts
+                mrp_w = auto_resolve_missing_mrp_alerts()
+                if mrp_w.get("resolved"):
+                    print(f"[planner:{host}] mrp_watcher auto-resolved {mrp_w['resolved']} alert(s): {mrp_w.get('generated_files')}", flush=True)
                 now_ist_pq = datetime.now(IST)
                 if now_ist_pq.hour >= 16:
                     tmr_str_pq = (now_ist_pq + timedelta(days=1)).strftime("%Y-%m-%d")

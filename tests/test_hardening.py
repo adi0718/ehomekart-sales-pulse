@@ -999,6 +999,140 @@ class TestMrpLabels(unittest.TestCase):
         self.assertEqual(m_a5["kind"], "mrp_a5")
         self.assertEqual(m_a5["declared_pages"], 6)
 
+    def test_auto_resolve_watcher_no_alerts_skips_excel(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import print_queue as pq
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch("mrp_labels.load_mrp_master_map") as mock_load:
+                res = pq.auto_resolve_missing_mrp_alerts(
+                    "2026-12-24", root_dir=root, include_supabase=False, sync_manifest=False
+                )
+                self.assertTrue(res["skipped"])
+                self.assertEqual(res["reason"], "no_open_alerts")
+                mock_load.assert_not_called()
+
+    def test_auto_resolve_watcher_unchanged_and_partial_and_no_double_print(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import mrp_labels as ml
+        import print_queue as pq
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            xls = root / "LABEL SHEET - RKW.xls"
+            xls.write_bytes(b"v1")
+            pq._MRP_WATCHER_LAST_SIG.clear()
+
+            ml.save_missing_mrp_alerts(
+                "2026-12-24",
+                [
+                    {"batch_id": "12", "order_id": "404-1", "asin": "B0FOUND001", "qty": 2, "mrp_format": "small"},
+                    {"batch_id": "12", "order_id": "404-2", "asin": "B0STILL002", "qty": 1, "mrp_format": "small"},
+                ],
+                root_dir=root,
+            )
+
+            # Tick 1: neither found
+            with patch("mrp_labels.load_mrp_master_map", return_value={}) as mock_load:
+                r1 = pq.auto_resolve_missing_mrp_alerts(
+                    "2026-12-24", excel_path=xls, root_dir=root, include_supabase=False, sync_manifest=False
+                )
+                self.assertEqual(r1["resolved"], 0)
+                self.assertEqual(r1["remaining"], 2)
+                self.assertEqual(mock_load.call_count, 1)
+
+            # Tick 2: xls unchanged -> must skip re-read
+            with patch("mrp_labels.load_mrp_master_map", return_value={}) as mock_load:
+                r2 = pq.auto_resolve_missing_mrp_alerts(
+                    "2026-12-24", excel_path=xls, root_dir=root, include_supabase=False, sync_manifest=False
+                )
+                self.assertTrue(r2["skipped"])
+                self.assertEqual(r2["reason"], "excel_unchanged")
+                mock_load.assert_not_called()
+
+            # Tick 3: xls updated with B0FOUND001, auto-print ON -> resolves 1, prints 1, leaves B0STILL002
+            xls.write_bytes(b"v2-updated")
+            found_map = {
+                "B0FOUND001": {
+                    "asin": "B0FOUND001",
+                    "merchant_sku": "SKU-1",
+                    "mrp": 1999,
+                    "mrp_str": "1999",
+                    "title": "Test Kids Toy",
+                }
+            }
+            with (
+                patch("mrp_labels.load_mrp_master_map", return_value=found_map),
+                patch.object(pq, "load_print_config", return_value={"auto_print_enabled": True, "mrp_printer": "TSC DA310 (Copy 2)"}),
+                patch.object(pq, "print_items_on_pc", return_value={"printed": ["DF_1558_MRP2_B12.pdf"]}) as mock_print,
+            ):
+                r3 = pq.auto_resolve_missing_mrp_alerts(
+                    "2026-12-24", excel_path=xls, root_dir=root, include_supabase=False, sync_manifest=False
+                )
+                self.assertEqual(r3["resolved"], 1)
+                self.assertEqual(r3["remaining"], 1)
+                self.assertEqual(mock_print.call_count, 1)
+                rem = ml.load_missing_mrp_alerts("2026-12-24", root_dir=root)
+                self.assertEqual([a["asin"] for a in rem], ["B0STILL002"])
+
+            # Tick 4: second tick with same updated xls -> must NOT double-print B0FOUND001
+            with (
+                patch("mrp_labels.load_mrp_master_map", return_value=found_map),
+                patch.object(pq, "load_print_config", return_value={"auto_print_enabled": True}),
+                patch.object(pq, "print_items_on_pc") as mock_print,
+            ):
+                r4 = pq.auto_resolve_missing_mrp_alerts(
+                    "2026-12-24", excel_path=xls, root_dir=root, include_supabase=False, sync_manifest=False
+                )
+                self.assertEqual(r4["resolved"], 0)
+                mock_print.assert_not_called()
+
+    def test_auto_resolve_watcher_auto_print_off_queues_in_to_print(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import mrp_labels as ml
+        import print_queue as pq
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            xls = root / "LABEL SHEET - RKW.xls"
+            xls.write_bytes(b"v1-off")
+            pq._MRP_WATCHER_LAST_SIG.clear()
+            ml.save_missing_mrp_alerts(
+                "2026-12-24",
+                [{"batch_id": "15", "order_id": "404-9", "asin": "B0OFF00001", "qty": 1, "mrp_format": "a5"}],
+                root_dir=root,
+            )
+            found_map = {
+                "B0OFF00001": {
+                    "asin": "B0OFF00001",
+                    "merchant_sku": "SKU-OFF",
+                    "mrp": 2500,
+                    "mrp_str": "2500",
+                    "title": "A5 Queued Toy",
+                }
+            }
+            with (
+                patch("mrp_labels.load_mrp_master_map", return_value=found_map),
+                patch.object(pq, "load_print_config", return_value={"auto_print_enabled": False}),
+                patch.object(pq, "print_items_on_pc") as mock_print,
+            ):
+                r = pq.auto_resolve_missing_mrp_alerts(
+                    "2026-12-24", excel_path=xls, root_dir=root, include_supabase=False, sync_manifest=False
+                )
+                self.assertEqual(r["resolved"], 1)
+                self.assertEqual(r["remaining"], 0)
+                self.assertFalse(r["auto_print_on"])
+                mock_print.assert_not_called()
+                self.assertEqual(len(r["generated_files"]), 1)
+                self.assertTrue((root / "2026-12-24" / "TO_PRINT" / r["generated_files"][0]).exists())
+
 
 if __name__ == "__main__":
     unittest.main()

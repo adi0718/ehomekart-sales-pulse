@@ -1192,6 +1192,171 @@ def audit_windows_print_events(date_str: str | None = None) -> dict[str, Any]:
     return audit
 
 
+_MRP_WATCHER_LAST_SIG: dict[str, tuple[int, int, str]] = {}
+
+
+def _load_resolved_mrp_keys(date_str: str, root_dir: Path | None = None) -> set[str]:
+    base = root_dir or DAILY_SLIPS_ROOT
+    p = base / date_str / "_archive" / "resolved_mrp_keys.json"
+    if not p.exists():
+        return set()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return set(str(x) for x in data) if isinstance(data, list) else set()
+    except Exception:
+        return set()
+
+
+def _save_resolved_mrp_keys(date_str: str, keys: set[str], root_dir: Path | None = None) -> None:
+    base = root_dir or DAILY_SLIPS_ROOT
+    p = base / date_str / "_archive" / "resolved_mrp_keys.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(sorted(keys)[-500:], ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def auto_resolve_missing_mrp_alerts(
+    date_str: str | None = None,
+    *,
+    excel_path: Path | None = None,
+    root_dir: Path | None = None,
+    include_supabase: bool = True,
+    sync_manifest: bool = True,
+) -> dict[str, Any]:
+    """
+    Hands-free background watcher: checks open Missing MRP Label alerts against
+    `LABEL SHEET - RKW.xls` (and Supabase `mrp_label_master`) using `(mtime_ns, size)`
+    change detection so unchanged files are never redundantly re-read.
+
+    - Fast zero-overhead exit when no open alerts exist.
+    - Records idempotency key `batch_id|order_id|asin` & clears alert BEFORE printing
+      so a second loop tick can never double-print.
+    - Auto-Print ON  -> prints silently to configured `mrp_printer`/`invoice_printer` & moves to `PRINTED/`.
+    - Auto-Print OFF -> saves PDF in `TO_PRINT/` ready for 1-click print & clears alert.
+    """
+    from mrp_labels import (
+        format_mrp_pdf_filename,
+        generate_mrp_labels_pdf,
+        load_missing_mrp_alerts,
+        load_mrp_master_map,
+        resolve_excel_sheet_path,
+        save_missing_mrp_alerts,
+    )
+
+    d = (date_str or today_ist_str()).strip()
+    base = root_dir or DAILY_SLIPS_ROOT
+    alerts = load_missing_mrp_alerts(d, root_dir=base)
+    if not alerts:
+        return {"ok": True, "skipped": True, "reason": "no_open_alerts", "resolved": 0, "remaining": 0}
+
+    xls_path = excel_path or resolve_excel_sheet_path()
+    mtime_ns = 0
+    fsize = 0
+    if xls_path is not None and xls_path.exists():
+        try:
+            st = xls_path.stat()
+            mtime_ns = int(st.st_mtime_ns)
+            fsize = int(st.st_size)
+        except OSError:
+            pass
+
+    alert_sig = "|".join(
+        sorted(f"{a.get('batch_id','')}:{str(a.get('asin') or '').upper()}" for a in alerts)
+    )
+    cur_sig = (mtime_ns, fsize, alert_sig)
+    prev_sig = _MRP_WATCHER_LAST_SIG.get(d)
+    if prev_sig is not None and prev_sig == cur_sig:
+        return {"ok": True, "skipped": True, "reason": "excel_unchanged", "resolved": 0, "remaining": len(alerts)}
+
+    try:
+        master_map = load_mrp_master_map(
+            excel_path=xls_path,
+            include_excel=bool(xls_path and xls_path.exists()),
+            include_supabase=include_supabase,
+        )
+    except Exception as exc:
+        print(f"[mrp_watcher] Transient read error ({exc}); will retry next tick.", flush=True)
+        return {"ok": False, "skipped": True, "reason": "read_error", "error": str(exc), "resolved": 0, "remaining": len(alerts)}
+
+    _MRP_WATCHER_LAST_SIG[d] = cur_sig
+    resolved_keys = _load_resolved_mrp_keys(d, root_dir=base)
+    cfg = load_print_config()
+    auto_print_on = bool(cfg.get("auto_print_enabled"))
+    default_fmt = str(cfg.get("mrp_format") or "small").strip().lower()
+    tp_dir = base / d / "TO_PRINT"
+    tp_dir.mkdir(parents=True, exist_ok=True)
+
+    to_resolve: list[tuple[dict[str, Any], dict[str, Any], str]] = []
+    still_missing: list[dict[str, Any]] = []
+    for al in alerts:
+        asin = str(al.get("asin") or "").strip().upper()
+        batch_id = str(al.get("batch_id") or "1").strip()
+        order_id = str(al.get("order_id") or "").strip()
+        ikey = f"{batch_id}|{order_id}|{asin}"
+        if ikey in resolved_keys:
+            # Already handled previously — drop stale duplicate alert
+            continue
+        meta = master_map.get(asin)
+        if meta is None:
+            still_missing.append(al)
+        else:
+            to_resolve.append((al, meta, ikey))
+
+    if not to_resolve:
+        if len(still_missing) != len(alerts):
+            save_missing_mrp_alerts(d, still_missing, root_dir=base)
+        return {"ok": True, "skipped": False, "resolved": 0, "remaining": len(still_missing)}
+
+    # Atomically persist cleared alerts & idempotency keys BEFORE printing to prevent double-print
+    for _, _, ikey in to_resolve:
+        resolved_keys.add(ikey)
+    save_missing_mrp_alerts(d, still_missing, root_dir=base)
+    _save_resolved_mrp_keys(d, resolved_keys, root_dir=base)
+    _MRP_WATCHER_LAST_SIG.pop(d, None)
+
+    generated_files: list[str] = []
+    printed_files: list[str] = []
+    for al, meta, _ in to_resolve:
+        asin = str(al.get("asin") or "").strip().upper()
+        batch_id = str(al.get("batch_id") or "1").strip()
+        order_id = str(al.get("order_id") or "").strip()
+        qty = max(1, int(al.get("qty") or 1))
+        fmt = str(al.get("mrp_format") or default_fmt or "small").strip().lower()
+        labels_list = [{**meta, "order_id": order_id} for _ in range(qty)]
+        fname = format_mrp_pdf_filename(qty, batch_id, fmt=fmt)
+        generate_mrp_labels_pdf(labels_list, tp_dir / fname, fmt=fmt)
+        generated_files.append(fname)
+
+        if auto_print_on:
+            try:
+                res = print_items_on_pc(
+                    d,
+                    [fname],
+                    label_printer=str(cfg.get("label_printer") or DEFAULT_LABEL_PRINTER),
+                    invoice_printer=str(cfg.get("invoice_printer") or DEFAULT_INVOICE_PRINTER),
+                    mrp_printer=str(cfg.get("mrp_printer") or "TSC DA310 (Copy 2)"),
+                    auto_move_printed=cfg.get("auto_move_printed", True) is not False,
+                )
+                printed_files.extend(res.get("printed") or [])
+            except Exception as exc:
+                print(f"[mrp_watcher] Print failed for {fname} ({exc}); PDF left in TO_PRINT/.", flush=True)
+
+    if sync_manifest:
+        try:
+            sync_print_queue_manifest(d, force=True)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "skipped": False,
+        "auto_print_on": auto_print_on,
+        "resolved": len(to_resolve),
+        "remaining": len(still_missing),
+        "generated_files": generated_files,
+        "printed_files": printed_files,
+    }
+
+
 def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
     action = str(params.get("print_action") or "scan").strip().lower()
     date_str = str(params.get("date") or today_ist_str()).strip()
