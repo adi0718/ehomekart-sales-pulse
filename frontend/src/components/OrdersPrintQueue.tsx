@@ -961,6 +961,8 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
               }
               setReprinting(true);
               setToast(null);
+              const ctrl = new AbortController();
+              const timer = window.setTimeout(() => ctrl.abort(), 25000);
               try {
                 const resp = await fetch('/api/order-actions', {
                   method: 'POST',
@@ -968,6 +970,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${session.access_token}`,
                   },
+                  signal: ctrl.signal,
                   body: JSON.stringify({
                     action: 'print_queue',
                     print_action: 'reprint_order',
@@ -985,17 +988,27 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                 });
                 const data = await resp.json().catch(() => ({}));
                 if (!resp.ok || !data?.ok) {
-                  setToast({ kind: 'err', text: data?.error || 'Reprint request failed.' });
+                  setToast({ kind: 'err', text: data?.error || `Reprint failed (HTTP ${resp.status}).` });
                 } else {
                   setToast({
                     kind: 'ok',
-                    text: `Queued bulk reprint (${order_ids.length} order${order_ids.length === 1 ? '' : 's'}: ${docs.join(', ')}) on office-pc.`,
+                    text: `Queued reprint (${order_ids.length} order${order_ids.length === 1 ? '' : 's'}: ${docs.join(', ')}) on office-pc${data?.job?.id ? ` [job #${data.job.id}]` : ''}.`,
                   });
                   window.setTimeout(loadManifest, 4500);
+                  window.setTimeout(loadManifest, 12000);
                 }
               } catch (err) {
-                setToast({ kind: 'err', text: err instanceof Error ? err.message : 'Reprint failed' });
+                const isAbort = err instanceof Error && err.name === 'AbortError';
+                setToast({
+                  kind: 'err',
+                  text: isAbort
+                    ? 'Request timed out after 25s. Please try again.'
+                    : err instanceof Error
+                    ? err.message
+                    : 'Reprint failed',
+                });
               } finally {
+                window.clearTimeout(timer);
                 setReprinting(false);
               }
             }}
