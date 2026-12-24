@@ -164,6 +164,173 @@ def compare_portal_vs_oms(
     return mismatches
 
 
+def validate_portal_page(
+    channel: str,
+    url: str,
+    body_text: str,
+    *,
+    has_flex_table: bool | None = None,
+) -> tuple[bool, str]:
+    """Strict URL + DOM validator for portal orders pages to prevent false-zero & wrong-page proofs."""
+    ch = str(channel or "").strip().lower()
+    u = str(url or "").lower()
+    txt = str(body_text or "")
+    low = txt.lower()
+
+    if ch == "df":
+        if "navigating your accounts" in low or "select an account" in low:
+            return False, "post_login_interstitial"
+        url_ok = ("vendorcentral" in u) and ("/df/orders" in u or "directfulfillment" in u)
+        dom_ok = ("new orders" in low) or ("shipments due by" in low) or ("unshipped" in low)
+        if not url_ok:
+            return False, f"df_wrong_url:{url[:80]}"
+        if not dom_ok:
+            return False, "df_missing_orders_dom"
+        return True, "ok"
+
+    if ch == "flex":
+        url_ok = "sellerflex.amazon.in" in u
+        dom_ok = ("your orders for today" in low) or ("shipout time" in low)
+        if not url_ok:
+            return False, f"flex_wrong_url:{url[:80]}"
+        if has_flex_table is False or not dom_ok:
+            return False, "flex_missing_summary_table"
+        return True, "ok"
+
+    if ch == "flipkart":
+        url_ok = "seller.flipkart.com" in u
+        dom_ok = ("to accept" in low) or ("to pack" in low) or ("to dispatch" in low)
+        if not url_ok:
+            return False, f"fk_wrong_url:{url[:80]}"
+        if not dom_ok:
+            return False, "fk_missing_orders_dom"
+        return True, "ok"
+
+    return True, "ok"
+
+
+def clear_post_login_interstitials(
+    page: Any,
+    target_url: str,
+    preferred_account: str | None = None,
+    *,
+    max_attempts: int = 2,
+) -> bool:
+    """Dismiss Vendor Central 'Navigating your accounts' tour & 'Select an account' switcher."""
+    acct = (preferred_account or os.getenv("AMAZON_DF_ACCOUNT_NAME") or "ARK").strip()
+    for _ in range(max(1, int(max_attempts))):
+        try:
+            body_txt = str(page.evaluate("() => (document.body?.innerText || '')") or "")
+        except Exception:
+            body_txt = ""
+        low = body_txt.lower()
+        acted = False
+
+        if "navigating your accounts" in low:
+            for sel in (
+                "button:has-text('Done')",
+                "button:has-text('Skip')",
+                "button:has-text('Next')",
+                "button[aria-label='Close']",
+                "[aria-label*='close' i]",
+            ):
+                try:
+                    btn = page.locator(sel).first
+                    if btn.count() > 0 and btn.is_visible():
+                        btn.click(force=True, timeout=3000)
+                        page.wait_for_timeout(1200)
+                        acted = True
+                        break
+                except Exception:
+                    continue
+
+        if "select an account" in low and acct:
+            try:
+                loc = page.locator(
+                    f"button:has-text('{acct}'), a:has-text('{acct}'), [role='button']:has-text('{acct}'), div:has-text('{acct}')"
+                ).first
+                if loc.count() > 0 and loc.is_visible():
+                    loc.click(force=True, timeout=4000)
+                    page.wait_for_timeout(2000)
+                    acted = True
+            except Exception:
+                pass
+
+        try:
+            cur_url = str(page.url or "").lower()
+        except Exception:
+            cur_url = ""
+        if "/df/orders" not in cur_url and target_url:
+            try:
+                page.goto(target_url, wait_until="domcontentloaded", timeout=35000)
+                page.wait_for_timeout(2500)
+                acted = True
+            except Exception:
+                pass
+
+        try:
+            after_txt = str(page.evaluate("() => (document.body?.innerText || '')") or "")
+            after_url = str(page.url or "")
+        except Exception:
+            after_txt = ""
+            after_url = ""
+        ok, _ = validate_portal_page("df", after_url, after_txt)
+        if ok:
+            return True
+        if not acted:
+            break
+    return False
+
+
+def _upload_debug_screenshot(sb: Any, channel: str, pg: Any) -> str:
+    """Upload wrong-page debug screenshot without overwriting verified portal_proof_<ch>.jpg."""
+    if sb is None:
+        return ""
+    try:
+        img_bytes = pg.screenshot(type="jpeg", quality=75, full_page=False, timeout=15000)
+        obj_name = f"portal_debug_{channel}.jpg"
+        sb.storage.from_(BUCKET_NAME).upload(
+            obj_name,
+            img_bytes,
+            {"content-type": "image/jpeg", "x-upsert": "true"},
+        )
+        return obj_name
+    except Exception as exc:
+        print(f"[portal_oms_audit] debug screenshot failed for {channel} ({exc})", flush=True)
+        return ""
+
+
+def _record_wrong_page(sb: Any, channel: str, pg: Any, out: dict[str, Any], reason: str) -> dict[str, Any]:
+    """Anti-false-zero handler: never report 0 orders or overwrite portal_proof_<ch>.jpg."""
+    dbg_obj = _upload_debug_screenshot(sb, channel, pg)
+    out["status"] = "wrong_page"
+    out["unshipped_count"] = None
+    if channel == "df":
+        out["due_today"] = None
+    out["note"] = f"wrong_page:{reason}" + (f" ({dbg_obj})" if dbg_obj else "")
+    try:
+        record_attention(
+            "portal_oms_mismatch",
+            channel=channel,
+            summary=f"{channel.upper()} audit landed on wrong page ({reason}) — counts skipped",
+            details={"reason": reason, "debug_screenshot": dbg_obj, "url": str(getattr(pg, "url", "") or "")[:180]},
+            status="open",
+        )
+    except Exception:
+        pass
+    try:
+        from notify_ntfy import send_ntfy_card
+        send_ntfy_card(
+            f"{channel.upper()} Portal Wrong Page",
+            f"Skipped order count (no false zero). Reason: {reason}",
+            priority="high",
+            tags=["warning", channel],
+        )
+    except Exception:
+        pass
+    return out
+
+
 def _upload_proof_screenshot(
     sb: Any,
     channel: str,
@@ -236,7 +403,9 @@ def _upload_proof_screenshot(
                     return _now_ist().isoformat()
             except Exception as exc:
                 print(f"[portal_oms_audit] flex element screenshot failed ({exc})", flush=True)
-                clip_box = None
+                return ""
+            # Never fall back to a full-page screenshot when the Flex summary table is missing.
+            return ""
         elif clip_mode == "df":
             clip_box = pg.evaluate(
                 """() => {
@@ -808,6 +977,9 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
             except Exception:
                 continue
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+        ok_flex, flex_reason = validate_portal_page("flex", pg.url, body_txt, has_flex_table=bool(slots))
+        if not ok_flex:
+            return _record_wrong_page(sb, "flex", pg, out, flex_reason)
         m_new = re.search(r"New\s+orders?\s*\n?\s*(\d+)", body_txt, re.I)
         m_asgn = re.search(r"Assigned\s+to\s+Picklist\s*\n?\s*(\d+)", body_txt, re.I)
         m_miss = re.search(r"(\d+)\s+Missed", body_txt, re.I)
@@ -887,6 +1059,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             out["status"] = "session_expired"
             return out
+        clear_post_login_interstitials(pg, PORTAL_URLS["df"])
         # Wait up to 12s for DF order cards (xxx-xxxxxxx-xxxxxxx) to hydrate on Vendor Central.
         for _ in range(12):
             body_txt = pg.evaluate("() => (document.body?.innerText || '')")
@@ -894,6 +1067,9 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
                 break
             pg.wait_for_timeout(1000)
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+        ok_df, df_reason = validate_portal_page("df", pg.url, body_txt)
+        if not ok_df:
+            return _record_wrong_page(sb, "df", pg, out, df_reason)
         df_raw_oids = len(set(_RE_AMZ_OID.findall(body_txt)))
         m_unship = re.search(r"Unshipped\s*\(\s*(\d+)\s*\)", body_txt, re.I)
         total_unship = int(m_unship.group(1)) if m_unship else df_raw_oids

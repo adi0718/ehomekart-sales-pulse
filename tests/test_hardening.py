@@ -405,5 +405,112 @@ class TestWorkerAutoReload(unittest.TestCase):
         self.assertIn("sla_monitor.py", files2)
 
 
+class TestUrgentDocAndWrongPageGuards(unittest.TestCase):
+    def test_invoice_only_missing_label_blocks_auto_resolve(self) -> None:
+        import tempfile
+        import oms_process_orders as opo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inv_pdf = Path(tmp) / "FLEX_1400_Invoices1_P123.pdf"
+            inv_pdf.write_bytes(b"%PDF-1.4 invoice content")
+            res = opo.verify_invoice_and_label_files([inv_pdf], 1, label_pages=0, invoice_pages=1)
+            self.assertFalse(res["ok"])
+            self.assertTrue(res["invoice_only_missing_label"])
+
+            lbl_pdf = Path(tmp) / "FLEX_1400_Labels1_P123.pdf"
+            lbl_pdf.write_bytes(b"%PDF-1.4 label content")
+            ok_res = opo.verify_invoice_and_label_files([inv_pdf, lbl_pdf], 1, label_pages=1, invoice_pages=1)
+            self.assertTrue(ok_res["ok"])
+            self.assertFalse(ok_res["invoice_only_missing_label"])
+
+            empty_lbl = Path(tmp) / "FLEX_1400_Labels1_EMPTY.pdf"
+            empty_lbl.write_bytes(b"")
+            empty_res = opo.verify_invoice_and_label_files([inv_pdf, empty_lbl], 1, label_pages=1, invoice_pages=1)
+            self.assertFalse(empty_res["ok"])
+            self.assertTrue(empty_res["invoice_only_missing_label"])
+
+    def test_df_tour_popup_and_account_switcher_recovery(self) -> None:
+        import portal_oms_audit as poa
+        from unittest.mock import MagicMock
+
+        state = {"step": 0, "url": "https://www.vendorcentral.in/hz/vendor/members/home"}
+        texts = [
+            "Navigating your accounts\nSelect an account\nARK TRADERS",
+            "Select an account\nARK TRADERS",
+            "Warehouse: ARK\nNEW ORDERS\n0\nShipments due by\nUnshipped (0)",
+        ]
+
+        pg = MagicMock()
+        type(pg).url = property(lambda self: state["url"])
+
+        def fake_eval(_js):
+            return texts[min(state["step"], len(texts) - 1)]
+
+        def fake_goto(url, **_kwargs):
+            state["url"] = url
+            state["step"] = min(state["step"] + 1, len(texts) - 1)
+
+        def fake_locator(_sel):
+            loc = MagicMock()
+            first = MagicMock()
+            first.count.return_value = 1
+            first.is_visible.return_value = True
+            first.click.side_effect = lambda **_kw: state.__setitem__("step", min(state["step"] + 1, len(texts) - 1))
+            loc.first = first
+            return loc
+
+        pg.evaluate.side_effect = fake_eval
+        pg.goto.side_effect = fake_goto
+        pg.locator.side_effect = fake_locator
+        pg.wait_for_timeout.return_value = None
+
+        ok = poa.clear_post_login_interstitials(
+            pg,
+            "https://www.vendorcentral.in/hz/vendor/members/df/orders",
+            preferred_account="ARK",
+            max_attempts=2,
+        )
+        self.assertTrue(ok)
+        self.assertIn("/df/orders", state["url"])
+
+    def test_wrong_page_never_reports_zero_orders(self) -> None:
+        import portal_oms_audit as poa
+        from unittest.mock import MagicMock, patch
+
+        ok_df, reason_df = poa.validate_portal_page(
+            "df",
+            "https://www.vendorcentral.in/hz/vendor/members/df/orders",
+            "Navigating your accounts",
+        )
+        self.assertFalse(ok_df)
+        self.assertEqual(reason_df, "post_login_interstitial")
+
+        ok_flex, reason_flex = poa.validate_portal_page(
+            "flex",
+            "https://sellerflex.amazon.in/",
+            "Dashboard",
+            has_flex_table=False,
+        )
+        self.assertFalse(ok_flex)
+        self.assertEqual(reason_flex, "flex_missing_summary_table")
+
+        uploaded = []
+        fake_sb = MagicMock()
+        fake_sb.storage.from_.return_value.upload.side_effect = lambda obj, *_a, **_kw: uploaded.append(obj)
+        fake_pg = MagicMock()
+        fake_pg.url = "https://www.vendorcentral.in/home"
+        fake_pg.screenshot.return_value = b"\xff\xd8\xff"
+
+        out = {"status": "error", "unshipped_count": 0, "due_today": 0}
+        with patch.object(poa, "record_attention") as mock_att, patch("notify_ntfy.send_ntfy_card") as mock_ntfy:
+            res = poa._record_wrong_page(fake_sb, "df", fake_pg, out, "post_login_interstitial")
+        self.assertEqual(res["status"], "wrong_page")
+        self.assertIsNone(res["unshipped_count"])
+        self.assertIsNone(res["due_today"])
+        self.assertEqual(uploaded, ["portal_debug_df.jpg"])
+        self.assertEqual(mock_att.call_count, 1)
+        self.assertEqual(mock_ntfy.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

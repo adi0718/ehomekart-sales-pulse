@@ -436,6 +436,44 @@ def _extract_ids_in_pdf(
         return False, set(), set()
 
 
+def verify_invoice_and_label_files(
+    saved_files: list[Path],
+    expected_count: int,
+    *,
+    label_pages: int = 0,
+    invoice_pages: int = 0,
+) -> dict[str, Any]:
+    """Strict doc verification gate: never allow invoice-only (0 labels) to pass or auto-resolve."""
+    nonempty_lbl_files = []
+    nonempty_inv_files = []
+    for fpath in saved_files or []:
+        try:
+            p = Path(fpath)
+            if not p.exists() or p.stat().st_size <= 0:
+                continue
+        except OSError:
+            continue
+        nm = p.name.lower()
+        if "label" in nm:
+            nonempty_lbl_files.append(p.name)
+        elif "invoice" in nm or "packing_slip" in nm:
+            nonempty_inv_files.append(p.name)
+    lbl_ok = bool(nonempty_lbl_files) and int(label_pages or 0) >= max(1, int(expected_count or 0))
+    inv_ok = bool(nonempty_inv_files) and int(invoice_pages or 0) >= max(1, int(expected_count or 0))
+    invoice_only_missing_label = (
+        (bool(nonempty_inv_files) or int(invoice_pages or 0) >= 1)
+        and (not nonempty_lbl_files or int(label_pages or 0) == 0 or int(label_pages or 0) < int(invoice_pages or 0))
+    )
+    return {
+        "ok": lbl_ok and inv_ok and not invoice_only_missing_label,
+        "label_files": nonempty_lbl_files,
+        "invoice_files": nonempty_inv_files,
+        "label_pages": int(label_pages or 0),
+        "invoice_pages": int(invoice_pages or 0),
+        "invoice_only_missing_label": invoice_only_missing_label,
+    }
+
+
 def _audit_and_recover_docs(
     *,
     channel_label: str,
@@ -517,13 +555,20 @@ def _audit_and_recover_docs(
         )
 
     is_flex = "flex" in channel_label.lower()
-    needs_sf_fallback = is_flex and batch_name.upper().startswith("P") and (
-        oms_short > 0
-        or bool(new_sids)
-        or bool(missing_lbl_sids)
-        or bool(missing_inv_sids)
-        or lbl_pg < max(1, final_expected)
-        or inv_pg < max(1, final_expected)
+    invoice_only_gap = inv_pg >= 1 and (lbl_pg == 0 or lbl_pg < inv_pg)
+    needs_sf_fallback = is_flex and (
+        invoice_only_gap
+        or (
+            batch_name.upper().startswith("P")
+            and (
+                oms_short > 0
+                or bool(new_sids)
+                or bool(missing_lbl_sids)
+                or bool(missing_inv_sids)
+                or lbl_pg < max(1, final_expected)
+                or inv_pg < max(1, final_expected)
+            )
+        )
     )
     if needs_sf_fallback:
         print(
@@ -663,9 +708,17 @@ def _audit_and_recover_docs(
     drive_mounted = is_cloud_drive_mounted()
     drive_warn = "" if drive_mounted else " WARNING: Google Drive unmounted — saved locally only!"
 
+    doc_gate = verify_invoice_and_label_files(
+        saved_files,
+        final_expected,
+        label_pages=lbl_pg,
+        invoice_pages=inv_pg,
+    )
+    invoice_only_missing_label = bool(doc_gate["invoice_only_missing_label"])
     docs_ok = (
         final_expected > 0
         and len(saved_files) > 0
+        and bool(doc_gate["ok"])
         and lbl_pg >= final_expected
         and inv_pg >= final_expected
         and not sf_errors
@@ -675,7 +728,11 @@ def _audit_and_recover_docs(
     audit_summary = (
         f"Verified {lbl_pg}/{final_expected} label(s), {inv_pg} invoice pg(s)."
         if docs_ok
-        else f"MISMATCH: Expected {final_expected} order(s), saved {lbl_pg} label pg(s) & {inv_pg} invoice pg(s)!"
+        else (
+            f"invoice_only_missing_label: {inv_pg} inv / {lbl_pg} lbl (expected {final_expected})"
+            if invoice_only_missing_label
+            else f"MISMATCH: Expected {final_expected} order(s), saved {lbl_pg} label pg(s) & {inv_pg} invoice pg(s)!"
+        )
     )
     if sf_errors:
         audit_summary += f" Errors: {'; '.join(sf_errors[:2])}"
@@ -684,6 +741,7 @@ def _audit_and_recover_docs(
         "expected": final_expected,
         "label_pages": lbl_pg,
         "invoice_pages": inv_pg,
+        "invoice_only_missing_label": invoice_only_missing_label,
         "summary": audit_summary + sf_note + delta_note + drive_warn,
         "saved_files": saved_files,
         "target_drive_dir": target_drive_dir,
@@ -2168,7 +2226,8 @@ def _process_channel_orders_impl(
             dispatch_pending=(not ch_ready_ok),
             oms_ready_to_ship=ch_ready_ok,
         )
-        ch_can_auto_resolve = ok_flag and (
+        ch_inv_only = bool(audit.get("invoice_only_missing_label"))
+        ch_can_auto_resolve = ok_flag and not ch_inv_only and (
             ch_ver["can_auto_resolve"]
             or (
                 (not ch_lbl_txt_ok or not ch_inv_txt_ok)
@@ -2203,21 +2262,21 @@ def _process_channel_orders_impl(
                 )
             resolve_attention(channel="omsguru", kinds=("session_expired",), resolved_by="auto_resolved")
         elif not ok_flag:
-            if docs_saved_ok and packed_order_ids and not ch_ver["do_not_ship_order_ids"]:
+            if docs_saved_ok and not ch_inv_only and packed_order_ids and not ch_ver["do_not_ship_order_ids"]:
                 resolve_attention(
                     channel=channel_key,
                     kinds=("label_mismatch",),
                     order_ids=packed_order_ids,
                     resolved_by="auto_resolved",
                 )
-            silent_ch = _should_silent_retry(
+            silent_ch = (not ch_inv_only) and _should_silent_retry(
                 channel_key,
                 do_not_ship_ids=ch_ver["do_not_ship_order_ids"],
                 awb_mismatch=False,
             )
             suppress_ch_ntfy = silent_ch
             record_attention(
-                "dispatch_pending" if docs_saved_ok else "label_mismatch",
+                "dispatch_pending" if (docs_saved_ok and not ch_inv_only) else "label_mismatch",
                 channel=channel_key,
                 batch_id=batch_name,
                 summary=f"{channel_label} {batch_name}: {audit['summary']}"[:450],
@@ -2226,6 +2285,7 @@ def _process_channel_orders_impl(
                     "expected": audit["expected"],
                     "label_pages": audit["label_pages"],
                     "invoice_pages": audit["invoice_pages"],
+                    "invoice_only_missing_label": ch_inv_only,
                     "order_ids": packed_order_ids,
                     "missing_order_ids": ch_ver["missing"],
                     "do_not_ship_order_ids": ch_ver["do_not_ship_order_ids"],
@@ -2912,24 +2972,25 @@ def _process_batch_id_impl(
             run_id=jr.run_id if jr else None,
             status="open",
         )
-    if batch_can_auto_resolve:
+    batch_inv_only = bool(audit_result.get("invoice_only_missing_label"))
+    if batch_can_auto_resolve and not batch_inv_only:
         resolve_attention(channel=att_ch, kinds=("missed_slot", "worker_error"), resolved_by="auto_resolved")
         resolve_kinds: tuple[str, ...] = ("label_mismatch", "dispatch_pending")
         if not has_partial:
             resolve_kinds = resolve_kinds + ("stuck_new",)
         resolve_attention(channel=att_ch, kinds=resolve_kinds, batch_id=batch_name, resolved_by="auto_resolved")
         resolve_attention(channel="omsguru", kinds=("session_expired",), resolved_by="auto_resolved")
-    elif not ok_batch:
-        if docs_batch_ok and not b_ver["do_not_ship_order_ids"] and not batch_awb_mismatches:
+    elif not ok_batch or batch_inv_only:
+        if docs_batch_ok and not batch_inv_only and not b_ver["do_not_ship_order_ids"] and not batch_awb_mismatches:
             resolve_attention(channel=att_ch, kinds=("label_mismatch",), batch_id=batch_name, resolved_by="auto_resolved")
-        silent_batch = _should_silent_retry(
+        silent_batch = (not batch_inv_only) and _should_silent_retry(
             att_ch,
             do_not_ship_ids=b_ver["do_not_ship_order_ids"],
             awb_mismatch=bool(batch_awb_mismatches),
         )
         suppress_batch_ntfy = silent_batch
         record_attention(
-            "dispatch_pending" if docs_batch_ok else "label_mismatch",
+            "dispatch_pending" if (docs_batch_ok and not batch_inv_only) else "label_mismatch",
             channel=att_ch,
             batch_id=batch_name,
             summary=f"{batch_name}: {audit_result.get('summary', 'Label mismatch')}"[:450],
@@ -2938,6 +2999,7 @@ def _process_batch_id_impl(
                 "expected": processed_orders,
                 "label_pages": audit_result.get("label_pages", 0),
                 "invoice_pages": audit_result.get("invoice_pages", 0),
+                "invoice_only_missing_label": batch_inv_only,
                 "order_ids": batch_order_ids,
                 "missing_order_ids": b_ver["missing"],
                 "do_not_ship_order_ids": b_ver["do_not_ship_order_ids"],

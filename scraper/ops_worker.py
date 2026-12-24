@@ -779,15 +779,18 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 if int(pj.get("activated_picklists") or 0) > 0:
                     chan_kinds = chan_kinds + ("hazmat_unavailable",)
             resolved_cnt = resolve_attention(channel=jch, kinds=chan_kinds, resolved_by=f"auto_resolved:job_{job_id}")
-            if jtype == "process" and params.get("batch_id"):
+            pj_ok = (locals().get("run_row") or {}).get("progress_json") or {}
+            inv_ok_n = int(pj_ok.get("invoice_pages") or 0)
+            lbl_ok_n = int(pj_ok.get("label_pages") or 0)
+            docs_complete_ok = (jtype != "process") or (lbl_ok_n > 0 and lbl_ok_n >= inv_ok_n)
+            if jtype == "process" and params.get("batch_id") and docs_complete_ok:
                 resolved_cnt += resolve_attention(
                     channel=jch,
                     kinds=("label_mismatch", "dispatch_pending"),
                     batch_id=str(params.get("batch_id") or ""),
                     resolved_by=f"auto_resolved:job_{job_id}",
                 )
-            elif jtype == "process":
-                pj_ok = (locals().get("run_row") or {}).get("progress_json") or {}
+            elif jtype == "process" and docs_complete_ok:
                 ok_oids = pj_ok.get("order_ids") or pj_ok.get("expected_order_ids") or []
                 if isinstance(ok_oids, list) and ok_oids:
                     resolved_cnt += resolve_attention(
