@@ -1828,9 +1828,20 @@ def backfill_missing_df_mrp_in_to_print(
             if already:
                 continue
             gen = generate_df_mrp_for_invoice(inv_p, tp_dir, channel="DF", batch_code=bcode, fmt=fmt, hhmm=hhmm, master_map=mmap)
-            if gen.get("file_name"):
+            if gen.get("file_name") and gen.get("pdf_path"):
+                replacement = Path(gen["pdf_path"])
                 generated.append(gen["file_name"])
                 existing_names.add(gen["file_name"])
+                # Only retire smaller companions of this exact batch and format
+                # after the replacement has been written successfully.
+                if replacement.is_file():
+                    pattern = prefix + (r"MRP(\d+)" if fmt == "small" else r"MRPA5_(\d+)") + suffix
+                    for old in tp_dir.iterdir():
+                        match = re.fullmatch(pattern, old.name, re.I)
+                        if (match and old != replacement and int(match.group(1)) < expected
+                                and old.is_file() and old.stat().st_mtime <= replacement.stat().st_mtime):
+                            old.unlink()
+                            existing_names.discard(old.name)
             if gen.get("missing_items") and fmt == "small":
                 alerts = load_missing_mrp_alerts(d, root_dir=base)
                 seen = {(str(a.get("batch_id") or ""), str(a.get("asin") or "").upper()) for a in alerts}

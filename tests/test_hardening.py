@@ -930,6 +930,26 @@ class TestMultiPageInvoiceMatching(unittest.TestCase):
 
 
 class TestMrpLabels(unittest.TestCase):
+    def test_small_label_preserves_long_wrapped_title(self):
+        import tempfile
+        import fitz
+        import mrp_labels as ml
+
+        title = ("Kids adjustable indoor play swing with soft safety straps and sturdy frame "
+                 "for toddlers and children in bright multicolor finish ").strip()[:180].rstrip()
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "small.pdf"
+            ml.generate_mrp_labels_pdf(
+                [{"asin": "B0H49PXM23", "merchant_sku": "SKU", "mrp": 980, "title": title}],
+                out, fmt="small",
+            )
+            with fitz.open(str(out)) as doc:
+                text = doc[0].get_text()
+            lines = text.split("TITLE", 1)[1].strip().splitlines()
+            self.assertGreater(len(lines), 1)
+            self.assertLessEqual(len(lines), 4)
+            self.assertEqual(" ".join(lines), title)
+
     def test_parse_df_invoice_items_and_qty(self):
         import mrp_labels as ml
 
@@ -1390,11 +1410,16 @@ class TestMrpLabels(unittest.TestCase):
                 page.insert_text((50, 72), f"Order Number: 407-{1000000+i}-8625909\nProduct | B07CPY9TKC (RED)\nQty: 1")
             doc.save(str(folder / "DF_1953_Invoices14_B20.pdf"))
             doc.close()
+            for name in ("DF_1953_MRP12_B20.pdf", "DF_1953_MRPA5_12_B20.pdf", "DF_1953_MRP12_B21.pdf"):
+                (folder / name).write_bytes(b"old")
             # No OMS order lookup is available in this fixture.
             master = {"B07CPY9TKC": {"asin": "B07CPY9TKC", "merchant_sku": "SKU", "mrp": 100, "title": "Toy"}}
             with patch.object(pq, "_get_supabase_client", side_effect=AssertionError("unexpected OMS lookup")):
                 result = pq.backfill_missing_df_mrp_in_to_print("2026-12-24", root_dir=root, master_map=master)
             self.assertEqual(len(result["generated"]), 2)
+            self.assertFalse((folder / "DF_1953_MRP12_B20.pdf").exists())
+            self.assertFalse((folder / "DF_1953_MRPA5_12_B20.pdf").exists())
+            self.assertTrue((folder / "DF_1953_MRP12_B21.pdf").exists())
             with fitz.open(str(folder / "DF_1953_MRPA5_14_B20.pdf")) as a5:
                 self.assertEqual(len(a5), 2)
             with patch.object(pq, "DAILY_SLIPS_ROOT", root):

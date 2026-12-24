@@ -561,6 +561,37 @@ def _fit_wrapped_text(
 # Format A: Small Thermal (50.0 x 25.0 mm, 1-up, TSC DA310 (Copy 2))
 # ---------------------------------------------------------------------------
 
+def _fit_small_title(title: str, width: float, top: float) -> tuple[list[str], float, float]:
+    """Fit the complete title above the bottom margin, using at most four lines."""
+    words = (title or "").split()
+    if not words:
+        return [], 4.6, 0
+    size = 4.6
+    while True:
+        lines: list[str] = []
+        current = ""
+        for word in words:
+            candidate = f"{current} {word}" if current else word
+            if pdfmetrics.stringWidth(candidate, "Helvetica", size) <= width:
+                current = candidate
+                continue
+            if current:
+                lines.append(current)
+            current = ""
+            # Split unusually long unbroken product codes without losing characters.
+            for char in word:
+                if current and pdfmetrics.stringWidth(current + char, "Helvetica", size) > width:
+                    lines.append(current)
+                    current = ""
+                current += char
+        if current:
+            lines.append(current)
+        leading = size * 1.15
+        if len(lines) <= 4 and top - size * 0.8 - (len(lines) - 1) * leading >= 0.4 * mm:
+            return lines, size, leading
+        size *= 0.9
+
+
 def _draw_small_label(c: rl_canvas.Canvas, label: dict[str, Any]) -> None:
     W = 50.0 * mm
     H = 25.0 * mm
@@ -591,9 +622,9 @@ def _draw_small_label(c: rl_canvas.Canvas, label: dict[str, Any]) -> None:
     bc.drawOn(c, bc_x, bar_y)
 
     # Row boundaries from top down
-    y_asin_bot = 14.3 * mm
-    y_mrp_bot = 10.6 * mm
-    y_msku_bot = 6.9 * mm
+    y_asin_bot = 15.0 * mm
+    y_mrp_bot = 12.0 * mm
+    y_msku_bot = 9.0 * mm
 
     # Horizontal dividers (no outer border)
     c.line(0, y_asin_bot, W, y_asin_bot)
@@ -633,8 +664,8 @@ def _draw_small_label(c: rl_canvas.Canvas, label: dict[str, Any]) -> None:
     c.setFont("Helvetica", msku_font_sz)
     c.drawString(div_x + 1.1 * mm, y_msku_bot + 1.05 * mm, msku)
 
-    # Bottom block: bold underlined TITLE header on its own line, wrapped regular title (<=3 lines)
-    title_hdr_y = y_msku_bot - 2.0 * mm
+    # Reserve the remaining label height for the complete wrapped title.
+    title_hdr_y = y_msku_bot - 1.2 * mm
     c.setFont("Helvetica-Bold", 5.0)
     c.drawString(x0 + 0.4 * mm, title_hdr_y, "TITLE")
     hdr_w = pdfmetrics.stringWidth("TITLE", "Helvetica-Bold", 5.0)
@@ -642,22 +673,11 @@ def _draw_small_label(c: rl_canvas.Canvas, label: dict[str, Any]) -> None:
     c.line(x0 + 0.4 * mm, title_hdr_y - 0.35 * mm, x0 + 0.4 * mm + hdr_w, title_hdr_y - 0.35 * mm)
 
     avail_w = (x1 - x0) - 0.8 * mm
-    avail_h = title_hdr_y - 0.9 * mm
-    lines, fsize, leading = _fit_wrapped_text(
-        title,
-        "Helvetica",
-        avail_w,
-        max(3.5 * mm, avail_h),
-        max_lines=3,
-        start_size=4.6,
-        min_size=3.2,
-        leading_ratio=1.15,
-    )
+    title_top = title_hdr_y - 0.9 * mm
+    lines, fsize, leading = _fit_small_title(title, avail_w, title_top)
     c.setFont("Helvetica", fsize)
-    cur_y = title_hdr_y - 1.15 * mm - fsize
+    cur_y = title_top - fsize * 0.8
     for ln in lines:
-        if cur_y < 0.3 * mm:
-            break
         c.drawString(x0 + 0.4 * mm, cur_y, ln)
         cur_y -= leading
 
