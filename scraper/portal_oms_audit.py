@@ -1692,6 +1692,43 @@ def _dismiss_fk_popups(pg: Any) -> None:
         pass
 
 
+def _wait_for_fk_tiles(pg: Any, max_wait_s: int = 25) -> str:
+    """Poll until Flipkart Forward Orders numeric tiles hydrate (replacing fixed 4.5s wait)."""
+    import time as _t
+
+    deadline = _t.time() + max(5, int(max_wait_s))
+    mid_reloaded = False
+    start = _t.time()
+    last_txt = ""
+    while _t.time() < deadline:
+        _dismiss_fk_popups(pg)
+        try:
+            last_txt = pg.evaluate("() => (document.body?.innerText || '')") or ""
+        except Exception:
+            last_txt = ""
+        if _is_fk_marketing_page(last_txt) or _is_signin_url(pg.url):
+            return last_txt
+        if (
+            re.search(r"(\d+)\s*\n+\s*To\s+Accept\b", last_txt, re.I)
+            or re.search(r"(\d+)\s*\n+\s*To\s+Pack\b", last_txt, re.I)
+            or re.search(r"(\d+)\s*\n+\s*To\s+Dispatch\b", last_txt, re.I)
+        ):
+            pg.wait_for_timeout(800)
+            try:
+                last_txt = pg.evaluate("() => (document.body?.innerText || '')") or last_txt
+            except Exception:
+                pass
+            return last_txt
+        if not mid_reloaded and (_t.time() - start) >= 12.0:
+            mid_reloaded = True
+            try:
+                pg.reload(wait_until="domcontentloaded", timeout=30000)
+            except Exception:
+                pass
+        pg.wait_for_timeout(1000)
+    return last_txt
+
+
 def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
@@ -1751,9 +1788,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
 
         pg.on("response", _on_fk_response)
         pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
-        pg.wait_for_timeout(4500)
-        _dismiss_fk_popups(pg)
-        _fk_body = pg.evaluate("() => (document.body?.innerText || '')")
+        _fk_body = _wait_for_fk_tiles(pg, max_wait_s=25)
         _fk_is_mkt = _is_fk_marketing_page(_fk_body)
         _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or _fk_is_mkt
         if _fk_logged_out:
@@ -1770,9 +1805,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 ).strip()
                 return out
             pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
-            pg.wait_for_timeout(4500)
-            _dismiss_fk_popups(pg)
-            _fk_body = pg.evaluate("() => (document.body?.innerText || '')")
+            _fk_body = _wait_for_fk_tiles(pg, max_wait_s=25)
             _fk_is_mkt = _is_fk_marketing_page(_fk_body)
             _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or _fk_is_mkt
             if _fk_logged_out:
@@ -1783,7 +1816,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                     else f"url={pg.url[:100]} relogin={relogin_reason}"
                 ).strip()
                 return out
-        body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+        body_txt = _fk_body
         # Flipkart Forward Orders displays count ABOVE label: "0\nTo Accept", "0\nTo Pack", "24\nTo Dispatch"
         m_acc = re.search(r"(\d+)\s*\n+\s*To\s+Accept\b", body_txt, re.I)
         m_pack = re.search(r"(\d+)\s*\n+\s*To\s+Pack\b", body_txt, re.I)
@@ -2009,6 +2042,11 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 out["status"] = "session_expired"
                 out["unshipped_count"] = None
                 out["note"] = f"fk_missing_orders_markers len={len((body_txt or '').strip())} url={pg.url[:80]}"
+                return out
+            if not m_pend and not oids:
+                out["status"] = "error"
+                out["unshipped_count"] = None
+                out["note"] = "fk_tiles_still_loading_skeleton"
                 return out
             cnt = int((m_pend.group(1) or m_pend.group(2)) if m_pend else 0)
             proof_ts = _upload_proof_screenshot(sb, "flipkart", pg, clip_mode="flipkart", force=force_proof)
