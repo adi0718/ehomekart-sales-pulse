@@ -152,6 +152,8 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
       .filter((j) => {
         // Ads logs belong exclusively on the Ads Bot tab, never in Orders
         if (j.type === 'ads') return false;
+        // Print Queue logs belong exclusively in Print Logs, never in Orders -> Sync Logs
+        if ((j.channel || '').toLowerCase() === 'print_queue') return false;
         if (logCategory === 'orders') {
           if (j.type !== 'pick' && j.type !== 'process') return false;
         } else {

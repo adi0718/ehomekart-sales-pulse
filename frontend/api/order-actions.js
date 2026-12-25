@@ -966,7 +966,7 @@ export default async function handler(req, res) {
         auto_move_printed: autoMovePrinted,
         ...mrpExtra,
       },
-      priority: 95,
+      priority: 120,
       requested_by: auth.email || '',
     });
     return res.status(200).json({
