@@ -2011,5 +2011,49 @@ class TestPerSlotOrderScope(unittest.TestCase):
         self.assertEqual(df_1602[0]["params"]["dates"], "today,tomorrow")
 
 
+class TestFirstCryMultiQtyRule(unittest.TestCase):
+    def test_extract_oms_row_qty_variants(self) -> None:
+        import oms_process_orders as opo
+
+        self.assertEqual(
+            opo._extract_oms_row_qty(
+                {"skuCell": "SkuCode: PG_206 Qty: 1 MRP: 999", "qtyCell": "1", "rowText": "OrderID: FC123456"}
+            ),
+            1,
+        )
+        self.assertEqual(
+            opo._extract_oms_row_qty(
+                {"skuCell": "SkuCode: PG_206 Qty : 2", "qtyCell": "", "rowText": ""}
+            ),
+            2,
+        )
+        self.assertEqual(
+            opo._extract_oms_row_qty(
+                {"skuCell": "SkuCode: PG_206 Quantity=3", "qtyCell": "", "rowText": ""}
+            ),
+            3,
+        )
+        self.assertEqual(
+            opo._extract_oms_row_qty(
+                {"skuCell": "SkuCode: PG_206", "qtyCell": "2", "rowText": "OrderID: FC999999"}
+            ),
+            2,
+        )
+        # Sums multiple Qty tokens inside one row
+        self.assertEqual(
+            opo._extract_oms_row_qty(
+                {"skuCell": "SkuCode: PG_206 Qty: 1 | SkuCode: PG_602 Qty: 1", "qtyCell": "", "rowText": ""}
+            ),
+            2,
+        )
+        # Does not falsely parse OrderID / MRP as qty
+        self.assertEqual(
+            opo._extract_oms_row_qty(
+                {"skuCell": "SkuCode: PG_206 MRP: 1499", "qtyCell": "INR 1499", "rowText": "OrderID: FC888777"}
+            ),
+            1,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

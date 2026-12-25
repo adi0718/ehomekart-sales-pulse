@@ -1450,6 +1450,25 @@ def _matches_date_selection(sla_text: str, selected_dates: set[str], future_date
     return False
 
 
+def _extract_oms_row_qty(row: dict[str, str]) -> int:
+    """Extract total ordered unit qty from an OMSGuru orders table row (conservative: defaults to 1)."""
+    for field in ("skuCell", "qtyCell", "rowText"):
+        txt = str(row.get(field) or "").strip()
+        if not txt:
+            continue
+        matches = re.findall(r"\b(?:Qty|Quantity)\s*[:=\-]?\s*(\d+)\b", txt, re.I)
+        if matches:
+            total = sum(int(m) for m in matches)
+            if total > 0:
+                return total
+    qty_cell = str(row.get("qtyCell") or "").strip()
+    if re.fullmatch(r"\d+", qty_cell):
+        val = int(qty_cell)
+        if val > 0:
+            return val
+    return 1
+
+
 def _channel_filter_qs(channel_id: str) -> str:
     return urllib.parse.quote(json.dumps({"channel_company_id": {"0": channel_id}}, separators=(",", ":")))
 
@@ -1472,6 +1491,7 @@ def _scan_channel_rows(page: Page, endpoint: str, channel_id: str) -> list[dict[
               if (!cb) return null;
               const tds = Array.from(tr.querySelectorAll('td')).map(td => (td.innerText || '').replace(/\\s+/g, ' ').trim());
               const skuCell = tds[4] || '';
+              const qtyCell = tds[5] || '';
               const trText = (tr.innerText || '').replace(/\\s+/g, ' ').trim();
               const skuCount = (trText.match(/\\bSkuCode\\b/gi) || []).length;
               return {
@@ -1479,6 +1499,8 @@ def _scan_channel_rows(page: Page, endpoint: str, channel_id: str) -> list[dict[
                 orderCell: tds[1] || '',
                 dateCell: tds[2] || '',
                 skuCell,
+                qtyCell,
+                rowText: trText,
                 skuCount: String(skuCount),
                 slaCell: tds[6] || ''
               };
@@ -1935,8 +1957,10 @@ def _process_channel_orders_impl(
             matched_rows = [
                 r for r in rows if _matches_date_selection(r.get("slaCell", ""), dates_set, future_date=future_date)
             ]
-            # FirstCry multi-SKU orders MUST be processed manually on the FirstCry portal (never touch in OMSGuru).
+            # FirstCry multi-SKU AND single-SKU multi-qty (qty > 1) orders MUST be split & processed
+            # manually on the FirstCry portal (never touch in OMSGuru). FirstCry ONLY.
             skipped_multi_sku: list[dict[str, str]] = []
+            skipped_multi_qty: list[dict[str, str]] = []
             if channel_key == "fc" and matched_rows:
                 def _fc_oid(row: dict[str, str]) -> str:
                     txt = row.get("orderCell", "")
@@ -1949,7 +1973,7 @@ def _process_channel_orders_impl(
                     if oid:
                         oid_counts[oid] = oid_counts.get(oid, 0) + 1
 
-                single_sku_rows: list[dict[str, str]] = []
+                single_ok_rows: list[dict[str, str]] = []
                 for r in matched_rows:
                     oid = _fc_oid(r)
                     try:
@@ -1958,42 +1982,80 @@ def _process_channel_orders_impl(
                         sc = 0
                     if sc <= 0:
                         sc = len(re.findall(r"\bSkuCode\b", r.get("skuCell", ""), re.I))
-                    is_multi = sc > 1 or (bool(oid) and oid_counts.get(oid, 0) > 1)
-                    if is_multi:
+                    is_multi_sku = sc > 1 or (bool(oid) and oid_counts.get(oid, 0) > 1)
+                    qty_val = _extract_oms_row_qty(r)
+                    is_multi_qty = qty_val > 1
+                    if is_multi_sku:
                         skipped_multi_sku.append(r)
+                    elif is_multi_qty:
+                        skipped_multi_qty.append(r)
                     else:
-                        single_sku_rows.append(r)
+                        single_ok_rows.append(r)
 
-                if skipped_multi_sku:
-                    multi_oids = sorted({(_fc_oid(r) or r.get("cb") or "unknown") for r in skipped_multi_sku})
-                    print(
-                        f"[FC_SKIP_MULTI_SKU] Skipping {len(skipped_multi_sku)} FirstCry multi-SKU row(s) "
-                        f"for manual processing on FirstCry portal: {multi_oids}"
-                    )
+                skipped_manual_fc = skipped_multi_sku + skipped_multi_qty
+                if skipped_manual_fc:
+                    multi_sku_oids = sorted({(_fc_oid(r) or r.get("cb") or "unknown") for r in skipped_multi_sku})
+                    multi_qty_oids = sorted({(_fc_oid(r) or r.get("cb") or "unknown") for r in skipped_multi_qty})
+                    all_skipped_oids = sorted(set(multi_sku_oids + multi_qty_oids))
+                    if skipped_multi_sku:
+                        print(
+                            f"[FC_SKIP_MULTI_SKU] Skipping {len(skipped_multi_sku)} FirstCry multi-SKU row(s) "
+                            f"for manual split on FirstCry portal: {multi_sku_oids}"
+                        )
+                    if skipped_multi_qty:
+                        print(
+                            f"[FC_SKIP_MULTI_QTY] Skipping {len(skipped_multi_qty)} FirstCry multi-qty (qty>1) row(s) "
+                            f"for manual split on FirstCry portal: {multi_qty_oids}"
+                        )
                     if not dry_run:
+                        reasons: list[str] = []
+                        if multi_sku_oids:
+                            reasons.append("multi-SKU")
+                        if multi_qty_oids:
+                            reasons.append("multi-qty")
                         record_attention(
                             "pack_failed",
                             channel="fc",
-                            summary=f"FirstCry manual portal action required (multi-SKU): {', '.join(multi_oids[:5])}",
-                            details={"reason": "multi_sku_manual_fc", "order_ids": multi_oids[:50]},
+                            summary=f"FirstCry manual portal split required ({' & '.join(reasons)}): {', '.join(all_skipped_oids[:5])}",
+                            details={
+                                "reason": "multi_sku_or_qty_manual_fc",
+                                "order_ids": all_skipped_oids[:50],
+                                "multi_sku_order_ids": multi_sku_oids[:50],
+                                "multi_qty_order_ids": multi_qty_oids[:50],
+                            },
                             run_id=jr.run_id if jr else None,
                         )
-                    matched_rows = single_sku_rows
+                    matched_rows = single_ok_rows
 
+            skipped_manual_count = len(skipped_multi_sku) + len(skipped_multi_qty)
             matched_ids = [r["cb"] for r in matched_rows if r.get("cb")]
-            step(jr, "opened OMSGuru", {"new": len(matched_ids), "scanned_total": len(rows), "multi_sku_skipped": len(skipped_multi_sku)})
+            step(
+                jr,
+                "opened OMSGuru",
+                {
+                    "new": len(matched_ids),
+                    "scanned_total": len(rows),
+                    "multi_sku_skipped": len(skipped_multi_sku),
+                    "multi_qty_skipped": len(skipped_multi_qty),
+                },
+            )
             dates_desc = "+".join(sorted(dates_set)) + (f" ({future_date})" if future_date else "")
             print(f"{channel_label}: {len(matched_ids)} of {len(rows)} New order(s) match [{dates_desc}]")
             for r in matched_rows[:10]:
                 print("  *", r["orderCell"], "|", r["slaCell"])
 
-            if not matched_ids and skipped_multi_sku:
-                multi_oids = sorted({(re.search(r"OrderID\s*[: ]?\s*([A-Za-z0-9_-]{6,})", r.get("orderCell", ""), re.I).group(1).strip() if re.search(r"OrderID\s*[: ]?\s*([A-Za-z0-9_-]{6,})", r.get("orderCell", ""), re.I) else r.get("cb") or "unknown") for r in skipped_multi_sku})
+            if not matched_ids and skipped_manual_count > 0:
+                all_skipped_rows = skipped_multi_sku + skipped_multi_qty
+                multi_oids = sorted({(re.search(r"OrderID\s*[: ]?\s*([A-Za-z0-9_-]{6,})", r.get("orderCell", ""), re.I).group(1).strip() if re.search(r"OrderID\s*[: ]?\s*([A-Za-z0-9_-]{6,})", r.get("orderCell", ""), re.I) else r.get("cb") or "unknown") for r in all_skipped_rows})
                 finish_run(
                     jr,
                     status="partial" if not dry_run else "ok",
-                    current_step="multi-SKU skipped (manual FC)",
-                    progress={"new": len(multi_oids), "multi_sku_skipped": len(multi_oids)},
+                    current_step="multi-SKU/qty skipped (manual FC)",
+                    progress={
+                        "new": len(multi_oids),
+                        "multi_sku_skipped": len(skipped_multi_sku),
+                        "multi_qty_skipped": len(skipped_multi_qty),
+                    },
                 )
                 return 0
 
