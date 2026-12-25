@@ -1979,6 +1979,22 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             invoice_printer=invoice_printer,
             print_now=params.get("print_now", True) is not False,
         )
+        printed_list = list(res.get("printed_files") or [])
+        if printed_list:
+            page_checks = res.get("page_checks") or {}
+            total_pages = sum(int((v or {}).get("pages") or 0) for v in page_checks.values())
+            _append_print_log(date_str, {
+                "action": "reprint",
+                "user": str(params.get("requested_by") or ""),
+                "engine": "RAW-TSPL" if any("MRP" in f and "A5" not in f for f in printed_list) else "SumatraPDF",
+                "label_printer": str(params.get("df_small_label_printer") or params.get("mrp_printer") or label_printer or ""),
+                "invoice_printer": str(params.get("df_large_label_printer") or invoice_printer or ""),
+                "files": printed_list,
+                "batch_ids": ["REPRINT"],
+                "pages": total_pages,
+                "order_ids": list(res.get("matched") or []),
+                "auto_moved": [],
+            })
         sync_print_queue_manifest(date_str, force=True)
         return res
     if action in ("generate_mrp", "mrp_fill_print", "mrp_reload_print"):

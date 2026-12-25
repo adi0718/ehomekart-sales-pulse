@@ -607,7 +607,20 @@ export default async function handler(req, res) {
         times: ['09:15', '11:15', '13:45', '16:05'],
         alert_on_mismatch: true,
       };
-      return res.status(200).json({ ok: true, logs, audit, printSchedule });
+      let queuedJobs = [];
+      try {
+        const qRes = await fetch(
+          `${supabaseUrl}/rest/v1/ops_jobs?select=id,status,priority,created_at,params&channel=eq.print_queue&status=in.(queued,running)&order=created_at.desc&limit=10`,
+          { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
+        );
+        if (qRes.ok) {
+          const rows = await qRes.json();
+          if (Array.isArray(rows)) queuedJobs = rows;
+        }
+      } catch (_) {
+        // non-fatal
+      }
+      return res.status(200).json({ ok: true, logs, audit, printSchedule, queuedJobs });
     }
     const wantAdsConfig = req.query?.ads_config === '1' || reqUrl.includes('ads_config=1');
     if (wantAdsConfig) {

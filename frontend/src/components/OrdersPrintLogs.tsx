@@ -85,6 +85,9 @@ function makePrintId(logId: string, tsIso: string, orderId: string): string {
 export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => {
   const todayIst = getIstDateStr(new Date());
   const [logs, setLogs] = useState<PrintLogEntry[]>([]);
+  const [queuedJobs, setQueuedJobs] = useState<
+    { id: number; status: string; priority?: number; created_at?: string; params?: Record<string, any> }[]
+  >([]);
   const [audit, setAudit] = useState<PrintAuditReport | null>(null);
   const [sched, setSched] = useState<PrintScheduleConfig>({
     enabled: true,
@@ -178,6 +181,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
       if (!resp.ok) return;
       const data = await resp.json();
       if (Array.isArray(data?.logs)) setLogs(data.logs);
+      if (Array.isArray(data?.queuedJobs)) setQueuedJobs(data.queuedJobs);
       if (data?.audit) setAudit(data.audit);
       if (data?.printSchedule) {
         setSched(data.printSchedule);
@@ -193,6 +197,12 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
   useEffect(() => {
     if (open) load();
   }, [open, load]);
+
+  useEffect(() => {
+    if (!open || queuedJobs.length === 0) return;
+    const t = window.setInterval(load, 5000);
+    return () => window.clearInterval(t);
+  }, [open, queuedJobs.length, load]);
 
   const runAuditNow = async () => {
     if (!session?.access_token) return;
@@ -275,6 +285,32 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
           {toast && (
             <div className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">
               {toast}
+            </div>
+          )}
+
+          {queuedJobs.length > 0 && (
+            <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 space-y-1">
+              <div className="font-semibold text-amber-900 flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Active Print Jobs ({queuedJobs.length})
+              </div>
+              {queuedJobs.map((qj) => {
+                const act = String(qj.params?.print_action || 'scan').toUpperCase();
+                const by = String(qj.params?.requested_by || '').trim();
+                const st = String(qj.status || 'queued').toUpperCase();
+                return (
+                  <div key={qj.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900">
+                    <span>
+                      <span className="font-mono-num font-bold">#{qj.id}</span> · {act}
+                      {qj.created_at ? ` · ${formatIstTime(qj.created_at)}` : ''}
+                      {by ? ` · ${by}` : ''}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-amber-300">
+                      {st}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           )}
 
