@@ -1796,13 +1796,14 @@ def _planner_loop(host: str) -> None:
                 drive_ok = DAILY_SLIPS_ROOT.exists() and DAILY_SLIPS_ROOT.is_dir()
                 if drive_ok:
                     _drive_stall_count = 0
-                    try:
-                        from accounting_export import sync_pending_drive_exports
-                        ae_written = sync_pending_drive_exports(client, drive_root=DAILY_SLIPS_ROOT)
-                        if ae_written:
-                            print(f"[planner:{host}] Synced {ae_written} accounting CSV export(s) to Drive", flush=True)
-                    except Exception as ae_exc:
-                        print(f"[planner:{host}] accounting CSV drive sync skipped ({ae_exc})", flush=True)
+                    if os.getenv("ACCOUNTING_CSV_SYNC_ENABLED", "0") == "1":
+                        try:
+                            from accounting_export import sync_pending_drive_exports
+                            ae_written = sync_pending_drive_exports(client, drive_root=DAILY_SLIPS_ROOT)
+                            if ae_written:
+                                print(f"[planner:{host}] Synced {ae_written} accounting CSV export(s) to Drive", flush=True)
+                        except Exception as ae_exc:
+                            print(f"[planner:{host}] accounting CSV drive sync skipped ({ae_exc})", flush=True)
                 else:
                     _drive_stall_count = getattr(_planner_tick, "_drive_stall_count", 0) + 1
                 _planner_tick._drive_stall_count = _drive_stall_count  # type: ignore[attr-defined]

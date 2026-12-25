@@ -18,6 +18,7 @@ import type { DashboardTab, DateRangePreset, StatusFilterMode } from '../types';
 import { formatRelativeTime, getNextSyncLabel, shortChannelLabel } from '../lib/formatters';
 
 export type DashboardTheme = 'ivory' | 'clay' | 'olive' | 'espresso';
+const SHOW_ACCOUNTING_CSV_TAB = import.meta.env.VITE_SHOW_ACCOUNTING_CSV === 'true';
 
 interface ChannelOption {
   name: string;
@@ -215,18 +216,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   </span>
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => onTabChange('accounting')}
-                className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
-                  activeTab === 'accounting'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <FileSpreadsheet className="w-3 h-3 text-emerald-600" />
-                <span>Accounting CSV</span>
-              </button>
+              {SHOW_ACCOUNTING_CSV_TAB && (
+                <button
+                  type="button"
+                  onClick={() => onTabChange('accounting')}
+                  className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                    activeTab === 'accounting'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <FileSpreadsheet className="w-3 h-3 text-emerald-600" />
+                  <span>Accounting CSV</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onTabChange('ads')}
