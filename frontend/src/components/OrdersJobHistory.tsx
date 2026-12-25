@@ -287,8 +287,8 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                       <span className="font-mono-num font-bold text-xs text-fg">
                         #{job.id} · {formatIstTime(ts)}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-subtle text-fg-2 text-[11px] font-semibold uppercase">
-                        {job.channel || job.type}
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-subtle border border-line">
+                        <ChannelLogo channel={job.channel || job.type} />
                       </span>
                       <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-text text-[11px] font-semibold">
                         {job.source}
@@ -356,7 +356,10 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                         )}
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap font-semibold text-fg">
-                        {job.channel || 'all'} <span className="text-fg-muted font-normal">· {job.type}</span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <ChannelLogo channel={job.channel || 'all'} />
+                          <span className="text-fg-muted font-normal">· {job.type}</span>
+                        </span>
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap text-[11px] text-fg-2">
                         <span className="inline-flex items-center gap-1">
