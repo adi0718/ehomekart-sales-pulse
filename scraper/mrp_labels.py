@@ -850,6 +850,48 @@ def format_mrp_pdf_filename(qty: int, batch_code: str, *, fmt: str = "small", hh
     return f"DF_{ts}_MRP{q}_B{b}.pdf"
 
 
+def write_df_bartender_csv(
+    items: list[dict[str, Any]],
+    dest_dir: str | Path,
+    batch_code: str,
+) -> Path | None:
+    """
+    Write clean UTF-8 BarTender CSV (`ASIN,SKU,QTY`) aggregated per (ASIN, SKU) for a DF batch.
+    Filename: `DF_<batch_id>_BARTENDER_SMALL_MRP.csv` inside `dest_dir`.
+    """
+    import csv
+    from collections import OrderedDict
+
+    agg: OrderedDict[tuple[str, str], int] = OrderedDict()
+    for it in items or []:
+        asin = str(it.get("asin") or "").strip().upper()
+        sku = str(it.get("merchant_sku") or it.get("sku") or "").strip()
+        try:
+            qty = int(it.get("qty") or 1)
+        except Exception:
+            qty = 1
+        if not asin and not sku:
+            continue
+        if qty <= 0:
+            qty = 1
+        key = (asin, sku)
+        agg[key] = agg.get(key, 0) + qty
+
+    if not agg:
+        return None
+
+    b = re.sub(r"[^A-Za-z0-9_-]+", "", str(batch_code or "1")) or "1"
+    out_dir = Path(dest_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"DF_{b}_BARTENDER_SMALL_MRP.csv"
+    with out_path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["ASIN", "SKU", "QTY"])
+        for (asin, sku), total_qty in agg.items():
+            w.writerow([asin, sku, int(total_qty)])
+    return out_path
+
+
 def generate_df_mrp_for_invoice(
     invoice_pdf: str | Path,
     dest_dir: str | Path,
@@ -897,11 +939,31 @@ def generate_df_mrp_for_invoice(
         fname = format_mrp_pdf_filename(len(matched), batch_code or "1", fmt=fmt, hhmm=hhmm)
         out_path = generate_mrp_labels_pdf(matched, Path(dest_dir) / fname, fmt=fmt)
 
+    # Always emit BarTender small-MRP CSV (ASIN,SKU,QTY) for every DF batch (immediate workaround)
+    csv_path: Path | None = None
+    try:
+        csv_source = matched if matched else inv_items
+        if csv_source:
+            # Build aggregated rows using matched master SKU when available, falling back to invoice items
+            csv_rows: list[dict[str, Any]] = []
+            if matched:
+                for m in matched:
+                    csv_rows.append({"asin": m.get("asin") or "", "merchant_sku": m.get("merchant_sku") or m.get("sku") or "", "qty": 1})
+                for mi in missing:
+                    csv_rows.append({"asin": mi.get("asin") or "", "merchant_sku": mi.get("merchant_sku") or mi.get("sku") or "", "qty": int(mi.get("qty") or 1)})
+            else:
+                csv_rows = list(inv_items)
+            csv_path = write_df_bartender_csv(csv_rows, dest_dir, batch_code or "1")
+    except Exception as csv_exc:
+        print(f"[mrp_labels] BarTender CSV export skipped ({csv_exc})", flush=True)
+
     return {
         "ok": True,
         "skipped": False,
         "pdf_path": str(out_path) if out_path else None,
         "file_name": fname,
+        "bartender_csv_path": str(csv_path) if csv_path else None,
+        "bartender_csv_name": csv_path.name if csv_path else "",
         "matched_count": len(matched),
         "missing_items": missing,
         "batch_code": batch_code,

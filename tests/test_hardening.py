@@ -1393,6 +1393,33 @@ class TestMrpLabels(unittest.TestCase):
             self.assertAlmostEqual(d_lg[0].rect.height * 25.4 / 72.0, 297.0, delta=0.5)
             d_lg.close()
 
+    def test_write_df_bartender_csv_aggregates_cleanly(self):
+        import csv
+        import tempfile
+        from pathlib import Path
+        import mrp_labels as ml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            items = [
+                {"asin": "b0h49pxm23", "merchant_sku": "FR-LEHAR_Blue", "qty": 2},
+                {"asin": "B0H49PXM23", "merchant_sku": "FR-LEHAR_Blue", "qty": 1},
+                {"asin": "B0999TEST1", "merchant_sku": "SKU-TWO", "qty": 3},
+            ]
+            out = ml.write_df_bartender_csv(items, Path(tmp), "B6")
+            self.assertIsNotNone(out)
+            assert out is not None
+            self.assertEqual(out.name, "DF_B6_BARTENDER_SMALL_MRP.csv")
+            with out.open("r", encoding="utf-8", newline="") as fh:
+                rows = list(csv.reader(fh))
+            self.assertEqual(
+                rows,
+                [
+                    ["ASIN", "SKU", "QTY"],
+                    ["B0H49PXM23", "FR-LEHAR_Blue", "3"],
+                    ["B0999TEST1", "SKU-TWO", "3"],
+                ],
+            )
+
     def test_df_invoice_backfill_without_oms_order_and_a5_label_count(self):
         import tempfile
         from pathlib import Path

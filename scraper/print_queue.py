@@ -894,7 +894,18 @@ def maybe_auto_print_after_process(
                 gen = generate_df_mrp_for_invoice(inv_path, tp_dir, channel="DF", batch_code=bcode, fmt=mrp_fmt)
                 if gen.get("file_name") and _safe_resolve_pdf(tp_dir, gen["file_name"]) is not None:
                     mrp_generated.append(gen["file_name"])
-                    existing.append(gen["file_name"])
+                    # Pause auto-printing of small_mrp until TSC DA310 (Copy 2) paper size is set to 50x25mm
+                    # (A5 MRP, shipping labels, invoices, and the BarTender CSV remain active).
+                    auto_print_small = os.getenv("AUTO_PRINT_SMALL_MRP", "0").strip().lower() in ("1", "true", "yes")
+                    gen_meta = _parse_pdf_filename(gen["file_name"])
+                    if gen_meta.get("kind") == "mrp_small" and not auto_print_small:
+                        print(
+                            f"[print_queue] Paused auto-print for small MRP {gen['file_name']} "
+                            f"(use BarTender CSV {gen.get('bartender_csv_name') or 'DF_*_BARTENDER_SMALL_MRP.csv'}).",
+                            flush=True,
+                        )
+                    else:
+                        existing.append(gen["file_name"])
                 if gen.get("missing_items"):
                     alerts = load_missing_mrp_alerts(d)
                     seen = {(str(a.get("batch_id") or ""), str(a.get("asin") or "").upper()) for a in alerts}
