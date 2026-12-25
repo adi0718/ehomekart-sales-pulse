@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Sparkles, ChevronDown, ChevronRight } from 'lucide-react';
+import { ChannelLogo, normalizeChannelLogoKey } from './ChannelLogo';
 import type { OmsOrder, SkuCatalogItem } from '../types';
 import {
   formatINR,
@@ -212,7 +213,11 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                     : 'bg-card border-line hover:bg-subtle'
                 }`}
               >
-                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
+                {normalizeChannelLogoKey(c.name) !== 'other' ? (
+                  <ChannelLogo channel={c.name} showLabel={false} />
+                ) : (
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
+                )}
                 <span className="font-semibold text-fg">{c.label}</span>
                 <span className="font-bold text-fg">{c.count}</span>
                 <span className="text-fg-muted">·</span>
@@ -287,6 +292,9 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                       className="hidden sm:inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-full text-[11px] font-semibold truncate"
                       style={{ backgroundColor: `${g.channelColor}18`, color: g.channelColor }}
                     >
+                      {normalizeChannelLogoKey(g.channelName) !== 'other' && (
+                        <ChannelLogo channel={g.channelName} showLabel={false} />
+                      )}
                       {g.channelLabel}
                     </span>
 
@@ -318,11 +326,14 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                             </span>
                           )}
                         </div>
-                        <div className="sm:hidden text-[11px] text-fg-muted truncate mt-0.5">
+                        <div className="sm:hidden flex items-center gap-1 text-[11px] text-fg-muted truncate mt-0.5">
+                          {normalizeChannelLogoKey(g.channelName) !== 'other' && (
+                            <ChannelLogo channel={g.channelName} showLabel={false} />
+                          )}
                           <span className="font-semibold" style={{ color: g.channelColor }}>
                             {g.channelLabel}
                           </span>
-                          {g.brand ? ` · ${g.brand}` : ''} · {g.status}
+                          <span className="truncate">{g.brand ? ` · ${g.brand}` : ''} · {g.status}</span>
                         </div>
                       </div>
                     </div>

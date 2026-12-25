@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, TrendingUp, TrendingDown } from 'lucide-react';
+import { ChannelLogo, normalizeChannelLogoKey } from './ChannelLogo';
 import type { OmsOrder, SkuCatalogItem } from '../types';
 import { formatINR, getChannelColor, shortChannelLabel } from '../lib/formatters';
 import { resolveOrderLineProfit, type PortalProfitsData } from '../lib/portalProfit';
@@ -471,7 +472,12 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                     } ${isDimmed ? 'opacity-50 hover:opacity-85' : 'opacity-100'}`}
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="truncate text-xs font-bold text-fg">{ch.label}</span>
+                      <span className="inline-flex items-center gap-1.5 min-w-0 truncate text-xs font-bold text-fg">
+                        {normalizeChannelLogoKey(ch.name) !== 'other' && (
+                          <ChannelLogo channel={ch.name} showLabel={false} />
+                        )}
+                        <span className="truncate">{ch.label}</span>
+                      </span>
                       <span className="text-xs font-bold font-mono-num shrink-0" style={{ color: ch.color }}>
                         {ch.sharePct}%
                       </span>

@@ -226,13 +226,14 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                 key={k}
                 type="button"
                 onClick={() => setChannelFilter(k)}
-                className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
                   channelFilter === k
                     ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
                     : 'text-fg-2 hover:text-fg'
                 }`}
               >
-                {lbl}
+                {k !== 'all' && <ChannelLogo channel={k} showLabel={false} />}
+                <span>{lbl}</span>
               </button>
             ))}
           </div>

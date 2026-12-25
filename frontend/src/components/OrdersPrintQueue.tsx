@@ -1135,44 +1135,9 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                     </button>
                   </div>
                 </div>
-                      </div>
-                      {matched.length > 0 && (
-                        <div className="space-y-1 pl-6">
-                          {matched.map((fo) => (
-                            <div
-                              key={`mfo-${item.id}-${fo.id}`}
-                              className="rounded-md border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center gap-x-2 gap-y-0.5"
-                              style={{
-                                backgroundColor: 'var(--danger-soft, rgba(244,63,94,0.14))',
-                                borderColor: 'color-mix(in srgb, var(--danger, #f43f5e) 35%, transparent)',
-                                color: 'var(--danger, #be123c)',
-                              }}
-                            >
-                              <AlertTriangle className="w-3 h-3 shrink-0" />
-                              <span className="font-bold">Manage on portal:</span>
-                              {(fo.picklist_id || fo.batch_id) && (
-                                <span className="font-mono font-semibold">
-                                  Picklist/Batch {fo.picklist_id || fo.batch_id}
-                                </span>
-                              )}
-                              {fo.order_ids.length > 0 && (
-                                <span className="font-mono font-bold">
-                                  Order ID: {fo.order_ids.slice(0, 6).join(', ')}
-                                </span>
-                              )}
-                              <span style={{ color: 'var(--text-secondary)' }}>
-                                {fo.summary.split('\n')[0].slice(0, 120)}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </>
+              </div>
             );
-          })()}
+          })}
         </div>
       )}
 
@@ -1380,9 +1345,44 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
-              </div>
+                      </div>
+                      {matched.length > 0 && (
+                        <div className="space-y-1 pl-6">
+                          {matched.map((fo) => (
+                            <div
+                              key={`mfo-${item.id}-${fo.id}`}
+                              className="rounded-md border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center gap-x-2 gap-y-0.5"
+                              style={{
+                                backgroundColor: 'var(--danger-soft, rgba(244,63,94,0.14))',
+                                borderColor: 'color-mix(in srgb, var(--danger, #f43f5e) 35%, transparent)',
+                                color: 'var(--danger, #be123c)',
+                              }}
+                            >
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span className="font-bold">Manage on portal:</span>
+                              {(fo.picklist_id || fo.batch_id) && (
+                                <span className="font-mono font-semibold">
+                                  Picklist/Batch {fo.picklist_id || fo.batch_id}
+                                </span>
+                              )}
+                              {fo.order_ids.length > 0 && (
+                                <span className="font-mono font-bold">
+                                  Order ID: {fo.order_ids.slice(0, 6).join(', ')}
+                                </span>
+                              )}
+                              <span style={{ color: 'var(--text-secondary)' }}>
+                                {fo.summary.split('\n')[0].slice(0, 120)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </>
             );
-          })}
+          })()}
         </div>
       )}
 

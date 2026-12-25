@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
+import { ChannelLogo } from './ChannelLogo';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -1409,7 +1410,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   {/* Compact Card Header */}
                   <div className="flex items-start justify-between gap-1.5">
                     <div className="min-w-0">
-                      <div className="text-[13px] font-bold text-fg truncate leading-tight">{meta.title}</div>
+                      <div className="flex items-center gap-1.5 text-[13px] font-bold text-fg truncate leading-tight">
+                        <ChannelLogo channel={meta.key} showLabel={false} size="sm" />
+                        <span className="truncate">{meta.title}</span>
+                      </div>
                       <div className="text-[11px] font-mono-num text-fg-muted mt-0.5 truncate">
                         New <b className="text-fg">{omsSnap ? (snap.total ?? 0) : '—'}</b> · Pkd{' '}
                         <b className="text-success">{packedToday}</b>
