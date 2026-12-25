@@ -466,11 +466,12 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
           type="button"
           onClick={fetchLive}
           disabled={isChecking}
-          className="inline-flex items-center gap-1 text-[11px] font-semibold text-fg-2 hover:text-fg cursor-pointer disabled:opacity-50"
+          className="inline-flex items-center gap-1 text-[11px] font-semibold text-fg-2 hover:text-fg cursor-pointer disabled:opacity-50 justify-end min-w-[74px] sm:min-w-[122px] whitespace-nowrap shrink-0"
           title="Check live GitHub Actions / Office PC queue right now"
         >
           <RefreshCw className={`w-3 h-3 ${isChecking ? 'animate-spin' : ''}`} />
-          <span>{isChecking ? 'Checking...' : 'Check Live Status'}</span>
+          <span className="sm:hidden">{isChecking ? 'Syncing' : 'Refresh'}</span>
+          <span className="hidden sm:inline">{isChecking ? 'Checking...' : 'Check Live Status'}</span>
         </button>
       </div>
 
