@@ -3,11 +3,15 @@ import type { Session } from '@supabase/supabase-js';
 import {
   AlertTriangle,
   ArrowUpDown,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   ExternalLink,
   MapPin,
   RefreshCw,
   Save,
   Search,
+  Settings2,
   ShieldAlert,
   Sparkles,
   Truck,
@@ -69,7 +73,7 @@ interface ActiveScanJob {
 }
 
 type FilterMode = 'all' | 'hero' | 'suppressed' | 'hero_suppressed' | 'lost_bb' | 'slow_delivery';
-type SortKey = 'hero_rank' | 'asin' | 'status' | 'buy_box_price' | 'pin1' | 'pin2' | 'pin3';
+type SortKey = 'hero_rank' | 'sku' | 'status' | 'buy_box_price' | 'pin1' | 'pin2' | 'pin3';
 
 interface AsinHealthTabProps {
   session: Session | null;
@@ -95,7 +99,7 @@ function isSlowDelivery(row: AsinHealthSnapshot): boolean {
   return vals.some((d) => d > 4);
 }
 
-function deliveryBadgeCls(days: number | null): string {
+function deliveryChipCls(days: number | null): string {
   if (days === null || days === undefined || Number.isNaN(days)) {
     return 'bg-slate-100 text-slate-500 border-slate-200';
   }
@@ -104,7 +108,7 @@ function deliveryBadgeCls(days: number | null): string {
   return 'bg-rose-50 text-rose-700 border-rose-200';
 }
 
-function statusBadgeCls(status: string): string {
+function statusPillCls(status: string): string {
   const s = String(status || '').toLowerCase();
   if (s === 'active') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
   if (s === 'suppressed') return 'bg-rose-50 text-rose-700 border-rose-200';
@@ -116,6 +120,12 @@ function statusBadgeCls(status: string): string {
 function formatInr(val: number | null | undefined): string {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
   return `₹${Number(val).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+}
+
+function formatCompactInr(val: number): string {
+  if (val >= 100000) return `₹${(val / 100000).toFixed(1)}L`;
+  if (val >= 1000) return `₹${(val / 1000).toFixed(1)}k`;
+  return `₹${Math.round(val).toLocaleString('en-IN')}`;
 }
 
 export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
@@ -132,6 +142,8 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
   });
   const [editPins, setEditPins] = useState<PincodeConfig[]>(DEFAULT_PINCODES);
   const [editSellers, setEditSellers] = useState('ARK Traders, eHomeKart');
+  const [editorOpen, setEditorOpen] = useState(false);
+
   const [snapshots, setSnapshots] = useState<AsinHealthSnapshot[]>([]);
   const [latestRun, setLatestRun] = useState<AsinHealthRun | null>(null);
   const [activeJob, setActiveJob] = useState<ActiveScanJob | null>(null);
@@ -146,6 +158,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('hero_rank');
   const [sortAsc, setSortAsc] = useState(true);
+  const [expandedAsin, setExpandedAsin] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     if (isDemoMode || !session?.access_token) return;
@@ -234,6 +247,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
       if (data.config) {
         setConfig(data.config);
       }
+      setEditorOpen(false);
       setNoticeMsg('Saved 3-pincode config and seller names. Next scan will use these values.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed saving config');
@@ -278,20 +292,54 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
     let suppressed = 0;
     let heroSuppressed = 0;
     let lostBb = 0;
+    let lostBbPriceExposure = 0;
     let slowDelivery = 0;
     let lastScannedAt: string | null = latestRun?.finished_at || latestRun?.started_at || null;
+    const heroReasons = new Map<string, number>();
+
+    let priceSum = 0;
+    let priceCount = 0;
+
     for (const s of snapshots) {
+      if (typeof s.buy_box_price === 'number' && !Number.isNaN(s.buy_box_price) && s.buy_box_price > 0) {
+        priceSum += s.buy_box_price;
+        priceCount++;
+      }
       if (isSuppressedLike(s.status)) {
         suppressed++;
-        if (s.is_hero) heroSuppressed++;
+        if (s.is_hero) {
+          heroSuppressed++;
+          const reason = String(s.suppression_reason || '').trim() || 'Reason unspecified';
+          heroReasons.set(reason, (heroReasons.get(reason) || 0) + 1);
+        }
       }
-      if (s.buy_box_ours === false) lostBb++;
+      if (s.buy_box_ours === false) {
+        lostBb++;
+        if (typeof s.buy_box_price === 'number' && !Number.isNaN(s.buy_box_price)) {
+          lostBbPriceExposure += s.buy_box_price;
+        }
+      }
       if (isSlowDelivery(s)) slowDelivery++;
       if (s.scanned_at && (!lastScannedAt || s.scanned_at > lastScannedAt)) {
         lastScannedAt = s.scanned_at;
       }
     }
-    return { suppressed, heroSuppressed, lostBb, slowDelivery, lastScannedAt };
+
+    const avgBuyBoxPrice = priceCount > 0 ? priceSum / priceCount : null;
+    const heroReasonTags = Array.from(heroReasons.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5);
+
+    return {
+      suppressed,
+      heroSuppressed,
+      heroReasonTags,
+      lostBb,
+      lostBbPriceExposure,
+      avgBuyBoxPrice,
+      slowDelivery,
+      lastScannedAt,
+    };
   }, [snapshots, latestRun]);
 
   const filteredRows = useMemo(() => {
@@ -319,7 +367,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
         if (ra !== rb) return (ra - rb) * dir;
         return a.asin.localeCompare(b.asin) * dir;
       }
-      if (sortKey === 'asin') return a.asin.localeCompare(b.asin) * dir;
+      if (sortKey === 'sku') return String(a.sku || a.asin).localeCompare(String(b.sku || b.asin)) * dir;
       if (sortKey === 'status') return String(a.status).localeCompare(String(b.status)) * dir;
       if (sortKey === 'buy_box_price') {
         return ((a.buy_box_price ?? 9999999) - (b.buy_box_price ?? 9999999)) * dir;
@@ -358,28 +406,50 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
   }
 
   return (
-    <div className="space-y-3">
-      {/* Top Alert Banner ONLY when any Hero Top 100 ASIN is suppressed */}
+    <div className="space-y-2.5">
+      {/* Executive Hero Alert Strip (ONLY when Hero Top 100 ASINs are suppressed) */}
       {kpis.heroSuppressed > 0 && (
-        <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-rose-800 text-sm font-semibold">
-            <ShieldAlert className="w-5 h-5 shrink-0 text-rose-600" />
-            <span>
-              {kpis.heroSuppressed} Hero ASIN{kpis.heroSuppressed === 1 ? '' : 's'} Suppressed
-            </span>
+        <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 text-rose-800 text-sm font-bold shrink-0">
+              <ShieldAlert className="w-4 h-4 shrink-0 text-rose-600" />
+              <span>
+                {kpis.heroSuppressed} Hero ASIN{kpis.heroSuppressed === 1 ? '' : 's'} Suppressed
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {kpis.heroReasonTags.map(([reason, count]) => (
+                <button
+                  key={reason}
+                  type="button"
+                  onClick={() => {
+                    setFilterMode('hero_suppressed');
+                    if (reason !== 'Reason unspecified') setSearchQuery(reason);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-200 bg-white text-rose-700 text-[10px] font-semibold cursor-pointer hover:opacity-85 transition-opacity"
+                  title={`Filter Hero suppressed by: ${reason}`}
+                >
+                  <span className="max-w-[160px] truncate">{reason}</span>
+                  <span className="font-mono-num opacity-80">({count})</span>
+                </button>
+              ))}
+            </div>
           </div>
           <button
             type="button"
-            onClick={() => setFilterMode('hero_suppressed')}
-            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+            onClick={() => {
+              setFilterMode('hero_suppressed');
+              setSearchQuery('');
+            }}
+            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer transition-colors shrink-0"
           >
-            View Suppressed Hero ASINs
+            Isolate Hero Alerts
           </button>
         </div>
       )}
 
       {migrationRequired && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
           Database tables missing. Run{' '}
           <code className="font-mono-num font-semibold">supabase/migrations/013_asin_health.sql</code>{' '}
           in Supabase SQL Editor to enable ASIN Health storage.
@@ -387,7 +457,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
       )}
 
       {errorMsg && !migrationRequired && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 flex items-center justify-between gap-2">
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
           <button
             type="button"
@@ -400,7 +470,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
       )}
 
       {noticeMsg && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800 flex items-center justify-between gap-2">
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800 flex items-center justify-between gap-2">
           <span>{noticeMsg}</span>
           <button
             type="button"
@@ -412,89 +482,109 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
         </div>
       )}
 
-      {/* Summary KPI Bar + Manual Scan Buttons */}
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-2.5">
+      {/* Command Center KPI Strip + Scan Controls */}
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-2">
         <button
           type="button"
           onClick={() => setFilterMode('suppressed')}
-          className="text-left rounded-xl border p-3 transition-colors cursor-pointer"
+          className="text-left rounded-xl border px-3 py-2.5 transition-colors cursor-pointer"
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
         >
-          <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Suppressed
           </div>
-          <div
-            className={`text-xl font-bold font-mono-num mt-0.5 ${
-              kpis.suppressed > 0 ? 'text-rose-600' : 'text-emerald-600'
-            }`}
-          >
-            {kpis.suppressed}
+          <div className="flex items-baseline gap-1.5 mt-0.5">
+            <span
+              className={`text-xl font-bold font-mono-num ${
+                kpis.suppressed > 0 ? 'text-rose-600' : 'text-emerald-600'
+              }`}
+            >
+              {kpis.suppressed}
+            </span>
+            <span className="text-[10px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
+              ({kpis.heroSuppressed} hero)
+            </span>
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => setFilterMode('lost_bb')}
-          className="text-left rounded-xl border p-3 transition-colors cursor-pointer"
+          className="text-left rounded-xl border px-3 py-2.5 transition-colors cursor-pointer"
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
         >
-          <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Lost Buy Box
           </div>
-          <div
-            className={`text-xl font-bold font-mono-num mt-0.5 ${
-              kpis.lostBb > 0 ? 'text-amber-700' : 'text-emerald-600'
-            }`}
-          >
-            {kpis.lostBb}
+          <div className="flex items-baseline justify-between gap-1 mt-0.5">
+            <span
+              className={`text-xl font-bold font-mono-num ${
+                kpis.lostBb > 0 ? 'text-amber-700' : 'text-emerald-600'
+              }`}
+            >
+              {kpis.lostBb}
+            </span>
+            {kpis.lostBbPriceExposure > 0 && (
+              <span
+                className="text-[10px] font-mono-num font-semibold text-rose-600 px-1.5 py-0.2 rounded bg-rose-50 border border-rose-200"
+                title={`Sum of Buy Box unit prices across ${kpis.lostBb} Lost Buy Box listing(s)`}
+              >
+                {formatCompactInr(kpis.lostBbPriceExposure)} at risk
+              </span>
+            )}
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => setFilterMode('slow_delivery')}
-          className="text-left rounded-xl border p-3 transition-colors cursor-pointer"
+          className="text-left rounded-xl border px-3 py-2.5 transition-colors cursor-pointer"
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
         >
-          <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Slow Delivery (&gt;4d)
           </div>
-          <div
-            className={`text-xl font-bold font-mono-num mt-0.5 ${
-              kpis.slowDelivery > 0 ? 'text-orange-600' : 'text-emerald-600'
-            }`}
-          >
-            {kpis.slowDelivery}
+          <div className="flex items-baseline gap-1.5 mt-0.5">
+            <span
+              className={`text-xl font-bold font-mono-num ${
+                kpis.slowDelivery > 0 ? 'text-orange-600' : 'text-emerald-600'
+              }`}
+            >
+              {kpis.slowDelivery}
+            </span>
+            <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+              across 3 pins
+            </span>
           </div>
         </button>
 
         <div
-          className="rounded-xl border p-3"
+          className="rounded-xl border px-3 py-2.5"
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
         >
-          <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Last Scan
           </div>
           <div
-            className="text-sm font-semibold font-mono-num mt-1"
+            className="text-sm font-bold font-mono-num mt-1"
             style={{ color: 'var(--text-primary)' }}
           >
             {kpis.lastScannedAt ? formatRelativeTime(kpis.lastScannedAt) : 'Never'}
           </div>
-          <div className="text-[10px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[10px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
             {snapshots.length} ASINs tracked
           </div>
         </div>
 
         <div
-          className="col-span-2 rounded-xl border p-3 flex flex-wrap items-center justify-between gap-2"
+          className="col-span-2 rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2"
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
         >
-          <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold" style={{ color: 'var(--text-primary)' }}>
               Amazon.in Scan Queue
             </div>
-            <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+            <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
               {activeJob
                 ? `Job #${activeJob.id} (${activeJob.params?.scan_type || 'hero'}) ${activeJob.status}`
                 : 'Hero alt-days 06:00 IST • All Sun 04:00 IST'}
@@ -542,97 +632,145 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
         </div>
       </div>
 
-      {/* Editable 3-Pincode & Seller Names Bar */}
+      {/* Collapsible Pins & Sellers Bar (keeps table dominant on first paint) */}
       <div
-        className="rounded-xl border p-3 flex flex-wrap items-end gap-2.5"
+        className="rounded-xl border overflow-hidden"
         style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
       >
-        <div className="flex items-center gap-1 text-xs font-semibold mr-1 self-center" style={{ color: 'var(--text-secondary)' }}>
-          <MapPin className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-          <span>Delivery Pincodes</span>
-        </div>
-
-        {editPins.map((pinObj, idx) => (
-          <div key={idx} className="flex items-center gap-1">
-            <input
-              type="text"
-              value={pinObj.label}
-              onChange={(e) =>
-                setEditPins((prev) =>
-                  prev.map((p, i) => (i === idx ? { ...p, label: e.target.value } : p))
-                )
-              }
-              placeholder={`City ${idx + 1}`}
-              aria-label={`Pin ${idx + 1} label`}
-              className="w-24 rounded-lg border px-2 py-1 text-xs"
-              style={{
-                backgroundColor: 'var(--bg-subtle)',
-                borderColor: 'var(--border-card)',
-                color: 'var(--text-primary)',
-              }}
-            />
-            <input
-              type="text"
-              value={pinObj.pin}
-              maxLength={6}
-              onChange={(e) =>
-                setEditPins((prev) =>
-                  prev.map((p, i) =>
-                    i === idx ? { ...p, pin: e.target.value.replace(/\D/g, '').slice(0, 6) } : p
-                  )
-                )
-              }
-              placeholder="110008"
-              aria-label={`Pin ${idx + 1} code`}
-              className="w-20 rounded-lg border px-2 py-1 text-xs font-mono-num"
-              style={{
-                backgroundColor: 'var(--bg-subtle)',
-                borderColor: 'var(--border-card)',
-                color: 'var(--text-primary)',
-              }}
-            />
-          </div>
-        ))}
-
-        <div className="flex-1 min-w-[180px]">
-          <label
-            className="block text-[10px] font-medium mb-0.5"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            Our Seller Names (comma-separated)
-          </label>
-          <input
-            type="text"
-            value={editSellers}
-            onChange={(e) => setEditSellers(e.target.value)}
-            placeholder="ARK Traders, eHomeKart"
-            className="w-full rounded-lg border px-2 py-1 text-xs"
-            style={{
-              backgroundColor: 'var(--bg-subtle)',
-              borderColor: 'var(--border-card)',
-              color: 'var(--text-primary)',
-            }}
-          />
-        </div>
-
         <button
           type="button"
-          onClick={handleSaveConfig}
-          disabled={savingConfig}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+          onClick={() => setEditorOpen((v) => !v)}
+          className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer hover:bg-slate-50/70 transition-colors"
         >
-          <Save className="w-3.5 h-3.5" />
-          <span>{savingConfig ? 'Saving...' : 'Save'}</span>
+          <div className="flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            <span className="inline-flex items-center gap-1 font-semibold" style={{ color: 'var(--text-primary)' }}>
+              <MapPin className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+              <span>Pins &amp; Sellers</span>
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              {config.pincodes.map((p, i) => (
+                <span
+                  key={i}
+                  className="px-2 py-0.5 rounded-full border font-mono-num text-[10px]"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {p.label} {p.pin}
+                </span>
+              ))}
+              <span
+                className="px-2 py-0.5 rounded-full border text-[10px]"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  borderColor: 'var(--border-card)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                {config.our_seller_names.length} seller{config.our_seller_names.length === 1 ? '' : 's'}
+              </span>
+            </div>
+          </div>
+          <span
+            className="inline-flex items-center gap-1 text-[11px] font-semibold"
+            style={{ color: 'var(--accent)' }}
+          >
+            <Settings2 className="w-3 h-3" />
+            <span>{editorOpen ? 'Hide' : 'Edit'}</span>
+            {editorOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </span>
         </button>
+
+        {editorOpen && (
+          <div
+            className="px-3 py-2.5 border-t flex flex-wrap items-end gap-2.5"
+            style={{ borderColor: 'var(--border-card)', backgroundColor: 'var(--bg-subtle)' }}
+          >
+            {editPins.map((pinObj, idx) => (
+              <div key={idx} className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={pinObj.label}
+                  onChange={(e) =>
+                    setEditPins((prev) =>
+                      prev.map((p, i) => (i === idx ? { ...p, label: e.target.value } : p))
+                    )
+                  }
+                  placeholder={`City ${idx + 1}`}
+                  aria-label={`Pin ${idx + 1} label`}
+                  className="w-24 rounded-lg border px-2 py-1 text-xs"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <input
+                  type="text"
+                  value={pinObj.pin}
+                  maxLength={6}
+                  onChange={(e) =>
+                    setEditPins((prev) =>
+                      prev.map((p, i) =>
+                        i === idx ? { ...p, pin: e.target.value.replace(/\D/g, '').slice(0, 6) } : p
+                      )
+                    )
+                  }
+                  placeholder="110008"
+                  aria-label={`Pin ${idx + 1} code`}
+                  className="w-20 rounded-lg border px-2 py-1 text-xs font-mono-num"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-card)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+            ))}
+
+            <div className="flex-1 min-w-[180px]">
+              <label
+                className="block text-[10px] font-medium mb-0.5"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                Our Seller Names (comma-separated)
+              </label>
+              <input
+                type="text"
+                value={editSellers}
+                onChange={(e) => setEditSellers(e.target.value)}
+                placeholder="ARK Traders, eHomeKart"
+                className="w-full rounded-lg border px-2 py-1 text-xs"
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  borderColor: 'var(--border-card)',
+                  color: 'var(--text-primary)',
+                }}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSaveConfig}
+              disabled={savingConfig}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{savingConfig ? 'Saving...' : 'Save'}</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Filters & Search */}
+      {/* Main Command Center Table */}
       <div
         className="rounded-xl border overflow-hidden"
         style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
       >
         <div
-          className="p-3 border-b flex flex-wrap items-center justify-between gap-2"
+          className="px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2"
           style={{ borderColor: 'var(--border-card)' }}
         >
           <div className="flex flex-wrap items-center gap-1.5">
@@ -650,9 +788,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                 type="button"
                 onClick={() => setFilterMode(mode)}
                 className={`px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer transition-colors ${
-                  filterMode === mode
-                    ? 'bg-blue-50 text-blue-700 border-blue-300'
-                    : ''
+                  filterMode === mode ? 'bg-blue-50 text-blue-700 border-blue-300' : ''
                 }`}
                 style={
                   filterMode === mode
@@ -670,7 +806,10 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
             {filterMode === 'hero_suppressed' && (
               <button
                 type="button"
-                onClick={() => setFilterMode('all')}
+                onClick={() => {
+                  setFilterMode('all');
+                  setSearchQuery('');
+                }}
                 className="px-2.5 py-1 rounded-full text-xs font-medium border bg-rose-50 text-rose-700 border-rose-300 cursor-pointer"
               >
                 Hero Suppressed ({kpis.heroSuppressed}) ×
@@ -687,7 +826,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search ASIN, SKU, Seller..."
+              placeholder="Search SKU, ASIN, Seller, Reason..."
               className="w-full rounded-lg border pl-8 pr-2.5 py-1 text-xs"
               style={{
                 backgroundColor: 'var(--bg-subtle)',
@@ -698,25 +837,25 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
           </div>
         </div>
 
-        {/* Table */}
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
             <thead>
               <tr
-                className="border-b text-left"
+                className="border-b text-left text-[11px]"
                 style={{
                   backgroundColor: 'var(--bg-subtle)',
                   borderColor: 'var(--border-card)',
                   color: 'var(--text-secondary)',
                 }}
               >
+                <th className="w-7 px-2 py-2" />
                 <th className="px-3 py-2 font-semibold">
                   <button
                     type="button"
-                    onClick={() => toggleSort('hero_rank')}
+                    onClick={() => toggleSort('sku')}
                     className="inline-flex items-center gap-1 cursor-pointer"
                   >
-                    <span>ASIN / SKU</span>
+                    <span>SKU / ASIN</span>
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
@@ -726,7 +865,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                     onClick={() => toggleSort('status')}
                     className="inline-flex items-center gap-1 cursor-pointer"
                   >
-                    <span>Status</span>
+                    <span>Status &amp; Reason</span>
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
@@ -740,50 +879,32 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="px-3 py-2 font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('pin1')}
-                    className="inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>
-                      {config.pincodes[0]?.label || 'Pin 1'} ({config.pincodes[0]?.pin || '—'})
-                    </span>
-                    <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
-                <th className="px-3 py-2 font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('pin2')}
-                    className="inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>
-                      {config.pincodes[1]?.label || 'Pin 2'} ({config.pincodes[1]?.pin || '—'})
-                    </span>
-                    <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
-                <th className="px-3 py-2 font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('pin3')}
-                    className="inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>
-                      {config.pincodes[2]?.label || 'Pin 3'} ({config.pincodes[2]?.pin || '—'})
-                    </span>
-                    <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
+                {[0, 1, 2].map((i) => {
+                  const key = (`pin${i + 1}`) as SortKey;
+                  return (
+                    <th key={key} className="px-2.5 py-2 font-semibold text-center whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort(key)}
+                        className="inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>{config.pincodes[i]?.label || `Pin ${i + 1}`}</span>
+                        <ArrowUpDown className="w-3 h-3" />
+                      </button>
+                      <div className="text-[9px] font-mono-num font-normal" style={{ color: 'var(--text-muted)' }}>
+                        {config.pincodes[i]?.pin || '—'}
+                      </div>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody className="divide-y" style={{ borderColor: 'var(--border-card)' }}>
               {filteredRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={6}
-                    className="px-4 py-8 text-center text-xs"
+                    colSpan={7}
+                    className="px-4 py-10 text-center text-xs"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     {loading
@@ -794,119 +915,253 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredRows.map((row) => (
-                  <tr
-                    key={row.asin}
-                    className="hover:bg-slate-50/70 transition-colors"
-                    style={{ borderColor: 'var(--border-card)' }}
-                  >
-                    <td className="px-3 py-2 align-top">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <a
-                          href={`https://www.amazon.in/dp/${row.asin}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-mono-num font-semibold text-blue-600 hover:underline inline-flex items-center gap-0.5"
-                        >
-                          {row.asin}
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
-                        {row.is_hero && (
-                          <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[9px] font-bold">
-                            Hero{row.hero_rank ? ` #${row.hero_rank}` : ''}
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className="text-[11px] font-mono-num mt-0.5"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        {row.sku || '—'}
-                      </div>
-                      {row.title && (
-                        <div
-                          className="text-[10px] truncate max-w-[260px]"
-                          style={{ color: 'var(--text-muted)' }}
-                          title={row.title}
-                        >
-                          {row.title}
-                        </div>
-                      )}
-                    </td>
+                filteredRows.map((row) => {
+                  const isExpanded = expandedAsin === row.asin;
+                  const priceDelta =
+                    row.buy_box_price !== null &&
+                    kpis.avgBuyBoxPrice !== null &&
+                    kpis.avgBuyBoxPrice > 0
+                      ? Math.round(row.buy_box_price - kpis.avgBuyBoxPrice)
+                      : null;
 
-                    <td className="px-3 py-2 align-top">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold capitalize ${statusBadgeCls(
-                          row.status
-                        )}`}
-                      >
-                        {isSuppressedLike(row.status) && <AlertTriangle className="w-2.5 h-2.5" />}
-                        {row.status.replace(/_/g, ' ')}
-                      </span>
-                      {row.suppression_reason && (
-                        <div
-                          className="text-[10px] mt-0.5 max-w-[160px] truncate text-rose-600"
-                          title={row.suppression_reason}
-                        >
-                          {row.suppression_reason}
-                        </div>
-                      )}
-                    </td>
+                  const pinEntries: Array<{
+                    label: string;
+                    pin: string;
+                    days: number | null;
+                    text: string;
+                  }> = [
+                    {
+                      label: config.pincodes[0]?.label || 'Pin 1',
+                      pin: config.pincodes[0]?.pin || '',
+                      days: row.delivery_pin_1_days,
+                      text: row.delivery_pin_1_text,
+                    },
+                    {
+                      label: config.pincodes[1]?.label || 'Pin 2',
+                      pin: config.pincodes[1]?.pin || '',
+                      days: row.delivery_pin_2_days,
+                      text: row.delivery_pin_2_text,
+                    },
+                    {
+                      label: config.pincodes[2]?.label || 'Pin 3',
+                      pin: config.pincodes[2]?.pin || '',
+                      days: row.delivery_pin_3_days,
+                      text: row.delivery_pin_3_text,
+                    },
+                  ];
 
-                    <td className="px-3 py-2 align-top">
-                      <div
-                        className="font-mono-num font-semibold"
-                        style={{ color: 'var(--text-primary)' }}
+                  return (
+                    <React.Fragment key={row.asin}>
+                      <tr
+                        onClick={() => setExpandedAsin(isExpanded ? null : row.asin)}
+                        className="cursor-pointer hover:bg-slate-50/70 transition-colors"
+                        style={{
+                          borderColor: 'var(--border-card)',
+                          backgroundColor: isExpanded ? 'var(--bg-subtle)' : undefined,
+                        }}
                       >
-                        {formatInr(row.buy_box_price)}
-                      </div>
-                      <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-                        <span
-                          className="text-[10px] truncate max-w-[140px]"
-                          style={{ color: 'var(--text-secondary)' }}
-                          title={row.buy_box_seller || 'Unknown'}
-                        >
-                          {row.buy_box_seller || '—'}
-                        </span>
-                        {row.buy_box_ours === true && (
-                          <span className="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-semibold">
-                            Ours
-                          </span>
-                        )}
-                        {row.buy_box_ours === false && (
-                          <span className="px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[9px] font-semibold">
-                            Other
-                          </span>
-                        )}
-                      </div>
-                    </td>
+                        <td className="px-2 py-2.5 align-middle text-center" style={{ color: 'var(--text-muted)' }}>
+                          {isExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 inline-block" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 inline-block" />
+                          )}
+                        </td>
 
-                    {[
-                      [row.delivery_pin_1_days, row.delivery_pin_1_text],
-                      [row.delivery_pin_2_days, row.delivery_pin_2_text],
-                      [row.delivery_pin_3_days, row.delivery_pin_3_text],
-                    ].map(([dDays, dText], idx) => (
-                      <td key={idx} className="px-3 py-2 align-top">
-                        <span
-                          className={`inline-flex px-2 py-0.5 rounded-full border font-mono-num text-[10px] font-semibold ${deliveryBadgeCls(
-                            dDays as number | null
-                          )}`}
-                        >
-                          {typeof dDays === 'number' ? `${dDays}d` : '—'}
-                        </span>
-                        {dText && (
+                        {/* 2-line: SKU (line 1) / ASIN + HERO badge (line 2) */}
+                        <td className="px-3 py-2 align-middle">
                           <div
-                            className="text-[10px] mt-0.5 max-w-[130px] truncate"
-                            style={{ color: 'var(--text-muted)' }}
-                            title={String(dText)}
+                            className="font-mono-num font-semibold text-xs truncate max-w-[220px]"
+                            style={{ color: 'var(--text-primary)' }}
+                            title={row.title || row.sku}
                           >
-                            {String(dText)}
+                            {row.sku || row.asin}
                           </div>
-                        )}
-                      </td>
-                    ))}
-                  </tr>
-                ))
+                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                            <a
+                              href={`https://www.amazon.in/dp/${row.asin}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="font-mono-num text-[10px] text-blue-600 hover:underline inline-flex items-center gap-0.5"
+                            >
+                              {row.asin}
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                            {row.is_hero && (
+                              <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[9px] font-bold">
+                                HERO{row.hero_rank ? ` #${row.hero_rank}` : ''}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* 2-line: Status pill (line 1) / Suppression reason (line 2) */}
+                        <td className="px-3 py-2 align-middle">
+                          <div>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold capitalize ${statusPillCls(
+                                row.status
+                              )}`}
+                            >
+                              {isSuppressedLike(row.status) && <AlertTriangle className="w-2.5 h-2.5" />}
+                              {row.status.replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <div
+                            className={`text-[10px] mt-0.5 max-w-[180px] truncate ${
+                              row.suppression_reason ? 'text-rose-600' : ''
+                            }`}
+                            style={!row.suppression_reason ? { color: 'var(--text-muted)' } : undefined}
+                            title={row.suppression_reason || 'Healthy'}
+                          >
+                            {row.suppression_reason || (row.status === 'active' ? 'No issues' : '—')}
+                          </div>
+                        </td>
+
+                        {/* 2-line: Price + delta vs avg (line 1) / Seller name + Ours/Other badge (line 2) */}
+                        <td className="px-3 py-2 align-middle">
+                          <div className="flex items-baseline gap-1.5 flex-wrap">
+                            <span
+                              className="font-mono-num font-bold text-xs"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {formatInr(row.buy_box_price)}
+                            </span>
+                            {priceDelta !== null && priceDelta !== 0 && (
+                              <span
+                                className={`font-mono-num text-[10px] font-medium ${
+                                  row.buy_box_ours === false ? 'text-rose-600' : ''
+                                }`}
+                                style={row.buy_box_ours !== false ? { color: 'var(--text-muted)' } : undefined}
+                                title={`Delta vs average Buy Box price (${formatInr(kpis.avgBuyBoxPrice)})`}
+                              >
+                                {priceDelta > 0 ? `+₹${priceDelta.toLocaleString('en-IN')}` : `-₹${Math.abs(priceDelta).toLocaleString('en-IN')}`} vs avg
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+                            <span
+                              className="text-[10px] truncate max-w-[150px]"
+                              style={{ color: 'var(--text-secondary)' }}
+                              title={row.buy_box_seller || 'Unknown seller'}
+                            >
+                              {row.buy_box_seller || '—'}
+                            </span>
+                            {row.buy_box_ours === true && (
+                              <span className="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-semibold">
+                                Ours
+                              </span>
+                            )}
+                            {row.buy_box_ours === false && (
+                              <span className="px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[9px] font-semibold">
+                                Lost
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* Color-coded 3-pincode day chips with hover tooltips */}
+                        {pinEntries.map((pe, idx) => (
+                          <td key={idx} className="px-2.5 py-2 align-middle text-center">
+                            <span
+                              className={`inline-flex items-center justify-center min-w-[38px] px-2 py-0.5 rounded-full border font-mono-num text-[11px] font-semibold ${deliveryChipCls(
+                                pe.days
+                              )}`}
+                              title={`${pe.label} (${pe.pin}): ${pe.text || (typeof pe.days === 'number' ? `${pe.days} day(s)` : 'No delivery quote')}`}
+                            >
+                              {typeof pe.days === 'number' ? `${pe.days}d` : '—'}
+                            </span>
+                          </td>
+                        ))}
+                      </tr>
+
+                      {/* Click-to-expand Row Detail Drawer */}
+                      {isExpanded && (
+                        <tr style={{ backgroundColor: 'var(--bg-subtle)' }}>
+                          <td colSpan={7} className="px-4 py-3 border-t" style={{ borderColor: 'var(--border-card)' }}>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                              <div className="space-y-1">
+                                <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
+                                  Listing Details
+                                </div>
+                                <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                  {row.title || 'No product title captured'}
+                                </div>
+                                <div className="text-[11px] font-mono-num" style={{ color: 'var(--text-secondary)' }}>
+                                  SKU: {row.sku || '—'} • ASIN: {row.asin}
+                                </div>
+                                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                  Scan: {row.scan_type || 'hero'} • Updated {formatRelativeTime(row.scanned_at)}
+                                </div>
+                                <a
+                                  href={`https://www.amazon.in/dp/${row.asin}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline pt-0.5"
+                                >
+                                  Open on Amazon.in
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
+
+                              <div className="space-y-1">
+                                <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
+                                  Buy Box &amp; Health
+                                </div>
+                                <div style={{ color: 'var(--text-primary)' }}>
+                                  Winner:{' '}
+                                  <span className="font-semibold">{row.buy_box_seller || 'Unknown'}</span>{' '}
+                                  ({formatInr(row.buy_box_price)})
+                                </div>
+                                <div style={{ color: 'var(--text-secondary)' }}>
+                                  Ownership:{' '}
+                                  <span className="font-semibold">
+                                    {row.buy_box_ours === true
+                                      ? 'Ours'
+                                      : row.buy_box_ours === false
+                                      ? 'Competitor'
+                                      : 'Unknown'}
+                                  </span>
+                                </div>
+                                {row.suppression_reason && (
+                                  <div className="text-[11px] text-rose-600 font-medium">
+                                    Suppression: {row.suppression_reason}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
+                                  3-Pincode Delivery Quotes
+                                </div>
+                                {pinEntries.map((pe, i) => (
+                                  <div key={i} className="flex items-start justify-between gap-2 text-[11px]">
+                                    <div className="min-w-0">
+                                      <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                        {pe.label} ({pe.pin})
+                                      </span>
+                                      <div className="text-[10px] truncate max-w-[210px]" style={{ color: 'var(--text-muted)' }} title={pe.text}>
+                                        {pe.text || 'No promise captured'}
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`inline-flex px-2 py-0.5 rounded-full border font-mono-num text-[10px] font-semibold shrink-0 ${deliveryChipCls(
+                                        pe.days
+                                      )}`}
+                                    >
+                                      {typeof pe.days === 'number' ? `${pe.days}d` : '—'}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
               )}
             </tbody>
           </table>
