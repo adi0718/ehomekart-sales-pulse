@@ -601,13 +601,14 @@ def detect_firstcry_manual_split_orders(orders: list[dict[str, Any]]) -> list[di
         is_multi_qty = any(int(r.get("qty") or 0) > 1 for r in rows)
         if not (is_multi_sku or is_multi_qty):
             continue
-        skus = sorted(
-            {
-                str(r.get("product_sku_code") or r.get("listing_sku_code") or "").split("|")[0].strip()
-                for r in rows
-                if (r.get("product_sku_code") or r.get("listing_sku_code"))
-            }
-        )
+        sku_qty_map: dict[str, int] = {}
+        for r in rows:
+            s_code = str(r.get("product_sku_code") or r.get("listing_sku_code") or "").split("|")[0].strip()
+            q_val = max(int(r.get("qty") or 0), 0)
+            if s_code:
+                sku_qty_map[s_code] = sku_qty_map.get(s_code, 0) + q_val
+        skus = sorted(sku_qty_map.keys())
+        sku_lines = [{"sku": k, "qty": v} for k, v in sorted(sku_qty_map.items())]
         reasons: list[str] = []
         if is_multi_sku:
             reasons.append(f"multi-SKU ({len(rows)} rows)")
@@ -617,6 +618,7 @@ def detect_firstcry_manual_split_orders(orders: list[dict[str, Any]]) -> list[di
             {
                 "order_id": oid,
                 "skus": skus,
+                "sku_lines": sku_lines,
                 "total_qty": total_qty,
                 "row_count": len(rows),
                 "is_multi_sku": is_multi_sku,
@@ -668,7 +670,17 @@ def alert_firstcry_manual_split_orders(client: Any, orders: list[dict[str, Any]]
                 "reason": "multi_sku_or_qty_manual_fc",
                 "order_ids": [f["order_id"]],
                 "skus": f["skus"],
+                "sku_lines": f.get("sku_lines") or [],
                 "total_qty": f["total_qty"],
+                "items": [
+                    {
+                        "order_id": f["order_id"],
+                        "skus": f["skus"],
+                        "sku_lines": f.get("sku_lines") or [],
+                        "qty": f["total_qty"],
+                        "reason": f["reason_text"],
+                    }
+                ],
                 "row_count": f["row_count"],
                 "source": "sync_oms",
             },

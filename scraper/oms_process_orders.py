@@ -2056,11 +2056,15 @@ def _process_channel_orders_impl(
                             if not found_skus and sku_cell.strip():
                                 found_skus = [sku_cell.strip().splitlines()[0][:40]]
                             qty_sk = _extract_oms_row_qty(r_sk)
-                            ent = fc_item_map.setdefault(oid_sk, {"order_id": oid_sk, "skus": [], "qty": 0, "reasons": set()})
-                            for fs in found_skus:
-                                if fs not in ent["skus"]:
-                                    ent["skus"].append(fs)
-                            ent["qty"] = int(ent["qty"]) + max(1, int(qty_sk or 1))
+                            ent = fc_item_map.setdefault(oid_sk, {"order_id": oid_sk, "skus": [], "sku_qty": {}, "qty": 0, "reasons": set()})
+                            row_qty_int = max(1, int(qty_sk or 1))
+                            if found_skus:
+                                per_sku_q = row_qty_int if len(found_skus) == 1 else max(1, row_qty_int // len(found_skus))
+                                for fs in found_skus:
+                                    if fs not in ent["skus"]:
+                                        ent["skus"].append(fs)
+                                    ent["sku_qty"][fs] = int(ent["sku_qty"].get(fs, 0)) + per_sku_q
+                            ent["qty"] = int(ent["qty"]) + row_qty_int
                             if r_sk in skipped_multi_sku:
                                 ent["reasons"].add("multi-SKU")
                             if r_sk in skipped_multi_qty:
@@ -2069,6 +2073,7 @@ def _process_channel_orders_impl(
                             {
                                 "order_id": v["order_id"],
                                 "skus": list(v["skus"])[:5],
+                                "sku_lines": [{"sku": s, "qty": int(q)} for s, q in list(v["sku_qty"].items())[:8]],
                                 "qty": int(v["qty"]),
                                 "reason": " & ".join(sorted(v["reasons"])),
                             }

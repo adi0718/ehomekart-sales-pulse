@@ -31,9 +31,14 @@ const KIND_META: Record<string, { label: string; cls: string }> = {
   worker_error: { label: 'Worker Timeout / Error', cls: 'bg-danger-soft text-danger border-danger/35' },
 };
 
+interface FcSkuLine {
+  sku: string;
+  qty: number | null;
+}
+
 interface FcSplitRow {
   order_id: string;
-  skus: string[];
+  sku_lines: FcSkuLine[];
   qty: number | null;
   reason: string;
 }
@@ -41,12 +46,25 @@ interface FcSplitRow {
 function getFcSplitRows(item: OpsAttentionItem): FcSplitRow[] {
   const d = item.details_json || {};
   if (Array.isArray(d.items) && d.items.length > 0) {
-    return d.items.map((it: any) => ({
-      order_id: String(it?.order_id || '—'),
-      skus: Array.isArray(it?.skus) ? it.skus.map((s: any) => String(s || '').trim()).filter(Boolean) : [],
-      qty: typeof it?.qty === 'number' ? it.qty : null,
-      reason: String(it?.reason || ''),
-    }));
+    return d.items.map((it: any) => {
+      const skus: string[] = Array.isArray(it?.skus)
+        ? it.skus.map((s: any) => String(s || '').trim()).filter(Boolean)
+        : [];
+      const qtyVal = typeof it?.qty === 'number' ? it.qty : null;
+      const lines: FcSkuLine[] =
+        Array.isArray(it?.sku_lines) && it.sku_lines.length > 0
+          ? it.sku_lines.map((ln: any) => ({
+              sku: String(ln?.sku || '—'),
+              qty: typeof ln?.qty === 'number' ? ln.qty : null,
+            }))
+          : skus.map((sku) => ({ sku, qty: skus.length === 1 ? qtyVal : null }));
+      return {
+        order_id: String(it?.order_id || '—'),
+        sku_lines: lines,
+        qty: qtyVal,
+        reason: String(it?.reason || ''),
+      };
+    });
   }
   const oids: string[] = Array.isArray(d.order_ids)
     ? d.order_ids.map((x: any) => String(x || '').trim()).filter(Boolean)
@@ -57,6 +75,13 @@ function getFcSplitRows(item: OpsAttentionItem): FcSplitRow[] {
     ? d.skus.map((s: any) => String(s || '').trim()).filter(Boolean)
     : [];
   const totalQty = typeof d.total_qty === 'number' ? d.total_qty : null;
+  const rawLines: FcSkuLine[] =
+    Array.isArray(d.sku_lines) && d.sku_lines.length > 0
+      ? d.sku_lines.map((ln: any) => ({
+          sku: String(ln?.sku || '—'),
+          qty: typeof ln?.qty === 'number' ? ln.qty : null,
+        }))
+      : skus.map((sku) => ({ sku, qty: skus.length === 1 ? totalQty : null }));
   const multiSkuSet = new Set(Array.isArray(d.multi_sku_order_ids) ? d.multi_sku_order_ids.map(String) : []);
   const multiQtySet = new Set(Array.isArray(d.multi_qty_order_ids) ? d.multi_qty_order_ids.map(String) : []);
   return oids.map((oid) => {
@@ -65,7 +90,7 @@ function getFcSplitRows(item: OpsAttentionItem): FcSplitRow[] {
     if (multiQtySet.has(oid) || (typeof totalQty === 'number' && totalQty > 1)) rs.push('multi-qty');
     return {
       order_id: oid,
-      skus: oids.length === 1 ? skus : [],
+      sku_lines: oids.length === 1 ? rawLines : [],
       qty: oids.length === 1 ? totalQty : null,
       reason: rs.join(' & ') || 'check split',
     };
@@ -416,10 +441,30 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                                 {row.order_id}
                               </td>
                               <td className="px-2 py-1 font-mono text-fg-2 break-all">
-                                {row.skus.length > 0 ? row.skus.join(', ') : '—'}
+                                {row.sku_lines.length > 0 ? (
+                                  <div className="space-y-0.5">
+                                    {row.sku_lines.map((ln, idx) => (
+                                      <div key={`${row.order_id}-s-${idx}`}>{ln.sku}</div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  '—'
+                                )}
                               </td>
                               <td className="px-2 py-1 text-center font-mono-num font-bold text-fg whitespace-nowrap">
-                                {row.qty !== null ? row.qty : '—'}
+                                {row.sku_lines.length > 0 ? (
+                                  <div className="space-y-0.5">
+                                    {row.sku_lines.map((ln, idx) => (
+                                      <div key={`${row.order_id}-q-${idx}`}>
+                                        {ln.qty !== null ? ln.qty : row.qty !== null ? row.qty : '—'}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : row.qty !== null ? (
+                                  row.qty
+                                ) : (
+                                  '—'
+                                )}
                               </td>
                               <td className="px-2 py-1 text-right whitespace-nowrap">
                                 <span
