@@ -645,6 +645,56 @@ def _extract_dp_info(page: Any, *, capture_buy_box: bool = True) -> dict[str, An
     )
 
 
+PREV_SNAPSHOTS_OBJECT = "asin_health_prev_snapshots.json"
+STORAGE_BUCKET = "bot-sessions"
+
+
+def get_active_pincodes_for_scan(
+    scan_type: str,
+    pincodes: Sequence[dict[str, str]],
+) -> list[dict[str, str]]:
+    """Hero scans check all 3 pincodes; full catalog scans check Pin 1 only (~3x faster)."""
+    pins = list(pincodes or [])[:3]
+    if str(scan_type or "hero").strip().lower() == "full":
+        return pins[:1]
+    return pins
+
+
+def normalize_seller_display(raw: Any) -> str:
+    """Return cleaned Buy Box seller name, or 'Unknown Seller' for empty/tooltip strings."""
+    cleaned = clean_seller_name(raw)
+    return cleaned if cleaned else "Unknown Seller"
+
+
+def _save_prev_snapshots_to_storage(client: Any, existing_snaps: dict[str, dict[str, Any]]) -> None:
+    """Persist previous snapshot values into Storage so UI/API can compute per-ASIN deltas."""
+    if client is None or not existing_snaps:
+        return
+    compact: dict[str, dict[str, Any]] = {}
+    for asin, s in existing_snaps.items():
+        if not asin:
+            continue
+        compact[str(asin).upper()] = {
+            "buy_box_price": s.get("buy_box_price"),
+            "buy_box_seller": s.get("buy_box_seller") or "",
+            "buy_box_ours": s.get("buy_box_ours"),
+            "status": s.get("status") or "",
+            "delivery_pin_1_days": s.get("delivery_pin_1_days"),
+            "delivery_pin_2_days": s.get("delivery_pin_2_days"),
+            "delivery_pin_3_days": s.get("delivery_pin_3_days"),
+            "scanned_at": s.get("scanned_at") or "",
+        }
+    try:
+        payload = json.dumps(compact, ensure_ascii=False).encode("utf-8")
+        client.storage.from_(STORAGE_BUCKET).upload(
+            PREV_SNAPSHOTS_OBJECT,
+            payload,
+            file_options={"content-type": "application/json", "upsert": "true"},
+        )
+    except Exception as exc:
+        print(f"[asin_health] prev snapshot save skipped ({exc})", flush=True)
+
+
 def _upsert_snapshot(client: Any, row: dict[str, Any]) -> None:
     if client is None:
         return
@@ -779,11 +829,15 @@ def run_asin_health_scan(
             if limit and limit > 0:
                 targets = targets[:limit]
 
+            # Persist previous snapshot baseline before overwriting with the new scan
+            _save_prev_snapshots_to_storage(client, existing_snaps)
+
             today_ist = _now_ist().date()
             for r in targets:
                 st = str(r.get("sc_status") or "").lower()
                 if st not in ("active", "suppressed", "inactive", "out_of_stock", "error"):
                     st = "active"
+                prev_row = existing_snaps.get(r["asin"]) or {}
                 results_by_asin[r["asin"]] = {
                     "asin": r["asin"],
                     "sku": r.get("sku") or "",
@@ -797,18 +851,25 @@ def run_asin_health_scan(
                     "buy_box_ours": None,
                     "delivery_pin_1_days": None,
                     "delivery_pin_1_text": "",
-                    "delivery_pin_2_days": None,
-                    "delivery_pin_2_text": "",
-                    "delivery_pin_3_days": None,
-                    "delivery_pin_3_text": "",
+                    "delivery_pin_2_days": prev_row.get("delivery_pin_2_days") if scan_kind == "full" else None,
+                    "delivery_pin_2_text": (prev_row.get("delivery_pin_2_text") or "") if scan_kind == "full" else "",
+                    "delivery_pin_3_days": prev_row.get("delivery_pin_3_days") if scan_kind == "full" else None,
+                    "delivery_pin_3_text": (prev_row.get("delivery_pin_3_text") or "") if scan_kind == "full" else "",
                     "scan_type": scan_kind,
                     "scanned_at": _now_utc_iso(),
                 }
 
-            # Step 2: 3 passes (ONE pincode switch per pass, NOT per ASIN)
-            for pin_idx, pin_entry in enumerate(pincodes[:3], start=1):
+            # Step 2: 3 passes for hero, Pin 1 only for full catalog (~3x faster)
+            active_pincodes = get_active_pincodes_for_scan(scan_kind, pincodes)
+            total_passes = len(active_pincodes)
+            for pin_idx, pin_entry in enumerate(active_pincodes, start=1):
                 pin_code = pin_entry["pin"]
-                print(f"[asin_health] Pass {pin_idx}/3: pincode={pin_code} ({pin_entry['label']}), targets={len(targets)}", flush=True)
+                mode_tag = " (full scan pin-1 only)" if scan_kind == "full" else ""
+                print(
+                    f"[asin_health] Pass {pin_idx}/{total_passes}{mode_tag}: "
+                    f"pincode={pin_code} ({pin_entry['label']}), targets={len(targets)}",
+                    flush=True,
+                )
                 _set_amazon_pincode(context, pin_code)
 
                 for t in targets:
@@ -835,10 +896,11 @@ def run_asin_health_scan(
                             ):
                                 rec["status"] = "out_of_stock"
                             price = parse_price_inr(str(info.get("priceText") or ""))
-                            seller = clean_seller_name(info.get("sellerText"))
+                            raw_seller = str(info.get("sellerText") or "")
+                            cleaned_seller = clean_seller_name(raw_seller)
                             rec["buy_box_price"] = price
-                            rec["buy_box_seller"] = seller
-                            rec["buy_box_ours"] = is_our_seller(seller, our_sellers)
+                            rec["buy_box_seller"] = normalize_seller_display(raw_seller)
+                            rec["buy_box_ours"] = is_our_seller(cleaned_seller, our_sellers)
 
                         d_days, d_text = parse_delivery_days(str(info.get("delivery") or ""), today_ist=today_ist)
                         rec[f"delivery_pin_{pin_idx}_days"] = d_days

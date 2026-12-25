@@ -51,6 +51,23 @@ interface AsinHealthSnapshot {
   delivery_pin_3_text: string;
   scan_type: string;
   scanned_at: string;
+  prev_price?: number | null;
+  price_delta?: number | null;
+  avg_30d_price?: number | null;
+  prev_pin_1_days?: number | null;
+  prev_pin_2_days?: number | null;
+  prev_pin_3_days?: number | null;
+  pin_1_delta?: number | null;
+  pin_2_delta?: number | null;
+  pin_3_delta?: number | null;
+  wasting_ads?: boolean;
+  wasting_ads_reason?: string;
+}
+
+interface KpiDeltas {
+  suppressed: number | null;
+  lost_bb: number | null;
+  slow_delivery: number | null;
 }
 
 interface AsinHealthRun {
@@ -72,7 +89,7 @@ interface ActiveScanJob {
   params?: { scan_type?: string };
 }
 
-type FilterMode = 'all' | 'hero' | 'suppressed' | 'hero_suppressed' | 'lost_bb' | 'slow_delivery';
+type FilterMode = 'all' | 'hero' | 'suppressed' | 'hero_suppressed' | 'lost_bb' | 'slow_delivery' | 'ads_at_risk';
 type SortKey = 'hero_rank' | 'sku' | 'status' | 'buy_box_price' | 'pin1' | 'pin2' | 'pin3';
 
 interface AsinHealthTabProps {
@@ -101,20 +118,20 @@ function isSlowDelivery(row: AsinHealthSnapshot): boolean {
 
 function deliveryChipCls(days: number | null): string {
   if (days === null || days === undefined || Number.isNaN(days)) {
-    return 'bg-slate-100 text-slate-500 border-slate-200';
+    return 'bg-subtle text-fg-muted border-line';
   }
-  if (days <= 3) return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-  if (days <= 5) return 'bg-amber-50 text-amber-800 border-amber-200';
-  return 'bg-rose-50 text-rose-700 border-rose-200';
+  if (days <= 3) return 'bg-success-soft text-success border-success/35';
+  if (days <= 5) return 'bg-warning-soft text-warning border-warning/35';
+  return 'bg-danger-soft text-danger border-danger/35';
 }
 
 function statusPillCls(status: string): string {
   const s = String(status || '').toLowerCase();
-  if (s === 'active') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-  if (s === 'suppressed') return 'bg-rose-50 text-rose-700 border-rose-200';
-  if (s === 'inactive') return 'bg-amber-50 text-amber-800 border-amber-200';
-  if (s === 'out_of_stock') return 'bg-orange-50 text-orange-700 border-orange-200';
-  return 'bg-slate-100 text-slate-600 border-slate-200';
+  if (s === 'active') return 'bg-success-soft text-success border-success/35';
+  if (s === 'suppressed') return 'bg-danger-soft text-danger border-danger/35';
+  if (s === 'inactive') return 'bg-warning-soft text-warning border-warning/35';
+  if (s === 'out_of_stock') return 'bg-accent-soft text-accent-text border-accent/35';
+  return 'bg-subtle text-fg-2 border-line';
 }
 
 function formatInr(val: number | null | undefined): string {
@@ -159,6 +176,11 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
   const [sortKey, setSortKey] = useState<SortKey>('hero_rank');
   const [sortAsc, setSortAsc] = useState(true);
   const [expandedAsin, setExpandedAsin] = useState<string | null>(null);
+  const [kpiDeltas, setKpiDeltas] = useState<KpiDeltas>({
+    suppressed: null,
+    lost_bb: null,
+    slow_delivery: null,
+  });
 
   const loadData = useCallback(async () => {
     if (isDemoMode || !session?.access_token) return;
@@ -194,6 +216,13 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
       setSnapshots(snapList);
       setLatestRun(data.latest_run || null);
       setActiveJob(data.active_job || null);
+      if (data.kpi_deltas && typeof data.kpi_deltas === 'object') {
+        setKpiDeltas({
+          suppressed: typeof data.kpi_deltas.suppressed === 'number' ? data.kpi_deltas.suppressed : null,
+          lost_bb: typeof data.kpi_deltas.lost_bb === 'number' ? data.kpi_deltas.lost_bb : null,
+          slow_delivery: typeof data.kpi_deltas.slow_delivery === 'number' ? data.kpi_deltas.slow_delivery : null,
+        });
+      }
       const heroSup = Number(
         data.hero_suppressed_count ??
           snapList.filter((s: AsinHealthSnapshot) => s.is_hero && isSuppressedLike(s.status)).length
@@ -299,8 +328,10 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
 
     let priceSum = 0;
     let priceCount = 0;
+    let adsAtRisk = 0;
 
     for (const s of snapshots) {
+      if (s.wasting_ads) adsAtRisk++;
       if (typeof s.buy_box_price === 'number' && !Number.isNaN(s.buy_box_price) && s.buy_box_price > 0) {
         priceSum += s.buy_box_price;
         priceCount++;
@@ -338,6 +369,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
       lostBbPriceExposure,
       avgBuyBoxPrice,
       slowDelivery,
+      adsAtRisk,
       lastScannedAt,
     };
   }, [snapshots, latestRun]);
@@ -352,6 +384,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
       }
       if (filterMode === 'lost_bb' && row.buy_box_ours !== false) return false;
       if (filterMode === 'slow_delivery' && !isSlowDelivery(row)) return false;
+      if (filterMode === 'ads_at_risk' && !row.wasting_ads) return false;
       if (q) {
         const hay = `${row.asin} ${row.sku} ${row.title} ${row.buy_box_seller} ${row.suppression_reason}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -409,10 +442,10 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
     <div className="space-y-2.5">
       {/* Executive Hero Alert Strip (ONLY when Hero Top 100 ASINs are suppressed) */}
       {kpis.heroSuppressed > 0 && (
-        <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="rounded-xl border border-danger/45 bg-danger-soft px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <div className="flex items-center gap-2 text-rose-800 text-sm font-bold shrink-0">
-              <ShieldAlert className="w-4 h-4 shrink-0 text-rose-600" />
+            <div className="flex items-center gap-2 text-danger text-sm font-bold shrink-0">
+              <ShieldAlert className="w-4 h-4 shrink-0 text-danger" />
               <span>
                 {kpis.heroSuppressed} Hero ASIN{kpis.heroSuppressed === 1 ? '' : 's'} Suppressed
               </span>
@@ -426,7 +459,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                     setFilterMode('hero_suppressed');
                     if (reason !== 'Reason unspecified') setSearchQuery(reason);
                   }}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-200 bg-white text-rose-700 text-[10px] font-semibold cursor-pointer hover:opacity-85 transition-opacity"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-danger/35 bg-card text-danger text-[11px] font-semibold cursor-pointer hover:opacity-85 transition-opacity"
                   title={`Filter Hero suppressed by: ${reason}`}
                 >
                   <span className="max-w-[160px] truncate">{reason}</span>
@@ -441,7 +474,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
               setFilterMode('hero_suppressed');
               setSearchQuery('');
             }}
-            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer transition-colors shrink-0"
+            className="px-3 py-1.5 rounded-lg bg-danger hover:bg-danger/90 text-on-accent text-xs font-semibold cursor-pointer transition-colors shrink-0"
           >
             Isolate Hero Alerts
           </button>
@@ -449,7 +482,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
       )}
 
       {migrationRequired && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+        <div className="rounded-xl border border-warning/45 bg-warning-soft px-4 py-2.5 text-xs text-warning">
           Database tables missing. Run{' '}
           <code className="font-mono-num font-semibold">supabase/migrations/013_asin_health.sql</code>{' '}
           in Supabase SQL Editor to enable ASIN Health storage.
@@ -457,7 +490,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
       )}
 
       {errorMsg && !migrationRequired && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 flex items-center justify-between gap-2">
+        <div className="rounded-xl border border-danger/35 bg-danger-soft px-4 py-2 text-xs text-danger flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
           <button
             type="button"
@@ -470,7 +503,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
       )}
 
       {noticeMsg && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800 flex items-center justify-between gap-2">
+        <div className="rounded-xl border border-success/35 bg-success-soft px-4 py-2 text-xs text-success flex items-center justify-between gap-2">
           <span>{noticeMsg}</span>
           <button
             type="button"
@@ -490,20 +523,31 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
           className="text-left rounded-xl border px-3 py-2.5 transition-colors cursor-pointer"
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
         >
-          <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Suppressed
           </div>
           <div className="flex items-baseline gap-1.5 mt-0.5">
             <span
               className={`text-xl font-bold font-mono-num ${
-                kpis.suppressed > 0 ? 'text-rose-600' : 'text-emerald-600'
+                kpis.suppressed > 0 ? 'text-danger' : 'text-success'
               }`}
             >
               {kpis.suppressed}
             </span>
-            <span className="text-[10px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
+            <span className="text-[11px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
               ({kpis.heroSuppressed} hero)
             </span>
+            {kpiDeltas.suppressed !== null && kpiDeltas.suppressed !== 0 && (
+              <span
+                className={`text-[10px] font-mono-num font-semibold px-1.5 py-0.2 rounded border ${
+                  kpiDeltas.suppressed > 0
+                    ? 'bg-danger-soft text-danger border-danger/35'
+                    : 'bg-success-soft text-success border-success/35'
+                }`}
+              >
+                {kpiDeltas.suppressed > 0 ? `+${kpiDeltas.suppressed}` : kpiDeltas.suppressed} vs prev
+              </span>
+            )}
           </div>
         </button>
 
@@ -513,20 +557,31 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
           className="text-left rounded-xl border px-3 py-2.5 transition-colors cursor-pointer"
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
         >
-          <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Lost Buy Box
           </div>
           <div className="flex items-baseline justify-between gap-1 mt-0.5">
             <span
               className={`text-xl font-bold font-mono-num ${
-                kpis.lostBb > 0 ? 'text-amber-700' : 'text-emerald-600'
+                kpis.lostBb > 0 ? 'text-warning' : 'text-success'
               }`}
             >
               {kpis.lostBb}
             </span>
+            {kpiDeltas.lost_bb !== null && kpiDeltas.lost_bb !== 0 && (
+              <span
+                className={`text-[10px] font-mono-num font-semibold px-1.5 py-0.2 rounded border ${
+                  kpiDeltas.lost_bb > 0
+                    ? 'bg-danger-soft text-danger border-danger/35'
+                    : 'bg-success-soft text-success border-success/35'
+                }`}
+              >
+                {kpiDeltas.lost_bb > 0 ? `+${kpiDeltas.lost_bb}` : kpiDeltas.lost_bb} vs prev
+              </span>
+            )}
             {kpis.lostBbPriceExposure > 0 && (
               <span
-                className="text-[10px] font-mono-num font-semibold text-rose-600 px-1.5 py-0.2 rounded bg-rose-50 border border-rose-200"
+                className="text-[11px] font-mono-num font-semibold text-danger px-1.5 py-0.2 rounded bg-danger-soft border border-danger/35"
                 title={`Sum of Buy Box unit prices across ${kpis.lostBb} Lost Buy Box listing(s)`}
               >
                 {formatCompactInr(kpis.lostBbPriceExposure)} at risk
@@ -541,20 +596,31 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
           className="text-left rounded-xl border px-3 py-2.5 transition-colors cursor-pointer"
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
         >
-          <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Slow Delivery (&gt;4d)
           </div>
           <div className="flex items-baseline gap-1.5 mt-0.5">
             <span
               className={`text-xl font-bold font-mono-num ${
-                kpis.slowDelivery > 0 ? 'text-orange-600' : 'text-emerald-600'
+                kpis.slowDelivery > 0 ? 'text-accent-text' : 'text-success'
               }`}
             >
               {kpis.slowDelivery}
             </span>
-            <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
               across 3 pins
             </span>
+            {kpiDeltas.slow_delivery !== null && kpiDeltas.slow_delivery !== 0 && (
+              <span
+                className={`text-[10px] font-mono-num font-semibold px-1.5 py-0.2 rounded border ${
+                  kpiDeltas.slow_delivery > 0
+                    ? 'bg-warning-soft text-warning border-warning/35'
+                    : 'bg-success-soft text-success border-success/35'
+                }`}
+              >
+                {kpiDeltas.slow_delivery > 0 ? `+${kpiDeltas.slow_delivery}` : kpiDeltas.slow_delivery} vs prev
+              </span>
+            )}
           </div>
         </button>
 
@@ -562,7 +628,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
           className="rounded-xl border px-3 py-2.5"
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-card)' }}
         >
-          <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Last Scan
           </div>
           <div
@@ -571,7 +637,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
           >
             {kpis.lastScannedAt ? formatRelativeTime(kpis.lastScannedAt) : 'Never'}
           </div>
-          <div className="text-[10px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
+          <div className="text-[11px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
             {snapshots.length} ASINs tracked
           </div>
         </div>
@@ -584,7 +650,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
             <div className="text-[11px] font-semibold" style={{ color: 'var(--text-primary)' }}>
               Amazon.in Scan Queue
             </div>
-            <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+            <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
               {activeJob
                 ? `Job #${activeJob.id} (${activeJob.params?.scan_type || 'hero'}) ${activeJob.status}`
                 : 'Hero alt-days 06:00 IST • All Sun 04:00 IST'}
@@ -595,7 +661,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
               type="button"
               disabled={Boolean(activeJob) || triggeringType !== null}
               onClick={() => handleTriggerScan('hero')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-accent hover:bg-accent/90 text-on-accent text-[11px] font-semibold cursor-pointer disabled:opacity-50"
             >
               <Sparkles className="w-3 h-3" />
               <span>{triggeringType === 'hero' ? 'Queuing...' : 'Scan Hero 100'}</span>
@@ -640,7 +706,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
         <button
           type="button"
           onClick={() => setEditorOpen((v) => !v)}
-          className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer hover:bg-slate-50/70 transition-colors"
+          className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer hover:bg-subtle/70 transition-colors"
         >
           <div className="flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
             <span className="inline-flex items-center gap-1 font-semibold" style={{ color: 'var(--text-primary)' }}>
@@ -651,7 +717,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
               {config.pincodes.map((p, i) => (
                 <span
                   key={i}
-                  className="px-2 py-0.5 rounded-full border font-mono-num text-[10px]"
+                  className="px-2 py-0.5 rounded-full border font-mono-num text-[11px]"
                   style={{
                     backgroundColor: 'var(--bg-subtle)',
                     borderColor: 'var(--border-card)',
@@ -662,7 +728,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                 </span>
               ))}
               <span
-                className="px-2 py-0.5 rounded-full border text-[10px]"
+                className="px-2 py-0.5 rounded-full border text-[11px]"
                 style={{
                   backgroundColor: 'var(--accent-soft)',
                   borderColor: 'var(--border-card)',
@@ -732,7 +798,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
 
             <div className="flex-1 min-w-[180px]">
               <label
-                className="block text-[10px] font-medium mb-0.5"
+                className="block text-[11px] font-medium mb-0.5"
                 style={{ color: 'var(--text-muted)' }}
               >
                 Our Seller Names (comma-separated)
@@ -755,7 +821,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
               type="button"
               onClick={handleSaveConfig}
               disabled={savingConfig}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent/90 text-on-accent text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <Save className="w-3.5 h-3.5" />
               <span>{savingConfig ? 'Saving...' : 'Save'}</span>
@@ -781,6 +847,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                 ['suppressed', `Suppressed (${kpis.suppressed})`],
                 ['lost_bb', `Lost Buy Box (${kpis.lostBb})`],
                 ['slow_delivery', `Slow Delivery (${kpis.slowDelivery})`],
+                ...(kpis.adsAtRisk > 0 ? ([['ads_at_risk', `Ads at Risk (${kpis.adsAtRisk})`]] as Array<[FilterMode, string]>) : []),
               ] as Array<[FilterMode, string]>
             ).map(([mode, label]) => (
               <button
@@ -788,7 +855,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                 type="button"
                 onClick={() => setFilterMode(mode)}
                 className={`px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer transition-colors ${
-                  filterMode === mode ? 'bg-blue-50 text-blue-700 border-blue-300' : ''
+                  filterMode === mode ? 'bg-accent-soft text-accent-text border-accent/45' : ''
                 }`}
                 style={
                   filterMode === mode
@@ -810,7 +877,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                   setFilterMode('all');
                   setSearchQuery('');
                 }}
-                className="px-2.5 py-1 rounded-full text-xs font-medium border bg-rose-50 text-rose-700 border-rose-300 cursor-pointer"
+                className="px-2.5 py-1 rounded-full text-xs font-medium border bg-danger-soft text-danger border-danger/45 cursor-pointer"
               >
                 Hero Suppressed ({kpis.heroSuppressed}) ×
               </button>
@@ -891,7 +958,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                         <span>{config.pincodes[i]?.label || `Pin ${i + 1}`}</span>
                         <ArrowUpDown className="w-3 h-3" />
                       </button>
-                      <div className="text-[9px] font-mono-num font-normal" style={{ color: 'var(--text-muted)' }}>
+                      <div className="text-[11px] font-mono-num font-normal" style={{ color: 'var(--text-muted)' }}>
                         {config.pincodes[i]?.pin || '—'}
                       </div>
                     </th>
@@ -917,12 +984,6 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
               ) : (
                 filteredRows.map((row) => {
                   const isExpanded = expandedAsin === row.asin;
-                  const priceDelta =
-                    row.buy_box_price !== null &&
-                    kpis.avgBuyBoxPrice !== null &&
-                    kpis.avgBuyBoxPrice > 0
-                      ? Math.round(row.buy_box_price - kpis.avgBuyBoxPrice)
-                      : null;
 
                   const pinEntries: Array<{
                     label: string;
@@ -954,7 +1015,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                     <React.Fragment key={row.asin}>
                       <tr
                         onClick={() => setExpandedAsin(isExpanded ? null : row.asin)}
-                        className="cursor-pointer hover:bg-slate-50/70 transition-colors"
+                        className="cursor-pointer hover:bg-subtle/70 transition-colors"
                         style={{
                           borderColor: 'var(--border-card)',
                           backgroundColor: isExpanded ? 'var(--bg-subtle)' : undefined,
@@ -983,13 +1044,13 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                               target="_blank"
                               rel="noreferrer"
                               onClick={(e) => e.stopPropagation()}
-                              className="font-mono-num text-[10px] text-blue-600 hover:underline inline-flex items-center gap-0.5"
+                              className="font-mono-num text-[11px] text-accent-text hover:underline inline-flex items-center gap-0.5"
                             >
                               {row.asin}
                               <ExternalLink className="w-2.5 h-2.5" />
                             </a>
                             {row.is_hero && (
-                              <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[9px] font-bold">
+                              <span className="px-1.5 py-0.2 rounded bg-warning-soft text-warning border border-warning/35 text-[11px] font-bold">
                                 HERO{row.hero_rank ? ` #${row.hero_rank}` : ''}
                               </span>
                             )}
@@ -1000,7 +1061,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                         <td className="px-3 py-2 align-middle">
                           <div>
                             <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold capitalize ${statusPillCls(
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold capitalize ${statusPillCls(
                                 row.status
                               )}`}
                             >
@@ -1009,8 +1070,8 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                             </span>
                           </div>
                           <div
-                            className={`text-[10px] mt-0.5 max-w-[180px] truncate ${
-                              row.suppression_reason ? 'text-rose-600' : ''
+                            className={`text-[11px] mt-0.5 max-w-[180px] truncate ${
+                              row.suppression_reason ? 'text-danger' : ''
                             }`}
                             style={!row.suppression_reason ? { color: 'var(--text-muted)' } : undefined}
                             title={row.suppression_reason || 'Healthy'}
@@ -1019,7 +1080,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                           </div>
                         </td>
 
-                        {/* 2-line: Price + delta vs avg (line 1) / Seller name + Ours/Other badge (line 2) */}
+                        {/* 2-line: Price + prev delta / 30d avg (line 1) / Seller name + Ours/Other badge (line 2) */}
                         <td className="px-3 py-2 align-middle">
                           <div className="flex items-baseline gap-1.5 flex-wrap">
                             <span
@@ -1028,52 +1089,113 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                             >
                               {formatInr(row.buy_box_price)}
                             </span>
-                            {priceDelta !== null && priceDelta !== 0 && (
+                            {typeof row.price_delta === 'number' && row.price_delta !== 0 && (
                               <span
-                                className={`font-mono-num text-[10px] font-medium ${
-                                  row.buy_box_ours === false ? 'text-rose-600' : ''
+                                className={`font-mono-num text-[10px] font-semibold px-1 py-0.2 rounded border ${
+                                  row.price_delta < 0
+                                    ? 'bg-success-soft text-success border-success/35'
+                                    : 'bg-danger-soft text-danger border-danger/35'
                                 }`}
-                                style={row.buy_box_ours !== false ? { color: 'var(--text-muted)' } : undefined}
-                                title={`Delta vs average Buy Box price (${formatInr(kpis.avgBuyBoxPrice)})`}
+                                title={`Change vs previous snapshot (${formatInr(row.prev_price)})`}
                               >
-                                {priceDelta > 0 ? `+₹${priceDelta.toLocaleString('en-IN')}` : `-₹${Math.abs(priceDelta).toLocaleString('en-IN')}`} vs avg
+                                {row.price_delta > 0
+                                  ? `+₹${row.price_delta.toLocaleString('en-IN')}`
+                                  : `-₹${Math.abs(row.price_delta).toLocaleString('en-IN')}`}
+                              </span>
+                            )}
+                            {typeof row.avg_30d_price === 'number' && row.avg_30d_price > 0 && (
+                              <span
+                                className="font-mono-num text-[10px]"
+                                style={{ color: 'var(--text-muted)' }}
+                                title="30-day average selling price from oms_orders"
+                              >
+                                30d {formatInr(row.avg_30d_price)}
                               </span>
                             )}
                           </div>
                           <div className="flex items-center gap-1 mt-0.5 flex-wrap">
                             <span
-                              className="text-[10px] truncate max-w-[150px]"
+                              className="text-[11px] truncate max-w-[150px]"
                               style={{ color: 'var(--text-secondary)' }}
                               title={row.buy_box_seller || 'Unknown seller'}
                             >
                               {row.buy_box_seller || '—'}
                             </span>
                             {row.buy_box_ours === true && (
-                              <span className="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-semibold">
+                              <span className="px-1.5 py-0.2 rounded bg-success-soft text-success border border-success/35 text-[11px] font-semibold">
                                 Ours
                               </span>
                             )}
                             {row.buy_box_ours === false && (
-                              <span className="px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[9px] font-semibold">
+                              <span className="px-1.5 py-0.2 rounded bg-danger-soft text-danger border border-danger/35 text-[11px] font-semibold">
                                 Lost
                               </span>
                             )}
+                            {row.wasting_ads && (
+                              <span
+                                className="px-1.5 py-0.2 rounded bg-danger-soft text-danger border border-danger/35 text-[10px] font-bold"
+                                title={row.wasting_ads_reason || 'Active Ads rule on OOS/suppressed Hero listing'}
+                              >
+                                Wasting Ads
+                              </span>
+                            )}
+                            <a
+                              href={
+                                String(row.status || '').toLowerCase() === 'suppressed'
+                                  ? `https://sellercentral.amazon.in/fixyourproducts/dashboard?search=${encodeURIComponent(row.asin)}`
+                                  : `https://sellercentral.amazon.in/inventory?search=${encodeURIComponent(row.asin)}`
+                              }
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              title={
+                                String(row.status || '').toLowerCase() === 'suppressed'
+                                  ? `Fix Suppressed in Seller Central (${row.asin})`
+                                  : `Open in Seller Central (${row.asin})`
+                              }
+                              className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-accent-text hover:underline ml-0.5"
+                            >
+                              <span>{String(row.status || '').toLowerCase() === 'suppressed' ? 'Fix SC' : 'SC'}</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
                           </div>
                         </td>
 
-                        {/* Color-coded 3-pincode day chips with hover tooltips */}
-                        {pinEntries.map((pe, idx) => (
-                          <td key={idx} className="px-2.5 py-2 align-middle text-center">
-                            <span
-                              className={`inline-flex items-center justify-center min-w-[38px] px-2 py-0.5 rounded-full border font-mono-num text-[11px] font-semibold ${deliveryChipCls(
-                                pe.days
-                              )}`}
-                              title={`${pe.label} (${pe.pin}): ${pe.text || (typeof pe.days === 'number' ? `${pe.days} day(s)` : 'No delivery quote')}`}
-                            >
-                              {typeof pe.days === 'number' ? `${pe.days}d` : '—'}
-                            </span>
-                          </td>
-                        ))}
+                        {/* Color-coded 3-pincode day chips with regression deltas & hover tooltips */}
+                        {pinEntries.map((pe, idx) => {
+                          const pinDelta =
+                            idx === 0 ? row.pin_1_delta : idx === 1 ? row.pin_2_delta : row.pin_3_delta;
+                          const isSkippedFull =
+                            idx > 0 && row.scan_type === 'full' && (pe.days === null || pe.days === undefined);
+                          return (
+                            <td key={idx} className="px-2.5 py-2 align-middle text-center">
+                              <div className="inline-flex flex-col items-center gap-0.5">
+                                <span
+                                  className={`inline-flex items-center justify-center min-w-[38px] px-2 py-0.5 rounded-full border font-mono-num text-[11px] font-semibold ${deliveryChipCls(
+                                    pe.days
+                                  )}`}
+                                  title={
+                                    isSkippedFull
+                                      ? `${pe.label} (${pe.pin}): skipped (full scan)`
+                                      : `${pe.label} (${pe.pin}): ${pe.text || (typeof pe.days === 'number' ? `${pe.days} day(s)` : 'No delivery quote')}`
+                                  }
+                                >
+                                  {isSkippedFull ? 'skip' : typeof pe.days === 'number' ? `${pe.days}d` : '—'}
+                                </span>
+                                {typeof pinDelta === 'number' && pinDelta !== 0 && (
+                                  <span
+                                    className={`font-mono-num text-[9px] font-semibold ${
+                                      pinDelta > 0 ? 'text-danger' : 'text-success'
+                                    }`}
+                                    title={`Delivery change vs previous snapshot (${pinDelta > 0 ? `+${pinDelta}d slower` : `${pinDelta}d faster`})`}
+                                  >
+                                    {pinDelta > 0 ? `+${pinDelta}d` : `${pinDelta}d`}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                          );
+                        })}
                       </tr>
 
                       {/* Click-to-expand Row Detail Drawer */}
@@ -1082,7 +1204,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                           <td colSpan={7} className="px-4 py-3 border-t" style={{ borderColor: 'var(--border-card)' }}>
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                               <div className="space-y-1">
-                                <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
+                                <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
                                   Listing Details
                                 </div>
                                 <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
@@ -1091,14 +1213,14 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                                 <div className="text-[11px] font-mono-num" style={{ color: 'var(--text-secondary)' }}>
                                   SKU: {row.sku || '—'} • ASIN: {row.asin}
                                 </div>
-                                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                                   Scan: {row.scan_type || 'hero'} • Updated {formatRelativeTime(row.scanned_at)}
                                 </div>
                                 <a
                                   href={`https://www.amazon.in/dp/${row.asin}`}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline pt-0.5"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent-text hover:underline pt-0.5"
                                 >
                                   Open on Amazon.in
                                   <ExternalLink className="w-3 h-3" />
@@ -1106,7 +1228,7 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                               </div>
 
                               <div className="space-y-1">
-                                <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
+                                <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
                                   Buy Box &amp; Health
                                 </div>
                                 <div style={{ color: 'var(--text-primary)' }}>
@@ -1125,14 +1247,14 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                                   </span>
                                 </div>
                                 {row.suppression_reason && (
-                                  <div className="text-[11px] text-rose-600 font-medium">
+                                  <div className="text-[11px] text-danger font-medium">
                                     Suppression: {row.suppression_reason}
                                   </div>
                                 )}
                               </div>
 
                               <div className="space-y-1.5">
-                                <div className="text-[10px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
+                                <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
                                   3-Pincode Delivery Quotes
                                 </div>
                                 {pinEntries.map((pe, i) => (
@@ -1141,12 +1263,12 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                                       <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
                                         {pe.label} ({pe.pin})
                                       </span>
-                                      <div className="text-[10px] truncate max-w-[210px]" style={{ color: 'var(--text-muted)' }} title={pe.text}>
+                                      <div className="text-[11px] truncate max-w-[210px]" style={{ color: 'var(--text-muted)' }} title={pe.text}>
                                         {pe.text || 'No promise captured'}
                                       </div>
                                     </div>
                                     <span
-                                      className={`inline-flex px-2 py-0.5 rounded-full border font-mono-num text-[10px] font-semibold shrink-0 ${deliveryChipCls(
+                                      className={`inline-flex px-2 py-0.5 rounded-full border font-mono-num text-[11px] font-semibold shrink-0 ${deliveryChipCls(
                                         pe.days
                                       )}`}
                                     >

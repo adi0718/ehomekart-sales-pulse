@@ -2149,6 +2149,20 @@ class TestAsinHealthSellerParsing(unittest.TestCase):
         self.assertTrue(ahs.is_our_seller("RK World Infocom Pvt Ltd"))
         self.assertFalse(ahs.is_our_seller("Some Other Seller"))
 
+    def test_full_scan_uses_pin1_only_and_unknown_seller_display(self):
+        import asin_health_scan as ahs
+
+        pins = [
+            {"label": "Delhi", "pin": "110008"},
+            {"label": "Mumbai", "pin": "400001"},
+            {"label": "Bangalore", "pin": "560001"},
+        ]
+        self.assertEqual(len(ahs.get_active_pincodes_for_scan("hero", pins)), 3)
+        self.assertEqual(ahs.get_active_pincodes_for_scan("full", pins), [pins[0]])
+        self.assertEqual(ahs.normalize_seller_display("Learn more about the seller"), "Unknown Seller")
+        self.assertEqual(ahs.normalize_seller_display(""), "Unknown Seller")
+        self.assertEqual(ahs.normalize_seller_display("Sold by eHomeKart"), "eHomeKart")
+
 
 if __name__ == "__main__":
     unittest.main()
