@@ -631,6 +631,50 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             pass
         return
 
+    if jtype_fast == "scan" and jch_fast == "asin_health_scan":
+        _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+        run_id = _create_run_row(client, job, host)
+        final_st = "error"
+        err_msg = ""
+        ah_res: dict[str, Any] = {}
+        try:
+            from asin_health_scan import run_asin_health_scan
+            scan_type = str(params_fast.get("scan_type") or "hero").strip().lower()
+            if scan_type not in ("hero", "full"):
+                scan_type = "hero"
+            ah_res = run_asin_health_scan(scan_type=scan_type, dry_run=bool(params_fast.get("dry_run", False)))
+            final_st = "ok" if ah_res.get("ok") else "error"
+            err_msg = str(ah_res.get("error_message") or "")[:400]
+            with _LOG_LOCK:
+                print(
+                    f"[ops_worker:{host}] asin_health_scan #{job_id} ({scan_type}) {final_st}: "
+                    f"total={ah_res.get('total_asins', 0)} hero_suppressed={ah_res.get('hero_suppressed_count', 0)}",
+                    flush=True,
+                )
+        except Exception as exc:
+            err_msg = str(exc)[:400]
+            with _LOG_LOCK:
+                print(f"[ops_worker:{host}] asin_health_scan #{job_id} ERROR: {err_msg}", flush=True)
+        now_done = _now_iso()
+        if run_id is not None:
+            _update_run_row(
+                client,
+                run_id,
+                {
+                    "status": final_st,
+                    "current_step": f"asin_health_scan ({ah_res.get('total_asins', 0)} ASINs)",
+                    "error_summary": err_msg,
+                    "progress_json": ah_res,
+                    "finished_at": now_done,
+                    "heartbeat_at": now_done,
+                },
+            )
+        try:
+            client.table("ops_jobs").update({"status": final_st, "finished_at": now_done}).eq("id", job_id).execute()
+        except Exception:
+            pass
+        return
+
     if jtype_fast == "scan" and jch_fast == "print_queue":
         _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
         run_id = _create_run_row(client, job, host)
@@ -1750,6 +1794,72 @@ def _planner_tick(client: Any, host: str) -> None:
     except Exception as exc:
         if "23505" not in str(exc):
             print(f"[planner:{host}] ads schedule check skipped ({exc})", flush=True)
+
+    # 9) Lowest-priority Amazon.in ASIN Health scan: Hero Top 100 alternate days 06:00 IST, Full Sundays 04:00 IST (NO ntfy)
+    if not active_dispatch_exists and (4 <= now_ist_dt.hour < 8):
+        try:
+            from asin_health_scan import should_enqueue_scheduled_asin_scan
+
+            last_hero_date: str | None = None
+            last_full_date: str | None = None
+            try:
+                hr = (
+                    client.table("asin_health_runs")
+                    .select("started_at")
+                    .eq("scan_type", "hero")
+                    .in_("status", ["ok", "partial"])
+                    .order("started_at", desc=True)
+                    .limit(1)
+                    .execute()
+                    .data
+                    or []
+                )
+                if hr and hr[0].get("started_at"):
+                    last_hero_date = (
+                        datetime.fromisoformat(str(hr[0]["started_at"]).replace("Z", "+00:00"))
+                        .astimezone(IST)
+                        .strftime("%Y-%m-%d")
+                    )
+                fr = (
+                    client.table("asin_health_runs")
+                    .select("started_at")
+                    .eq("scan_type", "full")
+                    .in_("status", ["ok", "partial"])
+                    .order("started_at", desc=True)
+                    .limit(1)
+                    .execute()
+                    .data
+                    or []
+                )
+                if fr and fr[0].get("started_at"):
+                    last_full_date = (
+                        datetime.fromisoformat(str(fr[0]["started_at"]).replace("Z", "+00:00"))
+                        .astimezone(IST)
+                        .strftime("%Y-%m-%d")
+                    )
+            except Exception:
+                pass
+
+            due_type, due_slot = should_enqueue_scheduled_asin_scan(now_ist_dt, last_hero_date, last_full_date)
+            if due_type and due_slot:
+                ins_ah = _try_insert_slot_job(
+                    client,
+                    {
+                        "type": "scan",
+                        "channel": "asin_health_scan",
+                        "params": {"scan_type": due_type},
+                        "source": "schedule",
+                        "priority": 5,
+                        "status": "queued",
+                        "slot_key": due_slot,
+                        "requested_by": f"planner:{host}",
+                    },
+                )
+                if ins_ah:
+                    print(f"[planner:{host}] Enqueued lowest-priority ASIN health scan {due_slot} (prio=5)", flush=True)
+        except Exception as exc:
+            if "23505" not in str(exc):
+                print(f"[planner:{host}] asin_health_scan enqueue skipped ({exc})", flush=True)
 
 
 def _planner_loop(host: str) -> None:

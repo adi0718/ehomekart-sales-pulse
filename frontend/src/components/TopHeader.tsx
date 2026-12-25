@@ -13,6 +13,7 @@ import {
   Zap,
   MoreHorizontal,
   ShieldCheck,
+  ShieldAlert,
 } from 'lucide-react';
 import type { DashboardTab, DateRangePreset, StatusFilterMode } from '../types';
 import { formatRelativeTime, getNextSyncLabel, shortChannelLabel } from '../lib/formatters';
@@ -32,6 +33,7 @@ interface TopHeaderProps {
   cptUrgentCount?: number;
   printQueueCount?: number;
   adsLogsTodayCount?: number;
+  heroSuppressedCount?: number;
   lastSyncedAt: string | null;
   datePreset: DateRangePreset;
   onDatePresetChange: (preset: DateRangePreset) => void;
@@ -67,6 +69,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   cptUrgentCount = 0,
   printQueueCount = 0,
   adsLogsTodayCount = 0,
+  heroSuppressedCount = 0,
   lastSyncedAt,
   datePreset,
   onDatePresetChange,
@@ -244,6 +247,23 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 {adsLogsTodayCount > 0 && (
                   <span className="px-1.5 py-0.2 rounded-full bg-orange-100 text-orange-700 text-[9px] font-mono-num">
                     {adsLogsTodayCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => onTabChange('asin_health')}
+                className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                  activeTab === 'asin_health'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ShieldAlert className={`w-3 h-3 ${heroSuppressedCount > 0 ? 'text-rose-600' : 'text-amber-600'}`} />
+                <span>ASIN Health</span>
+                {heroSuppressedCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[9px] font-mono-num">
+                    {heroSuppressedCount}
                   </span>
                 )}
               </button>

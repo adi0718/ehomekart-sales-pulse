@@ -25,6 +25,7 @@ import { OrderProcessingTab } from './components/OrderProcessingTab';
 import { AllOrdersCptTab } from './components/AllOrdersCptTab';
 import { OrdersPrintLogs } from './components/OrdersPrintLogs';
 import { AccountingCsvTab } from './components/AccountingCsvTab';
+import { AsinHealthTab } from './components/AsinHealthTab';
 
 const SHOW_ACCOUNTING_CSV_TAB = import.meta.env.VITE_SHOW_ACCOUNTING_CSV === 'true';
 import { OrdersPrintQueue } from './components/OrdersPrintQueue';
@@ -48,6 +49,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<DashboardTab>('sales');
   const [printQueueCount, setPrintQueueCount] = useState<number>(0);
   const [cptUrgentCount, setCptUrgentCount] = useState<number>(0);
+  const [heroSuppressedCount, setHeroSuppressedCount] = useState<number>(0);
   const lastAutoOpenedUrgentKeyRef = useRef<string>('');
   const [profitUnlocked, setProfitUnlocked] = useState<boolean>(() => {
     try {
@@ -657,6 +659,32 @@ export function App() {
     };
   }, [demoMode, session?.access_token]);
 
+  useEffect(() => {
+    if (demoMode || !session?.access_token) return;
+    let cancelled = false;
+    const fetchHeroSuppressed = async () => {
+      try {
+        const resp = await fetch('/api/asin-health', {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: 'no-store',
+        });
+        if (!resp.ok || cancelled) return;
+        const data = await resp.json();
+        if (!cancelled && typeof data?.hero_suppressed_count === 'number') {
+          setHeroSuppressedCount(data.hero_suppressed_count);
+        }
+      } catch {
+        // ignore transient errors on badge poll
+      }
+    };
+    fetchHeroSuppressed();
+    const timer = window.setInterval(fetchHeroSuppressed, 120000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [demoMode, session?.access_token]);
+
   if (!authChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center text-xs text-slate-500">
@@ -682,6 +710,7 @@ export function App() {
         cptUrgentCount={cptUrgentCount}
         printQueueCount={printQueueCount}
         adsLogsTodayCount={adsLogsTodayCount}
+        heroSuppressedCount={heroSuppressedCount}
         lastSyncedAt={lastSyncedAt}
         datePreset={datePreset}
         onDatePresetChange={setDatePreset}
@@ -781,6 +810,12 @@ export function App() {
             session={session}
             onOpenPhoneLogin={() => setPhoneLoginOpen(true)}
             onRefreshLogs={refreshAdsLogsOnly}
+          />
+        ) : activeTab === 'asin_health' ? (
+          <AsinHealthTab
+            session={session}
+            isDemoMode={demoMode}
+            onHeroSuppressedCountChange={setHeroSuppressedCount}
           />
         ) : (
           <>
