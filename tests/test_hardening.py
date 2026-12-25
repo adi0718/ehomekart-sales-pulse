@@ -1442,6 +1442,21 @@ class TestMrpLabels(unittest.TestCase):
         self.assertEqual(captured.get("df_small_label_printer"), "TSC DA310 (Copy 1)")
         self.assertEqual(captured.get("mrp_printer"), "TSC DA310 (Copy 1)")
 
+    def test_portal_audit_priority_stays_below_process_jobs(self):
+        api_src = (REPO_ROOT / "frontend" / "api" / "order-actions.js").read_text(encoding="utf-8")
+        idx = api_src.find("channel: 'portal_audit'")
+        self.assertNotEqual(idx, -1)
+        snippet = api_src[idx:idx + 180]
+        self.assertIn("priority: 35", snippet)
+        self.assertNotIn("priority: 85", snippet)
+
+        worker_src = (REPO_ROOT / "scraper" / "ops_worker.py").read_text(encoding="utf-8")
+        cidx = worker_src.find("cpt_portal_audit|")
+        self.assertNotEqual(cidx, -1)
+        wsnip = worker_src[cidx:cidx + 550]
+        self.assertIn('"priority": 45', wsnip)
+        self.assertNotIn('"priority": 65', wsnip)
+
     def test_df_invoice_backfill_without_oms_order_and_a5_label_count(self):
         import tempfile
         from pathlib import Path

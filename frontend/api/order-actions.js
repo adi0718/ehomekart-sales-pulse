@@ -1206,7 +1206,7 @@ export default async function handler(req, res) {
       type: 'scan',
       channel: 'portal_audit',
       params: { channels: chs, force_proof: true, no_notify: false },
-      priority: 85,
+      priority: 35,
       requested_by: auth.email,
     });
     return res.status(200).json({

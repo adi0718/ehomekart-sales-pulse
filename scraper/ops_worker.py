@@ -1621,7 +1621,7 @@ def _planner_tick(client: Any, host: str) -> None:
                                 "channel": "portal_audit",
                                 "params": {"channels": chs},
                                 "source": "schedule",
-                                "priority": 65,
+                                "priority": 45,
                                 "status": "queued",
                                 "slot_key": sk,
                                 "requested_by": f"planner:{host}",
