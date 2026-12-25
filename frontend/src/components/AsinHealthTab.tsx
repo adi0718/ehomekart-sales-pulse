@@ -116,6 +116,57 @@ function isSlowDelivery(row: AsinHealthSnapshot): boolean {
   return vals.some((d) => d > 4);
 }
 
+function toneStyle(tone: 'success' | 'warning' | 'danger' | 'accent' | 'muted'): React.CSSProperties {
+  if (tone === 'success') {
+    return {
+      backgroundColor: 'var(--success-soft, rgba(16, 185, 129, 0.16))',
+      color: 'var(--success, #34d399)',
+      borderColor: 'color-mix(in srgb, var(--success, #34d399) 38%, transparent)',
+    };
+  }
+  if (tone === 'warning') {
+    return {
+      backgroundColor: 'var(--warning-soft, rgba(245, 158, 11, 0.18))',
+      color: 'var(--warning, #fbbf24)',
+      borderColor: 'color-mix(in srgb, var(--warning, #fbbf24) 38%, transparent)',
+    };
+  }
+  if (tone === 'danger') {
+    return {
+      backgroundColor: 'var(--danger-soft, rgba(244, 63, 94, 0.16))',
+      color: 'var(--danger, #fb7185)',
+      borderColor: 'color-mix(in srgb, var(--danger, #fb7185) 38%, transparent)',
+    };
+  }
+  if (tone === 'accent') {
+    return {
+      backgroundColor: 'var(--accent-soft, rgba(245, 158, 11, 0.16))',
+      color: 'var(--accent-text, var(--accent, #fbbf24))',
+      borderColor: 'color-mix(in srgb, var(--accent, #fbbf24) 38%, transparent)',
+    };
+  }
+  return {
+    backgroundColor: 'var(--bg-subtle, rgba(148, 163, 184, 0.12))',
+    color: 'var(--text-muted, #94a3b8)',
+    borderColor: 'var(--border-card, rgba(148, 163, 184, 0.28))',
+  };
+}
+
+function deliveryChipTone(days: number | null): 'success' | 'warning' | 'danger' | 'muted' {
+  if (days === null || days === undefined || Number.isNaN(days)) return 'muted';
+  if (days <= 3) return 'success';
+  if (days <= 5) return 'warning';
+  return 'danger';
+}
+
+function statusPillTone(status: string): 'success' | 'warning' | 'danger' | 'muted' {
+  const s = String(status || '').toLowerCase();
+  if (s === 'active') return 'success';
+  if (s === 'suppressed') return 'danger';
+  if (s === 'inactive' || s === 'out_of_stock') return 'warning';
+  return 'muted';
+}
+
 function deliveryChipCls(days: number | null): string {
   if (days === null || days === undefined || Number.isNaN(days)) {
     return 'bg-subtle text-fg-muted border-line';
@@ -526,24 +577,20 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
           <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Suppressed
           </div>
-          <div className="flex items-baseline gap-1.5 mt-0.5">
+          <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
             <span
-              className={`text-xl font-bold font-mono-num ${
-                kpis.suppressed > 0 ? 'text-danger' : 'text-success'
-              }`}
+              className="text-xl font-bold font-mono-num"
+              style={{ color: kpis.suppressed > 0 ? 'var(--danger, #fb7185)' : 'var(--success, #34d399)' }}
             >
               {kpis.suppressed}
             </span>
-            <span className="text-[11px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
+            <span className="text-[11px] font-mono-num whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
               ({kpis.heroSuppressed} hero)
             </span>
             {kpiDeltas.suppressed !== null && kpiDeltas.suppressed !== 0 && (
               <span
-                className={`text-[10px] font-mono-num font-semibold px-1.5 py-0.2 rounded border ${
-                  kpiDeltas.suppressed > 0
-                    ? 'bg-danger-soft text-danger border-danger/35'
-                    : 'bg-success-soft text-success border-success/35'
-                }`}
+                className="text-[10px] font-mono-num font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0"
+                style={toneStyle(kpiDeltas.suppressed > 0 ? 'danger' : 'success')}
               >
                 {kpiDeltas.suppressed > 0 ? `+${kpiDeltas.suppressed}` : kpiDeltas.suppressed} vs prev
               </span>
@@ -560,28 +607,25 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
           <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Lost Buy Box
           </div>
-          <div className="flex items-baseline justify-between gap-1 mt-0.5">
+          <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
             <span
-              className={`text-xl font-bold font-mono-num ${
-                kpis.lostBb > 0 ? 'text-warning' : 'text-success'
-              }`}
+              className="text-xl font-bold font-mono-num shrink-0"
+              style={{ color: kpis.lostBb > 0 ? 'var(--warning, #fbbf24)' : 'var(--success, #34d399)' }}
             >
               {kpis.lostBb}
             </span>
             {kpiDeltas.lost_bb !== null && kpiDeltas.lost_bb !== 0 && (
               <span
-                className={`text-[10px] font-mono-num font-semibold px-1.5 py-0.2 rounded border ${
-                  kpiDeltas.lost_bb > 0
-                    ? 'bg-danger-soft text-danger border-danger/35'
-                    : 'bg-success-soft text-success border-success/35'
-                }`}
+                className="text-[10px] font-mono-num font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0"
+                style={toneStyle(kpiDeltas.lost_bb > 0 ? 'danger' : 'success')}
               >
                 {kpiDeltas.lost_bb > 0 ? `+${kpiDeltas.lost_bb}` : kpiDeltas.lost_bb} vs prev
               </span>
             )}
             {kpis.lostBbPriceExposure > 0 && (
               <span
-                className="text-[11px] font-mono-num font-semibold text-danger px-1.5 py-0.2 rounded bg-danger-soft border border-danger/35"
+                className="text-[10px] font-mono-num font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0"
+                style={toneStyle('danger')}
                 title={`Sum of Buy Box unit prices across ${kpis.lostBb} Lost Buy Box listing(s)`}
               >
                 {formatCompactInr(kpis.lostBbPriceExposure)} at risk
@@ -599,24 +643,20 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
           <div className="text-[11px] uppercase tracking-wide font-semibold" style={{ color: 'var(--text-muted)' }}>
             Slow Delivery (&gt;4d)
           </div>
-          <div className="flex items-baseline gap-1.5 mt-0.5">
+          <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
             <span
-              className={`text-xl font-bold font-mono-num ${
-                kpis.slowDelivery > 0 ? 'text-accent-text' : 'text-success'
-              }`}
+              className="text-xl font-bold font-mono-num"
+              style={{ color: kpis.slowDelivery > 0 ? 'var(--warning, #fbbf24)' : 'var(--success, #34d399)' }}
             >
               {kpis.slowDelivery}
             </span>
-            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            <span className="text-[11px] whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
               across 3 pins
             </span>
             {kpiDeltas.slow_delivery !== null && kpiDeltas.slow_delivery !== 0 && (
               <span
-                className={`text-[10px] font-mono-num font-semibold px-1.5 py-0.2 rounded border ${
-                  kpiDeltas.slow_delivery > 0
-                    ? 'bg-warning-soft text-warning border-warning/35'
-                    : 'bg-success-soft text-success border-success/35'
-                }`}
+                className="text-[10px] font-mono-num font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0"
+                style={toneStyle(kpiDeltas.slow_delivery > 0 ? 'warning' : 'success')}
               >
                 {kpiDeltas.slow_delivery > 0 ? `+${kpiDeltas.slow_delivery}` : kpiDeltas.slow_delivery} vs prev
               </span>
@@ -862,12 +902,10 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                 key={mode}
                 type="button"
                 onClick={() => setFilterMode(mode)}
-                className={`px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer transition-colors ${
-                  filterMode === mode ? 'bg-accent-soft text-accent-text border-accent/45' : ''
-                }`}
+                className="px-2.5 py-1 rounded-full text-xs font-medium border cursor-pointer transition-colors whitespace-nowrap"
                 style={
                   filterMode === mode
-                    ? undefined
+                    ? toneStyle('accent')
                     : {
                         backgroundColor: 'var(--bg-subtle)',
                         borderColor: 'var(--border-card)',
@@ -1058,7 +1096,10 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                               <ExternalLink className="w-2.5 h-2.5" />
                             </a>
                             {row.is_hero && (
-                              <span className="px-1.5 py-0.2 rounded bg-warning-soft text-warning border border-warning/35 text-[11px] font-bold">
+                              <span
+                                className="px-1.5 py-0.5 rounded border text-[10px] font-bold whitespace-nowrap"
+                                style={toneStyle('warning')}
+                              >
                                 HERO{row.hero_rank ? ` #${row.hero_rank}` : ''}
                               </span>
                             )}
@@ -1069,9 +1110,8 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                         <td className="px-3 py-2 align-middle">
                           <div>
                             <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold capitalize ${statusPillCls(
-                                row.status
-                              )}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold capitalize whitespace-nowrap"
+                              style={toneStyle(statusPillTone(row.status))}
                             >
                               {isSuppressedLike(row.status) && <AlertTriangle className="w-2.5 h-2.5" />}
                               {row.status.replace(/_/g, ' ')}
@@ -1099,11 +1139,8 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                             </span>
                             {typeof row.price_delta === 'number' && row.price_delta !== 0 && (
                               <span
-                                className={`font-mono-num text-[10px] font-semibold px-1 py-0.2 rounded border ${
-                                  row.price_delta < 0
-                                    ? 'bg-success-soft text-success border-success/35'
-                                    : 'bg-danger-soft text-danger border-danger/35'
-                                }`}
+                                className="font-mono-num text-[10px] font-semibold px-1 py-0.5 rounded border whitespace-nowrap"
+                                style={toneStyle(row.price_delta < 0 ? 'success' : 'danger')}
                                 title={`Change vs previous snapshot (${formatInr(row.prev_price)})`}
                               >
                                 {row.price_delta > 0
@@ -1130,18 +1167,25 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                               {row.buy_box_seller || '—'}
                             </span>
                             {row.buy_box_ours === true && (
-                              <span className="px-1.5 py-0.2 rounded bg-success-soft text-success border border-success/35 text-[11px] font-semibold">
+                              <span
+                                className="px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap"
+                                style={toneStyle('success')}
+                              >
                                 Ours
                               </span>
                             )}
                             {row.buy_box_ours === false && (
-                              <span className="px-1.5 py-0.2 rounded bg-danger-soft text-danger border border-danger/35 text-[11px] font-semibold">
+                              <span
+                                className="px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap"
+                                style={toneStyle('danger')}
+                              >
                                 Lost
                               </span>
                             )}
                             {row.wasting_ads && (
                               <span
-                                className="px-1.5 py-0.2 rounded bg-danger-soft text-danger border border-danger/35 text-[10px] font-bold"
+                                className="px-1.5 py-0.5 rounded border text-[10px] font-bold whitespace-nowrap"
+                                style={toneStyle('danger')}
                                 title={row.wasting_ads_reason || 'Active Ads rule on OOS/suppressed Hero listing'}
                               >
                                 Wasting Ads
@@ -1179,9 +1223,8 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                             <td key={idx} className="px-2.5 py-2 align-middle text-center">
                               <div className="inline-flex flex-col items-center gap-0.5">
                                 <span
-                                  className={`inline-flex items-center justify-center min-w-[38px] px-2 py-0.5 rounded-full border font-mono-num text-[11px] font-semibold ${deliveryChipCls(
-                                    pe.days
-                                  )}`}
+                                  className="inline-flex items-center justify-center min-w-[38px] px-2 py-0.5 rounded-full border font-mono-num text-[11px] font-semibold whitespace-nowrap"
+                                  style={toneStyle(deliveryChipTone(pe.days))}
                                   title={
                                     isSkippedFull
                                       ? `${pe.label} (${pe.pin}): skipped (full scan)`
@@ -1192,9 +1235,8 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                                 </span>
                                 {typeof pinDelta === 'number' && pinDelta !== 0 && (
                                   <span
-                                    className={`font-mono-num text-[9px] font-semibold ${
-                                      pinDelta > 0 ? 'text-danger' : 'text-success'
-                                    }`}
+                                    className="font-mono-num text-[9px] font-semibold whitespace-nowrap"
+                                    style={{ color: pinDelta > 0 ? 'var(--danger, #fb7185)' : 'var(--success, #34d399)' }}
                                     title={`Delivery change vs previous snapshot (${pinDelta > 0 ? `+${pinDelta}d slower` : `${pinDelta}d faster`})`}
                                   >
                                     {pinDelta > 0 ? `+${pinDelta}d` : `${pinDelta}d`}
@@ -1276,9 +1318,8 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
                                       </div>
                                     </div>
                                     <span
-                                      className={`inline-flex px-2 py-0.5 rounded-full border font-mono-num text-[11px] font-semibold shrink-0 ${deliveryChipCls(
-                                        pe.days
-                                      )}`}
+                                      className="inline-flex px-2 py-0.5 rounded-full border font-mono-num text-[11px] font-semibold shrink-0 whitespace-nowrap"
+                                      style={toneStyle(deliveryChipTone(pe.days))}
                                     >
                                       {typeof pe.days === 'number' ? `${pe.days}d` : '—'}
                                     </span>
