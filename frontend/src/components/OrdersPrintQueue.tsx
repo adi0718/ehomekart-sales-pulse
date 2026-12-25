@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChannelLogo } from './ChannelLogo';
 import type { Session } from '@supabase/supabase-js';
 import {
+  AlertTriangle,
   CheckCircle2,
   Files,
   FolderOpen,
