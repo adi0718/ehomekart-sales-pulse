@@ -805,18 +805,20 @@ def generate_mrp_labels_pdf(
     ox = float(offset_x_mm or 0.0) * mm
     oy = float(offset_y_mm or 0.0) * mm
 
-    c = rl_canvas.Canvas(str(out), pagesize=(a4_w, a4_h))
-
     if mode == "small":
+        small_w = 50.0 * mm
+        small_h = 25.0 * mm
+        c = rl_canvas.Canvas(str(out), pagesize=(small_w, small_h))
         for item in labels:
             c.saveState()
-            # Anchor 50 x 25 mm label at top-left corner of A4 Portrait
-            c.translate(ox, a4_h - 25.0 * mm - oy)
+            c.translate(ox, -oy)
             _draw_small_label(c, item)
             c.restoreState()
             c.showPage()
         c.save()
         return out
+
+    c = rl_canvas.Canvas(str(out), pagesize=(a4_w, a4_h))
 
     # Format B: Top-left A5 Portrait zone (148 x 210 mm) on full A4 Portrait (210 x 297 mm)
     # 2 cols x 4 rows = 8 labels/page; cell = 70 x 49 mm with clean margins & gutters

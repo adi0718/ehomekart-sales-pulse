@@ -1383,8 +1383,8 @@ class TestMrpLabels(unittest.TestCase):
 
             # Both PDFs MUST use full A4 Portrait (210 x 297 mm) canvas anchored at top-left
             d_sm = fitz.open(str(sm))
-            self.assertAlmostEqual(d_sm[0].rect.width * 25.4 / 72.0, 210.0, delta=0.5)
-            self.assertAlmostEqual(d_sm[0].rect.height * 25.4 / 72.0, 297.0, delta=0.5)
+            self.assertAlmostEqual(d_sm[0].rect.width * 25.4 / 72.0, 50.0, delta=0.5)
+            self.assertAlmostEqual(d_sm[0].rect.height * 25.4 / 72.0, 25.0, delta=0.5)
             d_sm.close()
 
             d_lg = fitz.open(str(lg))
@@ -1419,6 +1419,28 @@ class TestMrpLabels(unittest.TestCase):
                     ["B0999TEST1", "SKU-TWO", "3"],
                 ],
             )
+
+    def test_execute_print_queue_action_forwards_exact_mrp_printer(self):
+        from unittest.mock import patch
+        import print_queue as pq
+
+        captured = {}
+
+        def fake_print_items(*args, **kwargs):
+            captured.update(kwargs)
+            return {"printed": ["DF_0911_MRP2_B6.pdf"], "engine": "sumatra"}
+
+        with patch.object(pq, "print_items_on_pc", side_effect=fake_print_items), \
+             patch.object(pq, "_append_print_log", return_value=None):
+            pq.execute_print_queue_action({
+                "print_action": "print",
+                "date": "2026-12-25",
+                "files": ["DF_0911_MRP2_B6.pdf"],
+                "df_small_label_printer": "TSC DA310 (Copy 1)",
+                "mrp_printer": "TSC DA310 (Copy 1)",
+            })
+        self.assertEqual(captured.get("df_small_label_printer"), "TSC DA310 (Copy 1)")
+        self.assertEqual(captured.get("mrp_printer"), "TSC DA310 (Copy 1)")
 
     def test_df_invoice_backfill_without_oms_order_and_a5_label_count(self):
         import tempfile

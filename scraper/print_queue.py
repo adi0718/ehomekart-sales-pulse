@@ -1878,8 +1878,12 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
     printer = str(params.get("printer") or "").strip()
     label_printer = str(params.get("label_printer") or "").strip()
     invoice_printer = str(params.get("invoice_printer") or "").strip()
+    mrp_printer = str(params.get("df_small_label_printer") or params.get("mrp_printer") or "").strip()
+    df_large_label_printer = str(params.get("df_large_label_printer") or "").strip()
     label_settings = params.get("label_settings") if isinstance(params.get("label_settings"), dict) else None
     invoice_settings = params.get("invoice_settings") if isinstance(params.get("invoice_settings"), dict) else None
+    df_small_label_settings = params.get("df_small_label_settings") if isinstance(params.get("df_small_label_settings"), dict) else None
+    df_large_label_settings = params.get("df_large_label_settings") if isinstance(params.get("df_large_label_settings"), dict) else None
     auto_move_printed = params.get("auto_move_printed") is not False
     actor = str(params.get("requested_by") or "portal").strip()
 
@@ -2050,8 +2054,13 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             printer_name=printer,
             label_printer=label_printer,
             invoice_printer=invoice_printer,
+            mrp_printer=mrp_printer,
+            df_small_label_printer=mrp_printer,
+            df_large_label_printer=df_large_label_printer,
             label_settings=label_settings,
             invoice_settings=invoice_settings,
+            df_small_label_settings=df_small_label_settings,
+            df_large_label_settings=df_large_label_settings,
             auto_move_printed=auto_move_printed,
         )
         _append_print_log(date_str, {
@@ -2060,6 +2069,7 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             "engine": res.get("engine"),
             "label_printer": res.get("label_printer"),
             "invoice_printer": res.get("invoice_printer"),
+            "mrp_printer": mrp_printer or res.get("mrp_printer") or "",
             "paper_label": (label_settings or {}).get("paper") or DEFAULT_LABEL_SETTINGS["paper"],
             "paper_invoice": (invoice_settings or {}).get("paper") or DEFAULT_INVOICE_SETTINGS["paper"],
             "files": res.get("printed") or files,
