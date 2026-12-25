@@ -838,22 +838,12 @@ export default async function handler(req, res) {
       });
     }
 
-    // If approved to process, enqueue FirstCry process immediately at high priority
-    let enqueuedJob = null;
-    if (decision === 'process') {
-      enqueuedJob = await enqueueOpsJob(supabaseUrl, serviceKey, {
-        type: 'process',
-        channel: 'fc',
-        params: { dates: 'today,tomorrow,future', fc_override_order_ids: orderIds },
-        priority: 100,
-        requested_by: auth.email || 'panel',
-      });
-    }
+    // Approval only saves the decision — do NOT trigger immediate processing.
+    // The next scheduled/manual FirstCry run will read fc_split_decisions.json and include approved orders.
     return res.status(200).json({
       ok: true,
       decision,
       order_ids: orderIds,
-      enqueued_job: enqueuedJob,
     });
   }
 
