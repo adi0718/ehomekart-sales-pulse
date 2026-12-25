@@ -548,6 +548,79 @@ def verify_label_invoice_id_match(
     }
 
 
+def should_trigger_channel_fallback(
+    *,
+    expected_orders: int,
+    label_pages: int,
+    invoice_pages: int,
+    missing_order_ids: list[str] | set[str] | None = None,
+) -> bool:
+    """Trigger channel fallback on any partial mismatch (saved_pages < expected_orders) or missing IDs."""
+    exp = max(0, int(expected_orders or 0))
+    if missing_order_ids:
+        return True
+    if exp > 0 and (int(label_pages or 0) < exp or int(invoice_pages or 0) < exp):
+        return True
+    return False
+
+
+def dispatch_partial_mismatch_fallback(
+    *,
+    channel_label: str,
+    batch_name: str,
+    expected_orders: int,
+    label_pages: int,
+    invoice_pages: int,
+    missing_order_ids: list[str],
+    fallback_fn: Any = None,
+) -> dict[str, Any]:
+    """Invoke channel fallback for non-Flex partial mismatches (e.g., Flipkart 1/3 -> fetch remaining 2)."""
+    missing = sorted({str(x).strip() for x in (missing_order_ids or []) if str(x).strip()})
+    if not should_trigger_channel_fallback(
+        expected_orders=expected_orders,
+        label_pages=label_pages,
+        invoice_pages=invoice_pages,
+        missing_order_ids=missing,
+    ):
+        return {"triggered": False, "saved_paths": [], "missing_order_ids": []}
+    print(
+        f"[CHANNEL_FALLBACK] {channel_label} batch {batch_name}: "
+        f"saved {label_pages} lbl / {invoice_pages} inv vs {expected_orders} expected; "
+        f"triggering fallback for missing IDs={missing}",
+        flush=True,
+    )
+    fn = fallback_fn
+    if fn is None:
+        try:
+            from platform_fallback import run_platform_fallback
+            fn = run_platform_fallback
+        except Exception as imp_exc:
+            return {"triggered": True, "saved_paths": [], "missing_order_ids": missing, "error": str(imp_exc)}
+    ch_key = (
+        "FK" if "flipkart" in channel_label.lower()
+        else ("DF" if "df" in channel_label.lower()
+              else ("FC" if "firstcry" in channel_label.lower() or channel_label.lower() == "fc" else channel_label))
+    )
+    try:
+        res = fn(
+            channel=ch_key,
+            order_ids=missing,
+            batch_id=batch_name,
+            reason=f"partial_mismatch:{label_pages}lbl_{invoice_pages}inv_of_{expected_orders}",
+        )
+        if not isinstance(res, dict):
+            res = {}
+        return {
+            "triggered": True,
+            "saved_paths": list(res.get("saved_paths") or []),
+            "missing_order_ids": missing,
+            "result": res,
+        }
+    except Exception as exc:
+        print(f"[WARN] Channel fallback failed on {channel_label} {batch_name}: {exc}", flush=True)
+        return {"triggered": True, "saved_paths": [], "missing_order_ids": missing, "error": str(exc)}
+
+
 def should_emit_error_ntfy(
     *,
     is_ok: bool,
@@ -802,6 +875,28 @@ def _audit_and_recover_docs(
                 f"+{sf_res.get('fetched_invoices', 0)} invoice(s)."
             )
         sf_errors = list(sf_res.get("errors") or [])
+    elif not is_flex and should_trigger_channel_fallback(
+        expected_orders=final_expected,
+        label_pages=lbl_pg,
+        invoice_pages=inv_pg,
+        missing_order_ids=sorted(missing_lbl_sids | missing_inv_sids),
+    ):
+        fb_missing = sorted(
+            {sid_oid_map.get(s, s) for s in (missing_lbl_sids | missing_inv_sids)}
+        )
+        fb_res = dispatch_partial_mismatch_fallback(
+            channel_label=channel_label,
+            batch_name=batch_name,
+            expected_orders=final_expected,
+            label_pages=lbl_pg,
+            invoice_pages=inv_pg,
+            missing_order_ids=fb_missing,
+        )
+        if fb_res.get("saved_paths"):
+            saved_files.extend(Path(p) for p in fb_res["saved_paths"])
+            counts = count_saved_docs(saved_files)
+            lbl_pg = counts["label_pages"]
+            inv_pg = counts["invoice_pages"]
 
     # Compact trailing single-footer orphan pages on Tax Invoices before emitting to TO_PRINT/
     _t_comp = time.time()

@@ -1457,6 +1457,44 @@ class TestMrpLabels(unittest.TestCase):
         self.assertIn('"priority": 45', wsnip)
         self.assertNotIn('"priority": 65', wsnip)
 
+    def test_partial_mismatch_triggers_flipkart_channel_fallback(self):
+        import oms_process_orders as opo
+
+        called = {}
+
+        def fake_fb(**kwargs):
+            called.update(kwargs)
+            return {"saved_paths": ["FK_lbl_2.pdf", "FK_inv_2.pdf"]}
+
+        res = opo.dispatch_partial_mismatch_fallback(
+            channel_label="Flipkart",
+            batch_name="24769470",
+            expected_orders=3,
+            label_pages=1,
+            invoice_pages=1,
+            missing_order_ids=["OD439487473419338100", "OD439497873077885100"],
+            fallback_fn=fake_fb,
+        )
+        self.assertTrue(res["triggered"])
+        self.assertEqual(called.get("channel"), "FK")
+        self.assertEqual(
+            called.get("order_ids"),
+            ["OD439487473419338100", "OD439497873077885100"],
+        )
+        self.assertEqual(len(res["saved_paths"]), 2)
+
+        # Complete batch (3/3) does NOT trigger fallback
+        no_fb = opo.dispatch_partial_mismatch_fallback(
+            channel_label="Flipkart",
+            batch_name="24769470",
+            expected_orders=3,
+            label_pages=3,
+            invoice_pages=3,
+            missing_order_ids=[],
+            fallback_fn=fake_fb,
+        )
+        self.assertFalse(no_fb["triggered"])
+
     def test_df_invoice_backfill_without_oms_order_and_a5_label_count(self):
         import tempfile
         from pathlib import Path
