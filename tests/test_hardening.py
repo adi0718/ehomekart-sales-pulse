@@ -1587,6 +1587,131 @@ class TestMrpLabels(unittest.TestCase):
             )
         )
 
+    def test_fk_future_sla_pending_rtd_classified_scheduled_tomorrow(self):
+        import portal_oms_audit as poa
+
+        pr_future = {
+            "status": "ok",
+            "to_pack": 2,
+            "unshipped_count": 2,
+            "order_ids": ["OD439487473419338100", "OD439497873077885100"],
+            "order_status_map": {
+                "OD439487473419338100": "To Pack",
+                "OD439497873077885100": "To Pack",
+            },
+            "order_sla_dates": {
+                "OD439487473419338100": "2026-12-26",
+                "OD439497873077885100": "2026-12-26",
+            },
+        }
+        pdf_txt = "OD439487473419338100\nOD439497873077885100\n"
+        cls = poa.classify_fk_pending_rtd_sla(
+            pr_future,
+            today_ist="2026-12-25",
+            emitted_pdf_text=pdf_txt,
+        )
+        self.assertEqual(cls["pending_rtd_tomorrow"], 2)
+        self.assertEqual(cls["due_today_or_missing"], [])
+        self.assertEqual(
+            cls["scheduled_tomorrow"],
+            ["OD439487473419338100", "OD439497873077885100"],
+        )
+        # No mismatch alert should be raised for scheduled_tomorrow orders with saved PDFs
+        mismatches = poa.compare_portal_vs_oms(
+            {"flipkart": pr_future},
+            {"flipkart": 0},
+            emitted_pdf_text=pdf_txt,
+            today_ist="2026-12-25",
+        )
+        self.assertEqual(mismatches, [])
+        # Stale mismatch alert tied solely to scheduled_tomorrow orders may resolve cleanly
+        self.assertTrue(
+            poa.should_resolve_portal_mismatch(
+                "flipkart",
+                pr_future,
+                open_alert_oids=["OD439487473419338100", "OD439497873077885100"],
+                today_ist="2026-12-25",
+                emitted_pdf_text=pdf_txt,
+            )
+        )
+
+    def test_fk_today_or_missing_pdf_pending_rtd_stays_fail_closed(self):
+        import portal_oms_audit as poa
+
+        # Dispatch day reached (2026-12-26 == today) -> MUST stay unresolved & flag mismatch
+        pr_due = {
+            "status": "ok",
+            "to_pack": 2,
+            "unshipped_count": 2,
+            "order_ids": ["OD439487473419338100", "OD439497873077885100"],
+            "order_status_map": {
+                "OD439487473419338100": "To Pack",
+                "OD439497873077885100": "To Pack",
+            },
+            "order_sla_dates": {
+                "OD439487473419338100": "2026-12-26",
+                "OD439497873077885100": "2026-12-27",
+            },
+        }
+        # One due today, one tomorrow WITH saved PDFs
+        pdf_txt = "OD439487473419338100\nOD439497873077885100\n"
+        self.assertFalse(
+            poa.should_resolve_portal_mismatch(
+                "flipkart",
+                pr_due,
+                open_alert_oids=["OD439487473419338100"],
+                today_ist="2026-12-26",
+                emitted_pdf_text=pdf_txt,
+            )
+        )
+        mismatches = poa.compare_portal_vs_oms(
+            {"flipkart": pr_due},
+            {"flipkart": 0},
+            emitted_pdf_text=pdf_txt,
+            today_ist="2026-12-26",
+        )
+        self.assertEqual(len(mismatches), 1)
+        self.assertEqual(mismatches[0]["missing_order_ids"], ["OD439487473419338100"])
+
+        # Future SLA BUT missing PDF -> MUST stay fail-closed
+        self.assertFalse(
+            poa.should_resolve_portal_mismatch(
+                "flipkart",
+                pr_due,
+                open_alert_oids=["OD439497873077885100"],
+                today_ist="2026-12-25",
+                emitted_pdf_text="ONLY_OTHER_ORDER\n",
+            )
+        )
+
+    def test_filter_rtd_targets_by_sla_skips_future_unless_forced(self):
+        import platform_fallback as pf
+
+        oids = ["OD439487473419338100", "OD439497873077885100", "OD111111111111111111"]
+        sla_map = {
+            "OD439487473419338100": "2026-12-26",
+            "OD439497873077885100": "2026-12-26",
+            "OD111111111111111111": "2026-12-25",
+        }
+        actionable, skipped = pf.filter_rtd_targets_by_sla(
+            oids,
+            order_sla_dates=sla_map,
+            today_ist="2026-12-25",
+            force_future_sla=False,
+        )
+        self.assertEqual(actionable, ["OD111111111111111111"])
+        self.assertEqual(skipped, ["OD439487473419338100", "OD439497873077885100"])
+
+        # Explicit force overrides future-SLA skip
+        actionable_forced, skipped_forced = pf.filter_rtd_targets_by_sla(
+            oids,
+            order_sla_dates=sla_map,
+            today_ist="2026-12-25",
+            force_future_sla=True,
+        )
+        self.assertEqual(actionable_forced, sorted(oids))
+        self.assertEqual(skipped_forced, [])
+
     def test_df_invoice_backfill_without_oms_order_and_a5_label_count(self):
         import tempfile
         from pathlib import Path

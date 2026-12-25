@@ -378,11 +378,11 @@ def extract_missing_pages_from_oms_zip(
 
 
 def ensure_fk_order_id_view(pg: Any, target_oids: list[str] | None = None) -> bool:
-    """Switch Flipkart Active Orders out of collapsed Smart Group view into Order ID view."""
+    """Switch Flipkart Active Orders out of collapsed 'Smart Groups' (plural) view into 'Order ID' view."""
     switched = False
     for sel in (
-        "button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')",
-        "button:has-text('Expand All'), [role='button']:has-text('Expand All')",
+        "button:has-text('Order ID'), [role='button']:has-text('Order ID'), [role='tab']:has-text('Order ID'), span:has-text('Order ID')",
+        "button:has-text('Smart Groups'), [role='button']:has-text('Smart Groups'), button:has-text('Expand All')",
     ):
         try:
             loc = pg.locator(sel).first
@@ -411,28 +411,74 @@ def ensure_fk_order_id_view(pg: Any, target_oids: list[str] | None = None) -> bo
     return switched
 
 
+def filter_rtd_targets_by_sla(
+    order_ids: list[str],
+    *,
+    order_sla_dates: dict[str, str] | None = None,
+    today_ist: str | None = None,
+    force_future_sla: bool = False,
+) -> tuple[list[str], list[str]]:
+    """Split RTD target Order IDs into (actionable_today, skipped_future_sla)."""
+    targets = sorted({str(x).strip().upper() for x in (order_ids or []) if str(x).strip()})
+    if force_future_sla or not order_sla_dates:
+        return targets, []
+    today_s = (today_ist or datetime.now(IST).strftime("%Y-%m-%d")).strip()
+    sla_norm = {str(k).strip().upper(): str(v).strip()[:10] for k, v in order_sla_dates.items() if k and v}
+    actionable: list[str] = []
+    skipped_future: list[str] = []
+    for oid in targets:
+        sla_d = sla_norm.get(oid, "")
+        if sla_d and sla_d > today_s:
+            skipped_future.append(oid)
+        else:
+            actionable.append(oid)
+    return actionable, skipped_future
+
+
 def flipkart_mark_rtd_for_orders(
     order_ids: list[str],
     *,
     headless: bool = True,
+    order_sla_dates: dict[str, str] | None = None,
+    today_ist: str | None = None,
+    force_future_sla: bool = False,
 ) -> dict[str, Any]:
     """
     Open Flipkart Seller Hub -> Active Orders -> To Pack / Pending RTD and Mark RTD
     for the specified Order IDs (handles Large/E2E orders excluded from OMSGuru dispatchOrders).
+    Skips orders whose dispatch SLA is after today IST unless force_future_sla=True.
     """
     from urllib.parse import quote
     from playwright.sync_api import sync_playwright
     from amazon_session_store import FLIPKART_OBJECT_NAME, close_portal_context, open_portal_context
 
-    targets = sorted({str(x).strip().upper() for x in (order_ids or []) if str(x).strip()})
+    raw_targets = sorted({str(x).strip().upper() for x in (order_ids or []) if str(x).strip()})
+    if not raw_targets:
+        return {"ok": True, "marked": [], "failed": [], "skipped_future_sla": [], "blockers": [], "note": "no_orders"}
+
+    targets, skipped_future = filter_rtd_targets_by_sla(
+        raw_targets,
+        order_sla_dates=order_sla_dates,
+        today_ist=today_ist,
+        force_future_sla=force_future_sla,
+    )
     if not targets:
-        return {"ok": True, "marked": [], "failed": [], "blockers": [], "note": "no_orders"}
+        return {
+            "ok": True,
+            "targets": [],
+            "marked": [],
+            "failed": [],
+            "skipped_future_sla": skipped_future,
+            "blockers": [],
+            "note": "skipped_future_sla",
+        }
 
     result: dict[str, Any] = {
         "ok": False,
         "targets": targets,
         "marked": [],
         "failed": [],
+        "skipped_future_sla": skipped_future,
         "blockers": [],
         "note": "",
     }

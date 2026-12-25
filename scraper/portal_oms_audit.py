@@ -129,26 +129,124 @@ def _collect_printed_and_to_print_text(date_str: str) -> str:
     return "\n".join(chunks)
 
 
+def _parse_to_ist_date(val: Any) -> str:
+    """Convert ISO timestamp, epoch ms/s, or YYYY-MM-DD string to IST YYYY-MM-DD (or '')."""
+    if val is None or val == "":
+        return ""
+    try:
+        if isinstance(val, (int, float)):
+            ts = float(val)
+            if ts > 1e12:
+                ts /= 1000.0
+            if ts > 1e8:
+                return datetime.fromtimestamp(ts, tz=IST).strftime("%Y-%m-%d")
+            return ""
+        s = str(val).strip()
+        if not s:
+            return ""
+        if re.fullmatch(r"\d{10,13}", s):
+            ts = float(s)
+            if ts > 1e12:
+                ts /= 1000.0
+            return datetime.fromtimestamp(ts, tz=IST).strftime("%Y-%m-%d")
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            return s
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=IST)
+        return dt.astimezone(IST).strftime("%Y-%m-%d")
+    except Exception:
+        return ""
+
+
+def _lookup_oms_sla_dates(sb: Any, order_ids: list[str]) -> dict[str, str]:
+    """Fallback lookup of channel_order_id -> IST YYYY-MM-DD sla_date from Supabase oms_orders."""
+    if sb is None or not order_ids:
+        return {}
+    out: dict[str, str] = {}
+    cleaned = sorted({str(x).strip().upper() for x in order_ids if str(x).strip()})
+    for i in range(0, len(cleaned), 50):
+        chunk = cleaned[i : i + 50]
+        try:
+            res = (
+                sb.table("oms_orders")
+                .select("channel_order_id,sla_date")
+                .in_("channel_order_id", chunk)
+                .execute()
+            )
+            for row in res.data or []:
+                oid = str(row.get("channel_order_id") or "").strip().upper()
+                d_str = _parse_to_ist_date(row.get("sla_date"))
+                if oid and d_str:
+                    out[oid] = d_str
+        except Exception:
+            continue
+    return out
+
+
+def classify_fk_pending_rtd_sla(
+    portal_result: dict[str, Any],
+    *,
+    today_ist: str,
+    emitted_pdf_text: str = "",
+    order_sla_dates: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """
+    Classify Flipkart To Pack / Pending RTD orders by dispatch SLA date:
+      - `scheduled_tomorrow`: SLA date > today_ist AND PDF already saved in TO_PRINT/ or PRINTED/.
+      - `due_today_or_missing`: SLA <= today_ist OR missing SLA OR missing saved PDF.
+    """
+    pdf_upper = (emitted_pdf_text or "").upper()
+    omap = portal_result.get("order_status_map") or {}
+    sla_map = {
+        str(k).strip().upper(): str(v).strip()[:10]
+        for k, v in (order_sla_dates or portal_result.get("order_sla_dates") or {}).items()
+        if k and v
+    }
+    scheduled_tomorrow: list[str] = []
+    due_today_or_missing: list[str] = []
+    for oid_raw, st in omap.items():
+        if str(st or "").strip().lower() not in ("to pack", "to accept", "pending rtd"):
+            continue
+        oid = str(oid_raw).strip().upper()
+        sla_d = sla_map.get(oid, "")
+        has_pdf = (not pdf_upper) or (oid in pdf_upper)
+        if sla_d and sla_d > today_ist and has_pdf:
+            scheduled_tomorrow.append(oid)
+        else:
+            due_today_or_missing.append(oid)
+    return {
+        "scheduled_tomorrow": sorted(scheduled_tomorrow),
+        "pending_rtd_tomorrow": len(scheduled_tomorrow),
+        "due_today_or_missing": sorted(due_today_or_missing),
+    }
+
+
 def should_resolve_portal_mismatch(
     channel: str,
     portal_result: dict[str, Any],
     *,
     open_alert_oids: list[str] | set[str] | None = None,
+    today_ist: str | None = None,
+    emitted_pdf_text: str = "",
+    order_sla_dates: dict[str, str] | None = None,
 ) -> bool:
-    """Block premature auto-resolution when Flipkart orders remain in To Pack / Pending RTD."""
+    """Block premature auto-resolution when Flipkart orders remain in To Pack / Pending RTD (due today or missing PDF)."""
     ch = (channel or "").strip().lower()
     if ch == "flipkart":
-        omap = portal_result.get("order_status_map") or {}
-        active_pack_oids = {
-            str(oid).strip().upper()
-            for oid, st in omap.items()
-            if str(st or "").strip().lower() in ("to pack", "to accept", "pending rtd")
-        }
+        t_ist = (today_ist or _now_ist().strftime("%Y-%m-%d")).strip()
+        cls = classify_fk_pending_rtd_sla(
+            portal_result,
+            today_ist=t_ist,
+            emitted_pdf_text=emitted_pdf_text,
+            order_sla_dates=order_sla_dates,
+        )
+        due_set = set(cls["due_today_or_missing"])
         if open_alert_oids:
             alert_set = {str(x).strip().upper() for x in open_alert_oids if str(x).strip()}
-            if alert_set & active_pack_oids:
+            if alert_set & due_set:
                 return False
-        if int(portal_result.get("to_pack") or 0) > 0 and active_pack_oids:
+        if due_set:
             return False
     return True
 
@@ -158,10 +256,12 @@ def compare_portal_vs_oms(
     oms_new_counts: dict[str, int],
     *,
     emitted_pdf_text: str = "",
+    today_ist: str | None = None,
 ) -> list[dict[str, Any]]:
     """Pure comparison helper: returns mismatch entries where Platform Truth shows unprocessed orders missing from OMS/Drive."""
     mismatches: list[dict[str, Any]] = []
     pdf_upper = (emitted_pdf_text or "").upper()
+    t_ist = (today_ist or _now_ist().strftime("%Y-%m-%d")).strip()
     for ch in ("flex", "df", "fc", "flipkart"):
         # Seller Flex orders do not sync to OMSGuru until a picklist is created,
         # so comparing Flex unshipped orders against OMSGuru New always false-positives.
@@ -174,6 +274,21 @@ def compare_portal_vs_oms(
         plat_oids = [str(x).strip() for x in (pr.get("order_ids") or []) if str(x).strip()]
         oms_cnt = int(oms_new_counts.get(ch) or 0)
         missing_oids = [oid for oid in plat_oids if oid.upper() not in pdf_upper]
+
+        if ch == "flipkart":
+            cls = classify_fk_pending_rtd_sla(
+                pr,
+                today_ist=t_ist,
+                emitted_pdf_text=emitted_pdf_text,
+            )
+            sched_tmr = set(cls["scheduled_tomorrow"])
+            due_now = set(cls["due_today_or_missing"])
+            if sched_tmr:
+                plat_cnt = max(0, plat_cnt - len(sched_tmr))
+                plat_oids = [oid for oid in plat_oids if oid.upper() not in sched_tmr]
+                missing_oids = [oid for oid in missing_oids if oid.upper() not in sched_tmr]
+            if due_now and not missing_oids:
+                missing_oids = sorted(due_now)
 
         if plat_cnt <= 0:
             continue
@@ -1792,7 +1907,31 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
         # Intercept Flipkart orchestrator/graphql responses to map exact OD... Order IDs -> tile status
         # (Smart Groups hides Order IDs from document.body.innerText!).
         fk_status_map: dict[str, str] = {}
+        fk_sla_map: dict[str, str] = {}
         active_tab_label = [""]
+
+        def _extract_fk_sla(sh: dict[str, Any]) -> str:
+            for k in (
+                "dispatchAfterDate",
+                "dispatchByDate",
+                "dispatchBy",
+                "slaDate",
+                "rtdBy",
+                "expectedDispatchDate",
+                "handoverDate",
+                "deliveryDate",
+                "pickUpDate",
+            ):
+                d_s = _parse_to_ist_date(sh.get(k))
+                if d_s:
+                    return d_s
+            sla_obj = sh.get("sla") or sh.get("dispatchSla") or sh.get("orderSla")
+            if isinstance(sla_obj, dict):
+                for v in sla_obj.values():
+                    d_s = _parse_to_ist_date(v)
+                    if d_s:
+                        return d_s
+            return ""
 
         def _on_fk_response(resp: Any) -> None:
             if not active_tab_label[0]:
@@ -1807,6 +1946,9 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                         oid = str(sh.get("orderId") or "").strip().upper()
                         if oid:
                             fk_status_map[oid] = active_tab_label[0]
+                            sla_d = _extract_fk_sla(sh)
+                            if sla_d:
+                                fk_sla_map[oid] = sla_d
             except Exception:
                 pass
 
@@ -1897,6 +2039,9 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                                 oid = str(sh.get("orderId") or "").strip().upper()
                                 if oid:
                                     fk_status_map[oid] = active_tab_label[0]
+                                    sla_d = _extract_fk_sla(sh)
+                                    if sla_d:
+                                        fk_sla_map[oid] = sla_d
                             # Also check nested orderId regex inside group payload (in case Flipkart bundles >1 orderId)
                             for oid in _RE_FK_OID.findall(json.dumps(sg)):
                                 fk_status_map.setdefault(oid.upper(), active_tab_label[0])
@@ -2034,21 +2179,42 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 tile_counts[q_key] = f"{got}/{q_cnt}{gql_meta}{extra_note}"
             active_tab_label[0] = ""
 
+            active_oids = sorted(
+                oid for oid, st in fk_status_map.items() if st in ("To Accept", "To Pack")
+            )
+            missing_sla_oids = [oid for oid in active_oids if oid not in fk_sla_map]
+            if missing_sla_oids:
+                fk_sla_map.update(_lookup_oms_sla_dates(sb, missing_sla_oids))
+            today_ist_fk = _now_ist().strftime("%Y-%m-%d")
+            pdf_txt_fk = _collect_printed_and_to_print_text(today_ist_fk)
+
             out["status"] = "ok"
             out["to_accept"] = to_acc
             out["to_pack"] = to_pack
             out["to_dispatch"] = to_disp
             out["upcoming"] = upcoming
             out["unshipped_count"] = to_acc + to_pack
-            out["order_ids"] = sorted(
-                oid for oid, st in fk_status_map.items() if st in ("To Accept", "To Pack")
-            )[:50]
+            out["order_ids"] = active_oids[:50]
             out["order_status_map"] = fk_status_map
+            out["order_sla_dates"] = fk_sla_map
+            rtd_cls = classify_fk_pending_rtd_sla(
+                out,
+                today_ist=today_ist_fk,
+                emitted_pdf_text=pdf_txt_fk,
+                order_sla_dates=fk_sla_map,
+            )
+            out["scheduled_tomorrow"] = rtd_cls["scheduled_tomorrow"]
+            out["pending_rtd_tomorrow"] = rtd_cls["pending_rtd_tomorrow"]
             out["proof_updated_at"] = proof_ts
             detail_str = ", ".join(f"{k}={v}" for k, v in tile_counts.items())
+            tmr_note = (
+                f", PendingRTDTomorrow={rtd_cls['pending_rtd_tomorrow']}"
+                if rtd_cls["pending_rtd_tomorrow"] > 0
+                else ""
+            )
             out["note"] = (
                 f"ToAccept={to_acc}, ToPack={to_pack}, ToDispatch={to_disp}, Upcoming={upcoming}, "
-                f"Mapped={len(fk_status_map)}" + (f" ({detail_str})" if detail_str else "")
+                f"Mapped={len(fk_status_map)}{tmr_note}" + (f" ({detail_str})" if detail_str else "")
             )
         else:
             if _is_fk_marketing_page(body_txt) or _is_signin_url(pg.url):
@@ -2177,7 +2343,12 @@ def run_portal_oms_audit(
 
     step(jr, "comparing portal vs OMS counts")
     heartbeat(jr)
-    raw_mismatches = compare_portal_vs_oms(portal_results, oms_new, emitted_pdf_text=pdf_txt)
+    raw_mismatches = compare_portal_vs_oms(
+        portal_results,
+        oms_new,
+        emitted_pdf_text=pdf_txt,
+        today_ist=date_str,
+    )
     mismatches: list[dict[str, Any]] = []
     for mm in raw_mismatches:
         if mm.get("channel") == "flipkart" and now_dt.hour >= 14:
@@ -2200,7 +2371,12 @@ def run_portal_oms_audit(
         pr = portal_results.get(ch) or {}
         if pr.get("status") == "ok":
             resolve_attention(channel=ch, kinds=("session_expired",), resolved_by="auto_resolved:portal_audit")
-            if ch not in mismatch_chs and should_resolve_portal_mismatch(ch, pr):
+            if ch not in mismatch_chs and should_resolve_portal_mismatch(
+                ch,
+                pr,
+                today_ist=date_str,
+                emitted_pdf_text=pdf_txt,
+            ):
                 resolve_attention(channel=ch, kinds=("portal_oms_mismatch",), resolved_by="auto_resolved:portal_audit")
         elif pr.get("status") == "session_expired":
             record_attention(
