@@ -39,30 +39,72 @@ function fmtCompactInr(v: number): string {
   return `${sign}₹${Math.round(abs)}`;
 }
 
-const RaceCarIcon: React.FC<{ color: string; className?: string; title?: string }> = ({
-  color,
-  className = 'w-5 h-3.5',
-  title,
-}) => (
-  <svg
-    viewBox="0 0 28 16"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className={className}
-    aria-hidden="true"
-  >
-    {title && <title>{title}</title>}
-    <path d="M2 5.5H4.5V8H2.5L2 5.5Z" fill={color} stroke="rgba(15,23,42,0.55)" strokeWidth="0.9" strokeLinejoin="round" />
-    <path
-      d="M4 11.5V8.5C4 7.7 4.6 7 5.4 7H8.8L11.6 4.4C12.1 3.9 12.8 3.6 13.5 3.6H17.6C18.5 3.6 19.3 4 19.8 4.7L21.4 7H24.2C25.5 7 26.5 8 26.5 9.3V10.6C26.5 11.1 26.1 11.5 25.6 11.5H4Z"
-      fill={color}
-      stroke="rgba(15,23,42,0.55)"
-      strokeWidth="0.9"
-      strokeLinejoin="round"
-    />
-    <path d="M12.2 6.8L14 4.9H17.4L18.8 6.8H12.2Z" fill="rgba(255,255,255,0.78)" />
-    <circle cx="8.5" cy="12" r="2.4" fill="#1E293B" stroke="#F8FAFC" strokeWidth="0.8" />
-    <circle cx="20.5" cy="12" r="2.4" fill="#1E293B" stroke="#F8FAFC" strokeWidth="0.8" />
+const RaceCarIcon: React.FC<{
+  idKey: string;
+  bodyTop: string;
+  bodyBottom: string;
+  stripe?: string;
+  className?: string;
+}> = ({ idKey, bodyTop, bodyBottom, stripe = 'rgba(255,255,255,0.45)', className = 'w-7 h-4' }) => {
+  const gid = `car-grad-${idKey}`;
+  return (
+    <svg
+      viewBox="0 0 36 18"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={bodyTop} />
+          <stop offset="100%" stopColor={bodyBottom} />
+        </linearGradient>
+      </defs>
+      {/* Subtle ground shadow */}
+      <ellipse cx="18" cy="15.2" rx="14.5" ry="1.6" fill="rgba(15,23,42,0.22)" />
+      {/* Carbon rear wing */}
+      <path d="M2.2 5.4H6.2L5.5 7.4H2.7L2.2 5.4Z" fill="#0F172A" />
+      <rect x="4.1" y="7" width="1.4" height="3.2" fill="#1E293B" />
+      {/* Sculpted F1 / GT body */}
+      <path
+        d="M4.8 12.2V9.8C4.8 8.8 5.6 8 6.6 8H10.6L13.5 5.4C14.1 4.9 14.9 4.6 15.8 4.6H19.4C20.5 4.6 21.6 5.1 22.3 5.9L24.1 8H28.8C31.2 8 33.4 9.2 34 11.1C34.2 11.7 33.7 12.2 33.1 12.2H4.8Z"
+        fill={`url(#${gid})`}
+        stroke="rgba(15,23,42,0.55)"
+        strokeWidth="0.7"
+        strokeLinejoin="round"
+      />
+      {/* Glossy highlight strip */}
+      <path d="M7.2 9.1H29.6" stroke={stripe} strokeWidth="0.8" strokeLinecap="round" />
+      {/* Tinted cockpit canopy */}
+      <path d="M14.2 7.8L16 5.7H19.4L21.3 7.8H14.2Z" fill="#0F172A" fillOpacity="0.82" />
+      <path d="M15.4 7.3L16.4 6.1H18.4" stroke="rgba(255,255,255,0.55)" strokeWidth="0.6" strokeLinecap="round" />
+      {/* Front splitter */}
+      <path d="M31.2 11.8H34.4C34.7 11.8 34.9 12.2 34.6 12.5H31.2V11.8Z" fill="#0F172A" />
+      {/* Rear tire + rim */}
+      <circle cx="9.8" cy="12.6" r="2.9" fill="#0F172A" />
+      <circle cx="9.8" cy="12.6" r="1.35" fill="#CBD5E1" />
+      <circle cx="9.8" cy="12.6" r="0.5" fill="#334155" />
+      {/* Front tire + rim */}
+      <circle cx="26.2" cy="12.6" r="2.9" fill="#0F172A" />
+      <circle cx="26.2" cy="12.6" r="1.35" fill="#CBD5E1" />
+      <circle cx="26.2" cy="12.6" r="0.5" fill="#334155" />
+    </svg>
+  );
+};
+
+const FinishFlagIcon: React.FC<{ className?: string }> = ({ className = 'w-3 h-3' }) => (
+  <svg viewBox="0 0 12 12" fill="none" className={className} aria-hidden="true">
+    <rect x="1.5" y="1.5" width="1.1" height="9.5" rx="0.5" fill="currentColor" opacity="0.6" />
+    <rect x="2.8" y="1.8" width="2.1" height="2" fill="currentColor" opacity="0.85" />
+    <rect x="4.9" y="1.8" width="2.1" height="2" fill="currentColor" opacity="0.2" />
+    <rect x="7.0" y="1.8" width="2.1" height="2" fill="currentColor" opacity="0.85" />
+    <rect x="2.8" y="3.8" width="2.1" height="2" fill="currentColor" opacity="0.2" />
+    <rect x="4.9" y="3.8" width="2.1" height="2" fill="currentColor" opacity="0.85" />
+    <rect x="7.0" y="3.8" width="2.1" height="2" fill="currentColor" opacity="0.2" />
+    <rect x="2.8" y="5.8" width="2.1" height="2" fill="currentColor" opacity="0.85" />
+    <rect x="4.9" y="5.8" width="2.1" height="2" fill="currentColor" opacity="0.2" />
+    <rect x="7.0" y="5.8" width="2.1" height="2" fill="currentColor" opacity="0.85" />
   </svg>
 );
 
@@ -935,22 +977,22 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               style={{ color: 'var(--text-secondary)' }}
               className="flex flex-wrap items-center gap-3 text-[11px]"
             >
-              <span className="inline-flex items-center gap-1">
-                <RaceCarIcon color="#2563EB" className="w-4 h-3 shrink-0" />
-                Current
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-card)' }}>
+                <RaceCarIcon idKey="leg-cur" bodyTop="#60A5FA" bodyBottom="#1D4ED8" className="w-5 h-3 shrink-0" />
+                <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>Current</span>
               </span>
-              <span className="inline-flex items-center gap-1">
-                <RaceCarIcon color="#16A34A" className="w-4 h-3 shrink-0" />
-                {prevLegendLabel}
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-card)' }}>
+                <RaceCarIcon idKey="leg-prev" bodyTop="#4ADE80" bodyBottom="#15803D" className="w-5 h-3 shrink-0" />
+                <span>{prevLegendLabel}</span>
               </span>
-              <span className="inline-flex items-center gap-1">
-                <RaceCarIcon color="#EAB308" className="w-4 h-3 shrink-0" />
-                {avgLegendLabel}
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-card)' }}>
+                <RaceCarIcon idKey="leg-avg" bodyTop="#FDE047" bodyBottom="#CA8A04" className="w-5 h-3 shrink-0" />
+                <span>{avgLegendLabel}</span>
               </span>
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {milestonePace.milestones.map((m) => {
               const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);
               const pctOf = (min: number | null) => {
@@ -1004,31 +1046,60 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   </span>
 
                   {/* Horizontal race track */}
-                  <div className="relative h-6 flex items-center">
-                    <div className="w-full h-1.5 rounded-full bg-subtle ring-1 ring-line-strong overflow-hidden">
+                  <div className="relative h-9 flex items-center">
+                    {/* Asphalt lane with subtle dashed centerline */}
+                    <div
+                      className="relative w-full h-2.5 rounded-full overflow-hidden border"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-card)',
+                        boxShadow: 'inset 0 1px 2px rgba(15,23,42,0.16)',
+                      }}
+                    >
                       {fillPct > 0 && (
                         <div
-                          className="h-full rounded-full bg-accent transition-all"
+                          className="h-full rounded-full transition-all"
                           style={{
                             width: `${fillPct}%`,
-                            opacity: curPct !== null ? 0.5 : 0.35,
+                            background: 'linear-gradient(90deg, rgba(37,99,235,0.22) 0%, rgba(59,130,246,0.52) 100%)',
                           }}
                         />
                       )}
+                      <div
+                        className="absolute inset-x-1 top-1/2 -translate-y-1/2 border-t border-dashed pointer-events-none"
+                        style={{ borderColor: 'var(--text-muted)', opacity: 0.32 }}
+                      />
                     </div>
 
-                    {/* Avg car (yellow) + tiny data label */}
+                    {/* Checkered finish flag at end of track */}
+                    <span
+                      className="absolute right-0.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      style={{ color: 'var(--text-muted)', opacity: 0.7 }}
+                    >
+                      <FinishFlagIcon className="w-3 h-3" />
+                    </span>
+
+                    {/* Avg car (championship yellow) + crisp micro time badge */}
                     {avgPct !== null && (
                       <span
                         title={`${avgLegendLabel}: ${m.avgLabel}`}
-                        style={{ left: `${avgPct}%` }}
-                        className="absolute -translate-x-1/2 -translate-y-1 z-10 drop-shadow-xs flex flex-col items-center"
+                        style={{ left: `${Math.max(4, Math.min(94, avgPct))}%` }}
+                        className="absolute top-0.5 -translate-x-1/2 z-10 flex flex-col items-center pointer-events-auto"
                       >
-                        <RaceCarIcon color="#EAB308" className="w-5 h-3.5" />
+                        <RaceCarIcon
+                          idKey={`avg-${m.value}`}
+                          bodyTop="#FDE047"
+                          bodyBottom="#CA8A04"
+                          className="w-7 h-4 drop-shadow-xs"
+                        />
                         {m.avgLabel && (
                           <span
-                            style={{ color: 'var(--text-muted)' }}
-                            className="text-[8px] leading-none font-mono-num font-semibold whitespace-nowrap mt-0.5 pointer-events-none"
+                            style={{
+                              color: 'var(--text-secondary)',
+                              backgroundColor: 'var(--bg-card)',
+                              borderColor: 'var(--border-card)',
+                            }}
+                            className="text-[8.5px] leading-none font-mono-num font-bold whitespace-nowrap px-1 py-0.5 rounded border shadow-2xs -mt-0.5 pointer-events-none"
                           >
                             {m.avgLabel}
                           </span>
@@ -1036,25 +1107,35 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                       </span>
                     )}
 
-                    {/* Yesterday car (green) */}
+                    {/* Yesterday car (racing green) */}
                     {prevPct !== null && (
                       <span
                         title={`Prev: ${m.prevLabel}`}
-                        style={{ left: `${prevPct}%` }}
-                        className="absolute -translate-x-1/2 -translate-y-1 z-20 drop-shadow-xs"
+                        style={{ left: `${Math.max(4, Math.min(94, prevPct))}%` }}
+                        className="absolute top-0.5 -translate-x-1/2 z-20 pointer-events-auto"
                       >
-                        <RaceCarIcon color="#16A34A" className="w-5 h-3.5" />
+                        <RaceCarIcon
+                          idKey={`prev-${m.value}`}
+                          bodyTop="#4ADE80"
+                          bodyBottom="#15803D"
+                          className="w-7 h-4 drop-shadow-xs"
+                        />
                       </span>
                     )}
 
-                    {/* Current car (blue) */}
+                    {/* Current car (electric blue) */}
                     {curPct !== null && (
                       <span
                         title={`Current: ${m.currentLabel}`}
-                        style={{ left: `${curPct}%` }}
-                        className="absolute -translate-x-1/2 -translate-y-1 z-30 drop-shadow-sm"
+                        style={{ left: `${Math.max(4, Math.min(94, curPct))}%` }}
+                        className="absolute top-0.5 -translate-x-1/2 z-30 pointer-events-auto"
                       >
-                        <RaceCarIcon color="#2563EB" className="w-5 h-3.5" />
+                        <RaceCarIcon
+                          idKey={`cur-${m.value}`}
+                          bodyTop="#60A5FA"
+                          bodyBottom="#1D4ED8"
+                          className="w-7 h-4 drop-shadow-sm"
+                        />
                       </span>
                     )}
                   </div>
