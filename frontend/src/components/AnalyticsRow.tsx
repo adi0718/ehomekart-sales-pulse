@@ -994,17 +994,28 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
 
           <div className="space-y-2.5">
             {milestonePace.milestones.map((m) => {
-              const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);
-              const pctOf = (min: number | null) => {
+              // Pace-relative race track: Yellow (Avg) sits at the 60% pace line.
+              // Faster (earlier than Avg) = RIGHT of Yellow (leading toward finish flag).
+              // Slower (later than Avg) = LEFT of Yellow (trailing behind).
+              // Scale: ±180 min (±3h) spans the lane cleanly without bunching or clipping.
+              const PACE_ANCHOR = 60;
+              const MAX_DELTA_MIN = 180;
+              const hasAvg = m.avgMin !== null;
+              const relPct = (min: number | null) => {
                 if (min === null) return null;
-                const timeFrac = Math.max(0, Math.min(1, (min - milestonePace.axisMin) / span));
-                // Invert so earlier (faster) times sit further RIGHT, closer to the finish flag!
-                return (1 - timeFrac) * 100;
+                if (!hasAvg || m.avgMin === null) {
+                  // Fallback when no avg history exists: anchor relative to axis
+                  const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);
+                  return Math.max(6, Math.min(92, (1 - Math.max(0, Math.min(1, (min - milestonePace.axisMin) / span))) * 100));
+                }
+                const deltaAheadMin = m.avgMin - min; // positive = FASTER (ahead = right)
+                const offset = (deltaAheadMin / MAX_DELTA_MIN) * 38;
+                return Math.max(6, Math.min(92, PACE_ANCHOR + offset));
               };
-              const curPct = pctOf(m.currentMin);
-              const prevPct = pctOf(m.prevMin);
-              const avgPct = pctOf(m.avgMin);
-              const fillPct = curPct !== null ? curPct : m.progressPct > 0 ? Math.min(100, m.progressPct) : 0;
+              const avgPct = hasAvg ? PACE_ANCHOR : null;
+              const prevPct = relPct(m.prevMin);
+              const curPct = relPct(m.currentMin);
+              const fillPct = curPct !== null ? curPct : m.progressPct > 0 ? Math.min(94, m.progressPct) : 0;
               const tooltipText = [
                 `${m.label} milestone`,
                 `Current: ${m.currentLabel || `${m.progressPct}% reached`}`,
@@ -1047,9 +1058,9 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     {m.label}
                   </span>
 
-                  {/* Horizontal race track */}
-                  <div className="relative h-9 flex items-center">
-                    {/* Asphalt lane with subtle dashed centerline */}
+                  {/* Horizontal race track (Left = Behind Avg, Right = Ahead of Avg -> Finish Flag) */}
+                  <div className="relative h-10 flex items-center">
+                    {/* Track rail with subtle dashed centerline */}
                     <div
                       className="relative w-full h-2.5 rounded-full overflow-hidden border"
                       style={{
@@ -1058,7 +1069,19 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                         boxShadow: 'inset 0 1px 2px rgba(15,23,42,0.16)',
                       }}
                     >
-                      {fillPct > 0 && (
+                      {curPct !== null && avgPct !== null ? (
+                        <div
+                          className="absolute top-0 bottom-0 transition-all"
+                          style={{
+                            left: `${Math.min(curPct, avgPct)}%`,
+                            width: `${Math.abs(curPct - avgPct)}%`,
+                            background:
+                              curPct >= avgPct
+                                ? 'linear-gradient(90deg, rgba(22,163,74,0.28), rgba(34,197,94,0.58))'
+                                : 'linear-gradient(90deg, rgba(244,63,94,0.48), rgba(244,63,94,0.22))',
+                          }}
+                        />
+                      ) : fillPct > 0 ? (
                         <div
                           className="h-full rounded-full transition-all"
                           style={{
@@ -1066,26 +1089,34 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                             background: 'linear-gradient(90deg, rgba(37,99,235,0.22) 0%, rgba(59,130,246,0.52) 100%)',
                           }}
                         />
-                      )}
+                      ) : null}
                       <div
                         className="absolute inset-x-1 top-1/2 -translate-y-1/2 border-t border-dashed pointer-events-none"
-                        style={{ borderColor: 'var(--text-muted)', opacity: 0.32 }}
+                        style={{ borderColor: 'var(--text-muted)', opacity: 0.3 }}
                       />
                     </div>
 
-                    {/* Checkered finish flag at end of track */}
+                    {/* Subtle vertical pace line at Avg (60%) */}
+                    {avgPct !== null && (
+                      <div
+                        className="absolute top-1.5 bottom-1.5 border-l border-dashed pointer-events-none"
+                        style={{ left: `${avgPct}%`, borderColor: 'rgba(202,138,4,0.55)' }}
+                      />
+                    )}
+
+                    {/* Checkered finish flag at right end */}
                     <span
                       className="absolute right-0.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                      style={{ color: 'var(--text-muted)', opacity: 0.7 }}
+                      style={{ color: 'var(--text-muted)', opacity: 0.72 }}
                     >
                       <FinishFlagIcon className="w-3 h-3" />
                     </span>
 
-                    {/* Avg car (championship yellow) + crisp micro time badge */}
+                    {/* Avg pace car (championship yellow) + crisp micro time pill */}
                     {avgPct !== null && (
                       <span
                         title={`${avgLegendLabel}: ${m.avgLabel}`}
-                        style={{ left: `${Math.max(4, Math.min(94, avgPct))}%` }}
+                        style={{ left: `${avgPct}%` }}
                         className="absolute top-0.5 -translate-x-1/2 z-10 flex flex-col items-center pointer-events-auto"
                       >
                         <RaceCarIcon
@@ -1113,8 +1144,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     {prevPct !== null && (
                       <span
                         title={`Prev: ${m.prevLabel}`}
-                        style={{ left: `${Math.max(4, Math.min(94, prevPct))}%` }}
-                        className="absolute top-0.5 -translate-x-1/2 z-20 pointer-events-auto"
+                        style={{
+                          left: `${prevPct}%`,
+                          top: prevPct !== null && avgPct !== null && Math.abs(prevPct - avgPct) < 10 ? '-1px' : '2px',
+                        }}
+                        className="absolute -translate-x-1/2 z-20 pointer-events-auto"
                       >
                         <RaceCarIcon
                           idKey={`prev-${m.value}`}
@@ -1129,8 +1163,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     {curPct !== null && (
                       <span
                         title={`Current: ${m.currentLabel}`}
-                        style={{ left: `${Math.max(4, Math.min(94, curPct))}%` }}
-                        className="absolute top-0.5 -translate-x-1/2 z-30 pointer-events-auto"
+                        style={{
+                          left: `${curPct}%`,
+                          top: curPct !== null && avgPct !== null && Math.abs(curPct - avgPct) < 10 ? '4px' : '2px',
+                        }}
+                        className="absolute -translate-x-1/2 z-30 pointer-events-auto"
                       >
                         <RaceCarIcon
                           idKey={`cur-${m.value}`}
@@ -1153,34 +1190,21 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               );
             })}
 
-            {/* Shared horizontal time axis */}
+            {/* Intuitive pace-relative legend axis */}
             <div className="grid grid-cols-[54px_1fr_64px] sm:grid-cols-[62px_1fr_72px] gap-2 sm:gap-3 pt-0.5">
               <div />
               <div
-                style={{ color: 'var(--text-secondary)' }}
-                className="relative h-4 text-[11px] sm:text-[11px] font-medium font-mono-num"
+                style={{ color: 'var(--text-muted)' }}
+                className="relative h-4 text-[9.5px] font-semibold tracking-wide"
               >
-                {milestonePace.axisTicks.map((tk, idx) => {
-                  const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);
-                  const pct = (1 - Math.max(0, Math.min(1, (tk.min - milestonePace.axisMin) / span))) * 100;
-                  const isFirst = idx === 0;
-                  const isLast = idx === milestonePace.axisTicks.length - 1;
-                  return (
-                    <span
-                      key={`tick-${tk.min}`}
-                      className={`absolute whitespace-nowrap ${
-                        isFirst ? '-translate-x-full' : isLast ? 'translate-x-0' : '-translate-x-1/2'
-                      }`}
-                      style={{ left: `${pct}%` }}
-                    >
-                      {tk.label}
-                    </span>
-                  );
-                })}
+                <span className="absolute left-0 whitespace-nowrap">← Behind Avg</span>
+                <span className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: '60%' }}>
+                  Avg Pace
+                </span>
+                <span className="absolute right-0 whitespace-nowrap">Ahead →</span>
               </div>
               <div />
             </div>
-          </div>
         </div>
       )}
     </section>
