@@ -571,6 +571,144 @@ def upsert_to_supabase(orders: list[dict[str, Any]], skus: list[dict[str, Any]])
             client.table("oms_orders").delete().in_("channel_sub_order_id", stale_placeholders[i : i + 100]).execute()
         print(f"Cleaned up {len(stale_placeholders)} portal placeholder(s) now covered by OMSGuru.")
 
+    # 5. Proactively alert on new FirstCry multi-SKU / multi-qty orders so they can be split beforehand
+    try:
+        alert_firstcry_manual_split_orders(client, orders)
+    except Exception as fc_exc:
+        print(f"[SYNC] FirstCry split-alert check skipped ({fc_exc})")
+
+
+def detect_firstcry_manual_split_orders(orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return FirstCry `New` orders that require manual split (multi-SKU / multi-row or qty > 1)."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for o in orders:
+        if not isinstance(o, dict):
+            continue
+        ch = str(o.get("channel_name") or "").lower()
+        st = str(o.get("order_status") or "").strip().lower()
+        if "firstcry" not in ch or st != "new":
+            continue
+        oid = str(o.get("channel_order_id") or "").strip()
+        if not oid:
+            continue
+        grouped.setdefault(oid, []).append(o)
+
+    flagged: list[dict[str, Any]] = []
+    for oid in sorted(grouped.keys()):
+        rows = grouped[oid]
+        total_qty = sum(max(int(r.get("qty") or 0), 0) for r in rows)
+        is_multi_sku = len(rows) > 1
+        is_multi_qty = any(int(r.get("qty") or 0) > 1 for r in rows)
+        if not (is_multi_sku or is_multi_qty):
+            continue
+        skus = sorted(
+            {
+                str(r.get("product_sku_code") or r.get("listing_sku_code") or "").split("|")[0].strip()
+                for r in rows
+                if (r.get("product_sku_code") or r.get("listing_sku_code"))
+            }
+        )
+        reasons: list[str] = []
+        if is_multi_sku:
+            reasons.append(f"multi-SKU ({len(rows)} rows)")
+        if is_multi_qty:
+            reasons.append(f"multi-qty (qty={total_qty})")
+        flagged.append(
+            {
+                "order_id": oid,
+                "skus": skus,
+                "total_qty": total_qty,
+                "row_count": len(rows),
+                "is_multi_sku": is_multi_sku,
+                "is_multi_qty": is_multi_qty,
+                "reason_text": " & ".join(reasons),
+            }
+        )
+    return flagged
+
+
+def alert_firstcry_manual_split_orders(client: Any, orders: list[dict[str, Any]]) -> int:
+    """Record deduplicated Needs Attention items and push an ntfy alert for new FC split orders."""
+    flagged = detect_firstcry_manual_split_orders(orders)
+    if not flagged:
+        return 0
+
+    oids = [f["order_id"] for f in flagged]
+    already_alerted: set[str] = set()
+    try:
+        ex = (
+            client.table("ops_attention")
+            .select("order_id")
+            .eq("channel", "fc")
+            .eq("kind", "pack_failed")
+            .in_("order_id", oids)
+            .execute()
+        )
+        for row in ex.data or []:
+            rid = str(row.get("order_id") or "").strip()
+            if rid:
+                already_alerted.add(rid)
+    except Exception:
+        pass
+
+    newly_flagged = [f for f in flagged if f["order_id"] not in already_alerted]
+    if not newly_flagged:
+        return 0
+
+    from ops_journal import record_attention
+
+    for f in newly_flagged:
+        sku_txt = ", ".join(f["skus"][:3]) or "SKU"
+        record_attention(
+            "pack_failed",
+            channel="fc",
+            order_id=f["order_id"],
+            summary=f"FirstCry manual portal split required ({f['reason_text']}): {f['order_id']} ({sku_txt})",
+            details={
+                "reason": "multi_sku_or_qty_manual_fc",
+                "order_ids": [f["order_id"]],
+                "skus": f["skus"],
+                "total_qty": f["total_qty"],
+                "row_count": f["row_count"],
+                "source": "sync_oms",
+            },
+        )
+
+    try:
+        from notify_ntfy import send_ntfy_card
+
+        send_ntfy_card(
+            title=f"FirstCry Split Required ({len(newly_flagged)})",
+            subtitle="Split manually on FirstCry portal before next slot",
+            status="warning",
+            metrics=[
+                ("Channel", "FirstCry"),
+                ("Orders", str(len(newly_flagged))),
+            ],
+            rows=[
+                (
+                    f["order_id"],
+                    ", ".join(f["skus"][:2]) or "—",
+                    f["reason_text"],
+                )
+                for f in newly_flagged[:6]
+            ],
+            footer="Auto-skipped by bot until split on FirstCry",
+            click_url="https://ehomekart-sales-pulse.vercel.app/",
+            priority="high",
+            level="alert",
+            dedupe_key=f"fc_manual_split|{','.join(f['order_id'] for f in newly_flagged)}",
+            dedupe_sec=21600,
+        )
+    except Exception as exc:
+        print(f"[SYNC] FirstCry split ntfy push skipped ({exc})")
+
+    print(
+        f"[SYNC] Alerted {len(newly_flagged)} new FirstCry manual-split order(s): "
+        f"{[f['order_id'] for f in newly_flagged]}"
+    )
+    return len(newly_flagged)
+
 
 def main() -> None:
     load_office_env(Path(__file__).resolve().parent.parent / ".env")

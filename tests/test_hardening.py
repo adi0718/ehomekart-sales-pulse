@@ -2054,6 +2054,85 @@ class TestFirstCryMultiQtyRule(unittest.TestCase):
             1,
         )
 
+    def test_detect_and_alert_firstcry_manual_split_orders_on_sync(self) -> None:
+        from unittest.mock import MagicMock, patch
+        import sync_oms
+
+        orders = [
+            # Single-SKU qty=1 -> OK (not flagged)
+            {
+                "channel_name": "ARK TRADERS - FirstCry",
+                "channel_order_id": "FC_SINGLE_1",
+                "order_status": "New",
+                "product_sku_code": "PG_206 | 1",
+                "qty": 1,
+            },
+            # Single-SKU qty=2 -> FLAGGED (multi-qty)
+            {
+                "channel_name": "ARK TRADERS - FirstCry",
+                "channel_order_id": "FC_MQTY_2",
+                "order_status": "New",
+                "product_sku_code": "PG_502 | 1",
+                "qty": 2,
+            },
+            # Multi-SKU (2 rows same OrderID) -> FLAGGED (multi-SKU)
+            {
+                "channel_name": "ARK TRADERS - FirstCry",
+                "channel_order_id": "FC_MSKU_1",
+                "order_status": "New",
+                "product_sku_code": "PG_206 | 1",
+                "qty": 1,
+            },
+            {
+                "channel_name": "ARK TRADERS - FirstCry",
+                "channel_order_id": "FC_MSKU_1",
+                "order_status": "New",
+                "product_sku_code": "PG_6216 | 1",
+                "qty": 1,
+            },
+            # Non-FirstCry multi-qty -> MUST NOT be flagged
+            {
+                "channel_name": "ARK TRADERS - Amazon Flex",
+                "channel_order_id": "AMZ_MQTY_5",
+                "order_status": "New",
+                "product_sku_code": "PG_502 | 1",
+                "qty": 5,
+            },
+            # Already shipped FirstCry multi-qty -> MUST NOT be flagged
+            {
+                "channel_name": "ARK TRADERS - FirstCry",
+                "channel_order_id": "FC_SHIPPED_2",
+                "order_status": "Shipped",
+                "product_sku_code": "PG_502 | 1",
+                "qty": 2,
+            },
+        ]
+
+        flagged = sync_oms.detect_firstcry_manual_split_orders(orders)
+        self.assertEqual([f["order_id"] for f in flagged], ["FC_MQTY_2", "FC_MSKU_1"])
+        self.assertTrue(flagged[0]["is_multi_qty"])
+        self.assertFalse(flagged[0]["is_multi_sku"])
+        self.assertTrue(flagged[1]["is_multi_sku"])
+
+        # Simulate FC_MSKU_1 already alerted in ops_attention -> only FC_MQTY_2 should alert!
+        mock_client = MagicMock()
+        mock_res = MagicMock()
+        mock_res.data = [{"order_id": "FC_MSKU_1"}]
+        mock_client.table.return_value.select.return_value.eq.return_value.eq.return_value.in_.return_value.execute.return_value = mock_res
+
+        with (
+            patch("ops_journal.record_attention") as mock_rec,
+            patch("notify_ntfy.send_ntfy_card") as mock_ntfy,
+        ):
+            count = sync_oms.alert_firstcry_manual_split_orders(mock_client, orders)
+
+        self.assertEqual(count, 1)
+        mock_rec.assert_called_once()
+        self.assertEqual(mock_rec.call_args.kwargs["order_id"], "FC_MQTY_2")
+        self.assertEqual(mock_rec.call_args.kwargs["channel"], "fc")
+        mock_ntfy.assert_called_once()
+        self.assertIn("FirstCry Split Required (1)", mock_ntfy.call_args.kwargs["title"])
+
 
 if __name__ == "__main__":
     unittest.main()

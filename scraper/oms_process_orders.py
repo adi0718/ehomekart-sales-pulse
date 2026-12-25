@@ -2025,6 +2025,24 @@ def _process_channel_orders_impl(
                             },
                             run_id=jr.run_id if jr else None,
                         )
+                        try:
+                            from notify_ntfy import send_ntfy_card
+
+                            send_ntfy_card(
+                                title=f"FirstCry Split Required ({len(all_skipped_oids)})",
+                                subtitle=f"Skipped during run ({' & '.join(reasons)}) — split on FC portal",
+                                status="warning",
+                                metrics=[("Channel", "FirstCry"), ("Skipped", str(len(all_skipped_oids)))],
+                                rows=[(oid, "FirstCry", "Manual split") for oid in all_skipped_oids[:6]],
+                                footer="Logged to Needs Attention in Sales Pulse",
+                                click_url="https://ehomekart-sales-pulse.vercel.app/",
+                                priority="high",
+                                level="alert",
+                                dedupe_key=f"fc_manual_split|{','.join(all_skipped_oids)}",
+                                dedupe_sec=21600,
+                            )
+                        except Exception as ntfy_exc:
+                            print(f"[FC_SKIP] ntfy push skipped ({ntfy_exc})")
                     matched_rows = single_ok_rows
 
             skipped_manual_count = len(skipped_multi_sku) + len(skipped_multi_qty)
