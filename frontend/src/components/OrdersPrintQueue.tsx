@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChannelLogo } from './ChannelLogo';
 import type { Session } from '@supabase/supabase-js';
 import {
   CheckCircle2,
@@ -1285,8 +1286,8 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                         }}
                       >
                         <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                          <span className="px-1.5 py-0.5 rounded border text-[10px]" style={{ borderColor: 'var(--border-card)' }}>
-                            {fo.channel}
+                          <span className="inline-flex items-center px-1 py-0.5 rounded border" style={{ borderColor: 'var(--border-card)' }}>
+                            <ChannelLogo channel={fo.channel} />
                           </span>
                           {(fo.picklist_id || fo.batch_id) && (
                             <span className="font-mono">
@@ -1325,8 +1326,8 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                     onChange={() => toggleId(item.id)}
                     className="rounded border-line-strong text-info focus:ring-accent"
                   />
-                  <span className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${badgeCls}`}>
-                    {item.channel}
+                  <span className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[11px] font-semibold ${badgeCls}`}>
+                    <ChannelLogo channel={item.channel} />
                   </span>
                   <span className="font-mono text-fg-2 font-medium">{item.time}</span>
                   <span className="font-mono text-fg font-semibold truncate">

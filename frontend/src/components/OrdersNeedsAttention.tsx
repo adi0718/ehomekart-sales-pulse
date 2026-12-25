@@ -1,4 +1,5 @@
 import React from 'react';
+import { ChannelLogo } from './ChannelLogo';
 import {
   AlertTriangle,
   Check,
@@ -386,8 +387,8 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                     {meta.label}
                   </span>
                   {item.channel && (
-                    <span className="px-1.5 py-0.5 rounded bg-subtle text-fg-2 text-[11px] font-semibold uppercase">
-                      {item.channel}
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-subtle border border-line">
+                      <ChannelLogo channel={item.channel} />
                     </span>
                   )}
                   {item.batch_id && (

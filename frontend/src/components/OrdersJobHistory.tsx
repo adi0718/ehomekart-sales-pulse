@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { ChannelLogo } from './ChannelLogo';
 import {
   AlertTriangle,
   CheckCircle2,
