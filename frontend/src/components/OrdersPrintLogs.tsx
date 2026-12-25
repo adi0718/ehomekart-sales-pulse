@@ -252,24 +252,24 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
   };
 
   return (
-    <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+    <section className="bg-card rounded-xl border border-line shadow-2xs overflow-hidden">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 cursor-pointer"
+        className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-subtle cursor-pointer"
       >
         <div className="flex items-center gap-2">
-          <Printer className="w-4 h-4 text-slate-600" />
-          <span className="text-sm font-semibold text-slate-900">Print Logs &amp; Audit Schedule</span>
+          <Printer className="w-4 h-4 text-fg-2" />
+          <span className="text-sm font-semibold text-fg">Print Logs &amp; Audit Schedule</span>
           {activeMismatchCount > 0 && (
             <>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-warning-soft text-warning border border-warning/35">
                 <AlertTriangle className="w-3 h-3" /> {activeMismatchCount} mismatch
               </span>
               <button
                 type="button"
                 onClick={acknowledgeMismatch}
-                className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-50 cursor-pointer"
+                className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-card border border-warning/45 text-warning hover:bg-warning-soft cursor-pointer"
                 title="Acknowledge mismatch and dismiss notification (keeps audit record inside logs)"
               >
                 Acknowledge
@@ -277,20 +277,20 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
             </>
           )}
         </div>
-        <span className="text-xs text-slate-500">{open ? 'Hide' : 'Open'}</span>
+        <span className="text-xs text-fg-muted">{open ? 'Hide' : 'Open'}</span>
       </button>
 
       {open && (
-        <div className="p-4 pt-3 border-t border-slate-100 space-y-3 text-xs">
+        <div className="p-4 pt-3 border-t border-line space-y-3 text-xs">
           {toast && (
-            <div className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">
+            <div className="px-3 py-1.5 rounded-lg bg-success-soft border border-success/35 text-success">
               {toast}
             </div>
           )}
 
           {queuedJobs.length > 0 && (
-            <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 space-y-1">
-              <div className="font-semibold text-amber-900 flex items-center gap-1.5">
+            <div className="rounded-lg bg-warning-soft border border-warning/35 px-3 py-2 space-y-1">
+              <div className="font-semibold text-warning flex items-center gap-1.5">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 Active Print Jobs ({queuedJobs.length})
               </div>
@@ -299,13 +299,13 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                 const by = String(qj.params?.requested_by || '').trim();
                 const st = String(qj.status || 'queued').toUpperCase();
                 return (
-                  <div key={qj.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900">
+                  <div key={qj.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-warning">
                     <span>
                       <span className="font-mono-num font-bold">#{qj.id}</span> · {act}
                       {qj.created_at ? ` · ${formatIstTime(qj.created_at)}` : ''}
                       {by ? ` · ${by}` : ''}
                     </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-amber-300">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-card border border-warning/45">
                       {st}
                     </span>
                   </div>
@@ -315,9 +315,9 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
           )}
 
           {/* Print Audit Schedule */}
-          <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-end justify-between gap-2.5">
+          <div className="rounded-lg bg-subtle border border-line p-3 flex flex-wrap items-end justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-1.5 font-medium text-slate-700">
+              <label className="flex items-center gap-1.5 font-medium text-fg-2">
                 <input
                   type="checkbox"
                   checked={sched.enabled}
@@ -325,7 +325,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                 />
                 Auto Audit
               </label>
-              <label className="flex items-center gap-1.5 font-medium text-slate-700">
+              <label className="flex items-center gap-1.5 font-medium text-fg-2">
                 <input
                   type="checkbox"
                   checked={sched.alert_on_mismatch}
@@ -333,14 +333,14 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                 />
                 Alert on Mismatch
               </label>
-              <label className="flex items-center gap-1.5 text-slate-600">
+              <label className="flex items-center gap-1.5 text-fg-2">
                 <Clock className="w-3.5 h-3.5" />
                 <input
                   type="text"
                   value={timesText}
                   onChange={(e) => setTimesText(e.target.value)}
                   placeholder="09:15, 11:15, 13:45"
-                  className="rounded border border-slate-200 bg-white px-2 py-1 font-mono-num text-slate-900 w-52"
+                  className="rounded border border-line bg-card px-2 py-1 font-mono-num text-fg w-52"
                 />
               </label>
             </div>
@@ -349,7 +349,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                 type="button"
                 disabled={busy !== null}
                 onClick={saveSchedule}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-medium hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-on-accent font-medium hover:bg-accent/90 disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" /> Save
               </button>
@@ -357,7 +357,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                 type="button"
                 disabled={busy !== null}
                 onClick={runAuditNow}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line bg-card text-fg-2 hover:bg-subtle disabled:opacity-50 cursor-pointer"
               >
                 {busy === 'audit' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                 Audit Now
@@ -369,37 +369,37 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
           {audit && (
             <div className="space-y-2">
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                <div className="rounded-lg border border-slate-200 p-2 bg-white">
-                  <div className="text-[10px] text-slate-500">Spooler Printed (307)</div>
-                  <div className="text-sm font-bold font-mono-num text-slate-900">
+                <div className="rounded-lg border border-line p-2 bg-card">
+                  <div className="text-[11px] text-fg-muted">Spooler Printed (307)</div>
+                  <div className="text-sm font-bold font-mono-num text-fg">
                     {audit.spooler_pages_printed}p ({audit.spooler_event_count} jobs)
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 p-2 bg-white">
-                  <div className="text-[10px] text-slate-500">In PRINTED\</div>
-                  <div className="text-sm font-bold font-mono-num text-emerald-700">
+                <div className="rounded-lg border border-line p-2 bg-card">
+                  <div className="text-[11px] text-fg-muted">In PRINTED\</div>
+                  <div className="text-sm font-bold font-mono-num text-success">
                     {audit.printed_pages}p ({audit.printed_files} files)
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 p-2 bg-white">
-                  <div className="text-[10px] text-slate-500">Pending TO_PRINT\</div>
-                  <div className="text-sm font-bold font-mono-num text-amber-700">
+                <div className="rounded-lg border border-line p-2 bg-card">
+                  <div className="text-[11px] text-fg-muted">Pending TO_PRINT\</div>
+                  <div className="text-sm font-bold font-mono-num text-warning">
                     {audit.to_print_pages}p ({audit.to_print_files} files)
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 p-2 bg-white">
-                  <div className="text-[10px] text-slate-500">OMS vs PDF Orders</div>
-                  <div className="text-sm font-bold font-mono-num text-slate-900">
+                <div className="rounded-lg border border-line p-2 bg-card">
+                  <div className="text-[11px] text-fg-muted">OMS vs PDF Orders</div>
+                  <div className="text-sm font-bold font-mono-num text-fg">
                     {audit.pdf_order_count ?? 0} / {audit.oms_packed_orders ?? 0}
                   </div>
                 </div>
-                <div className="rounded-lg border border-slate-200 p-2 bg-white flex items-center justify-between gap-2">
+                <div className="rounded-lg border border-line p-2 bg-card flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-[10px] text-slate-500">Mismatches</div>
-                    <div className={`text-sm font-bold font-mono-num ${activeMismatchCount ? 'text-rose-700' : 'text-emerald-700'}`}>
+                    <div className="text-[11px] text-fg-muted">Mismatches</div>
+                    <div className={`text-sm font-bold font-mono-num ${activeMismatchCount ? 'text-danger' : 'text-success'}`}>
                       {activeMismatchCount}
                       {isMismatchAcked && audit.mismatches.length > 0 && (
-                        <span className="ml-1 text-[10px] font-normal text-slate-500">(ack&apos;d)</span>
+                        <span className="ml-1 text-[11px] font-normal text-fg-muted">(ack&apos;d)</span>
                       )}
                     </div>
                   </div>
@@ -407,7 +407,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                     <button
                       type="button"
                       onClick={acknowledgeMismatch}
-                      className="px-2 py-1 rounded border border-amber-300 bg-amber-50 text-amber-900 text-[10px] font-semibold hover:bg-amber-100 cursor-pointer"
+                      className="px-2 py-1 rounded border border-warning/45 bg-warning-soft text-warning text-[11px] font-semibold hover:bg-warning-soft cursor-pointer"
                     >
                       Ack
                     </button>
@@ -415,7 +415,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                 </div>
               </div>
               {audit.missing_from_pdfs && audit.missing_from_pdfs.length > 0 && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900">
+                <div className="rounded-lg border border-warning/35 bg-warning-soft p-2 text-[11px] text-warning">
                   <strong>Missing from PDFs:</strong>{' '}
                   <span className="font-mono">{audit.missing_from_pdfs.slice(0, 12).join(', ')}</span>
                 </div>
@@ -424,22 +424,22 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
           )}
 
           {/* Order Print Lookup (Label & Invoice separately) */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+          <div className="rounded-lg border border-line bg-subtle/70 p-2.5 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <span className="font-semibold text-slate-700">Check Order Print Status (Label &amp; Invoice):</span>
+              <FileText className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+              <span className="font-semibold text-fg-2">Check Order Print Status (Label &amp; Invoice):</span>
               <input
                 type="text"
                 value={orderLookup}
                 onChange={(e) => setOrderLookup(e.target.value)}
                 placeholder="Search Order ID…"
-                className="rounded border border-slate-200 bg-white px-2.5 py-1 font-mono text-slate-900 w-56 text-xs"
+                className="rounded border border-line bg-card px-2.5 py-1 font-mono text-fg w-56 text-xs"
               />
               {orderLookup && (
                 <button
                   type="button"
                   onClick={() => setOrderLookup('')}
-                  className="text-[11px] text-slate-500 hover:text-slate-800 cursor-pointer"
+                  className="text-[11px] text-fg-muted hover:text-fg cursor-pointer"
                 >
                   Clear
                 </button>
@@ -448,27 +448,27 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
             {orderPrintMatches && (
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="font-semibold text-slate-600">Print Tab ID:</span>
+                  <span className="font-semibold text-fg-2">Print Tab ID:</span>
                   {orderPrintMatches.matchedPrintIds.length > 0 ? (
                     orderPrintMatches.matchedPrintIds.map((pid) => (
                       <span
                         key={pid}
-                        className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-mono font-bold"
+                        className="px-2 py-0.5 rounded bg-accent-soft text-accent-text border border-accent/35 font-mono font-bold"
                       >
                         {pid}
                       </span>
                     ))
                   ) : (
-                    <span className="text-slate-500">Not printed via Print Tab</span>
+                    <span className="text-fg-muted">Not printed via Print Tab</span>
                   )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-                <div className={`rounded-md border p-2 ${orderPrintMatches.labels.length ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'}`}>
-                  <div className="font-bold text-slate-800 mb-0.5">
-                    Label: {orderPrintMatches.labels.length ? <span className="text-emerald-700">✓ Printed ({orderPrintMatches.labels.length} job{orderPrintMatches.labels.length === 1 ? '' : 's'})</span> : <span className="text-rose-600">✗ Not found in logs</span>}
+                <div className={`rounded-md border p-2 ${orderPrintMatches.labels.length ? 'bg-success-soft border-success/35' : 'bg-card border-line'}`}>
+                  <div className="font-bold text-fg mb-0.5">
+                    Label: {orderPrintMatches.labels.length ? <span className="text-success">✓ Printed ({orderPrintMatches.labels.length} job{orderPrintMatches.labels.length === 1 ? '' : 's'})</span> : <span className="text-danger">✗ Not found in logs</span>}
                   </div>
                   {orderPrintMatches.labels.map((m, i) => (
-                    <div key={`lbl-${i}`} className="font-mono text-[10px] text-slate-700">
+                    <div key={`lbl-${i}`} className="font-mono text-[11px] text-fg-2">
                       <div className="truncate font-semibold">
                         {formatIstTime(m.ts)} · {m.batch}
                         {m.files.length > 1 ? ` (${m.files.length} bundled PDFs)` : ''}
@@ -477,12 +477,12 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                     </div>
                   ))}
                 </div>
-                <div className={`rounded-md border p-2 ${orderPrintMatches.invoices.length ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'}`}>
-                  <div className="font-bold text-slate-800 mb-0.5">
-                    Invoice: {orderPrintMatches.invoices.length ? <span className="text-emerald-700">✓ Printed ({orderPrintMatches.invoices.length} job{orderPrintMatches.invoices.length === 1 ? '' : 's'})</span> : <span className="text-rose-600">✗ Not found in logs</span>}
+                <div className={`rounded-md border p-2 ${orderPrintMatches.invoices.length ? 'bg-success-soft border-success/35' : 'bg-card border-line'}`}>
+                  <div className="font-bold text-fg mb-0.5">
+                    Invoice: {orderPrintMatches.invoices.length ? <span className="text-success">✓ Printed ({orderPrintMatches.invoices.length} job{orderPrintMatches.invoices.length === 1 ? '' : 's'})</span> : <span className="text-danger">✗ Not found in logs</span>}
                   </div>
                   {orderPrintMatches.invoices.map((m, i) => (
-                    <div key={`inv-${i}`} className="font-mono text-[10px] text-slate-700">
+                    <div key={`inv-${i}`} className="font-mono text-[11px] text-fg-2">
                       <div className="truncate font-semibold">
                         {formatIstTime(m.ts)} · {m.batch}
                         {m.files.length > 1 ? ` (${m.files.length} bundled PDFs)` : ''}
@@ -498,13 +498,13 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
 
           {/* Logs Table */}
           {logs.length === 0 ? (
-            <div className="text-center text-slate-500 py-4 border border-dashed border-slate-200 rounded-lg">
+            <div className="text-center text-fg-muted py-4 border border-dashed border-line rounded-lg">
               No print log entries yet for {todayIst}.
             </div>
           ) : (
-            <div className="border border-slate-200 rounded-lg overflow-x-auto">
+            <div className="border border-line rounded-lg overflow-x-auto">
               <table className="w-full text-left">
-                <thead className="bg-slate-50 text-[11px] text-slate-600">
+                <thead className="bg-subtle text-[11px] text-fg-2">
                   <tr>
                     <th className="px-2.5 py-2">Time</th>
                     <th className="px-2.5 py-2">Action</th>
@@ -514,29 +514,29 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                     <th className="px-2.5 py-2">By</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-line">
                   {logs.slice(0, 25).map((entry) => (
                     <tr
                       key={entry.id}
                       onClick={() => setSelected(entry)}
-                      className="hover:bg-slate-50 cursor-pointer"
+                      className="hover:bg-subtle cursor-pointer"
                     >
-                      <td className="px-2.5 py-1.5 font-mono-num whitespace-nowrap text-slate-700">
+                      <td className="px-2.5 py-1.5 font-mono-num whitespace-nowrap text-fg-2">
                         {formatIstTime(entry.ts)}
                       </td>
-                      <td className="px-2.5 py-1.5 font-semibold uppercase text-[10px] text-slate-900">
+                      <td className="px-2.5 py-1.5 font-semibold uppercase text-[11px] text-fg">
                         {entry.action}
                       </td>
-                      <td className="px-2.5 py-1.5 font-mono text-slate-700">
+                      <td className="px-2.5 py-1.5 font-mono text-fg-2">
                         {(entry.batch_ids || []).join(', ') || (entry.files || []).length + ' file(s)'}
                       </td>
-                      <td className="px-2.5 py-1.5 font-mono-num text-slate-800">{entry.pages || 0}</td>
-                      <td className="px-2.5 py-1.5 text-indigo-700 font-medium">
+                      <td className="px-2.5 py-1.5 font-mono-num text-fg">{entry.pages || 0}</td>
+                      <td className="px-2.5 py-1.5 text-info font-medium">
                         {(entry.order_ids || []).length > 0
                           ? `${entry.order_ids!.length} order(s) — view`
                           : 'View files'}
                       </td>
-                      <td className="px-2.5 py-1.5 text-slate-500">{entry.user || '—'}</td>
+                      <td className="px-2.5 py-1.5 text-fg-muted">{entry.user || '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -553,38 +553,38 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
           onClick={() => setSelected(null)}
         >
           <div
-            className="bg-white rounded-xl border border-slate-200 max-w-lg w-full max-h-[80vh] overflow-y-auto p-4 space-y-3 shadow-xl text-xs"
+            className="bg-card rounded-xl border border-line max-w-lg w-full max-h-[80vh] overflow-y-auto p-4 space-y-3 shadow-xl text-xs"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-indigo-600" />
-                <h4 className="text-sm font-semibold text-slate-900">
+                <FileText className="w-4 h-4 text-info" />
+                <h4 className="text-sm font-semibold text-fg">
                   Print Log · {selected.action.toUpperCase()} ({formatIstTime(selected.ts)})
                 </h4>
               </div>
-              <button type="button" onClick={() => setSelected(null)} className="p-1 rounded hover:bg-slate-100">
-                <X className="w-4 h-4 text-slate-500" />
+              <button type="button" onClick={() => setSelected(null)} className="p-1 rounded hover:bg-subtle">
+                <X className="w-4 h-4 text-fg-muted" />
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2 text-[11px]">
-              <div><span className="text-slate-500">By:</span> <strong className="text-slate-900">{selected.user || '—'}</strong></div>
-              <div><span className="text-slate-500">Pages:</span> <strong className="text-slate-900">{selected.pages || 0}</strong></div>
+              <div><span className="text-fg-muted">By:</span> <strong className="text-fg">{selected.user || '—'}</strong></div>
+              <div><span className="text-fg-muted">Pages:</span> <strong className="text-fg">{selected.pages || 0}</strong></div>
               {selected.label_printer && (
-                <div><span className="text-slate-500">Label Printer:</span> <strong className="text-slate-900">{selected.label_printer} ({selected.paper_label})</strong></div>
+                <div><span className="text-fg-muted">Label Printer:</span> <strong className="text-fg">{selected.label_printer} ({selected.paper_label})</strong></div>
               )}
               {selected.invoice_printer && (
-                <div><span className="text-slate-500">Invoice Printer:</span> <strong className="text-slate-900">{selected.invoice_printer} ({selected.paper_invoice})</strong></div>
+                <div><span className="text-fg-muted">Invoice Printer:</span> <strong className="text-fg">{selected.invoice_printer} ({selected.paper_invoice})</strong></div>
               )}
             </div>
             <div>
-              <div className="font-semibold text-slate-700 mb-1">Batch IDs ({(selected.batch_ids || []).length})</div>
+              <div className="font-semibold text-fg-2 mb-1">Batch IDs ({(selected.batch_ids || []).length})</div>
               {(selected.batch_ids || []).length === 0 ? (
-                <div className="text-slate-500">No batch IDs recorded for this action.</div>
+                <div className="text-fg-muted">No batch IDs recorded for this action.</div>
               ) : (
-                <div className="flex flex-wrap gap-1.5 bg-slate-50 border border-slate-200 rounded-lg p-2">
+                <div className="flex flex-wrap gap-1.5 bg-subtle border border-line rounded-lg p-2">
                   {selected.batch_ids!.map((bid) => (
-                    <span key={bid} className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-900 font-semibold">
+                    <span key={bid} className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-card border border-line text-fg font-semibold">
                       {bid}
                     </span>
                   ))}
@@ -592,21 +592,21 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
               )}
             </div>
             <div>
-              <div className="font-semibold text-slate-700 mb-1">Files ({(selected.files || []).length})</div>
-              <ul className="space-y-1 font-mono text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2">
+              <div className="font-semibold text-fg-2 mb-1">Files ({(selected.files || []).length})</div>
+              <ul className="space-y-1 font-mono text-[11px] bg-subtle border border-line rounded-lg p-2">
                 {(selected.files || []).map((f) => (
-                  <li key={f} className="text-slate-800 break-all">{f}</li>
+                  <li key={f} className="text-fg break-all">{f}</li>
                 ))}
               </ul>
             </div>
             <div>
-              <div className="font-semibold text-slate-700 mb-1">Order IDs ({(selected.order_ids || []).length})</div>
+              <div className="font-semibold text-fg-2 mb-1">Order IDs ({(selected.order_ids || []).length})</div>
               {(selected.order_ids || []).length === 0 ? (
-                <div className="text-slate-500">No text Order IDs parsed for this action.</div>
+                <div className="text-fg-muted">No text Order IDs parsed for this action.</div>
               ) : (
-                <div className="flex flex-wrap gap-1.5 bg-slate-50 border border-slate-200 rounded-lg p-2">
+                <div className="flex flex-wrap gap-1.5 bg-subtle border border-line rounded-lg p-2">
                   {selected.order_ids!.map((oid) => (
-                    <span key={oid} className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-800">
+                    <span key={oid} className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-card border border-line text-fg">
                       {oid}
                     </span>
                   ))}

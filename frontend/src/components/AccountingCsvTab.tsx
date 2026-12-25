@@ -222,30 +222,30 @@ export const AccountingCsvTab: React.FC<AccountingCsvTabProps> = ({
   return (
     <div className="space-y-4">
       {/* Top summary bar & action */}
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+      <section className="rounded-xl border border-line bg-card p-4 shadow-2xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
-              <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
-              <h2 className="text-base font-bold text-slate-900">Accounting CSV Export</h2>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <FileSpreadsheet className="w-5 h-5 text-success" />
+              <h2 className="text-base font-bold text-fg">Accounting CSV Export</h2>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-success-soft text-success border border-success/35">
                 SKU,QTY · Zero Double-Count
               </span>
             </div>
-            <p className="text-xs text-slate-500 flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-slate-400" />
+            <p className="text-xs text-fg-muted flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-fg-muted" />
               <span>Accumulating since: {fmtTimestamp(summary?.last_export_at)}</span>
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-fg-2">
               <span>Since:</span>
               <input
                 type="date"
                 value={sinceDate}
                 onChange={(e) => setSinceDate(e.target.value)}
-                className="px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono-num text-slate-800"
+                className="px-2 py-1.5 rounded-lg border border-line bg-subtle text-xs font-mono-num text-fg"
                 title="Optional override start date for unexported shipped orders"
               />
             </label>
@@ -253,7 +253,7 @@ export const AccountingCsvTab: React.FC<AccountingCsvTabProps> = ({
               type="button"
               disabled={loading || exporting}
               onClick={loadSummary}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-line bg-subtle hover:bg-subtle text-xs font-semibold text-fg-2 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
@@ -262,7 +262,7 @@ export const AccountingCsvTab: React.FC<AccountingCsvTabProps> = ({
               type="button"
               disabled={pendingCount === 0 || exporting || loading || migrationMissing}
               onClick={handleExport}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-success hover:bg-success/90 text-on-accent text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
               {exporting ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -276,35 +276,35 @@ export const AccountingCsvTab: React.FC<AccountingCsvTabProps> = ({
 
         {/* KPI cards */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
-            <div className="text-[10.5px] font-semibold text-slate-500 uppercase tracking-wide">
+          <div className="rounded-lg border border-line bg-subtle/70 px-3 py-2">
+            <div className="text-[11px] font-semibold text-fg-muted uppercase tracking-wide">
               Pending Orders
             </div>
-            <div className="text-xl font-bold font-mono-num text-slate-900">
+            <div className="text-xl font-bold font-mono-num text-fg">
               {loading && !summary ? '—' : pendingCount.toLocaleString('en-IN')}
             </div>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
-            <div className="text-[10.5px] font-semibold text-slate-500 uppercase tracking-wide">
+          <div className="rounded-lg border border-line bg-subtle/70 px-3 py-2">
+            <div className="text-[11px] font-semibold text-fg-muted uppercase tracking-wide">
               Unique SKUs
             </div>
-            <div className="text-xl font-bold font-mono-num text-slate-900">
+            <div className="text-xl font-bold font-mono-num text-fg">
               {loading && !summary ? '—' : totalSkus.toLocaleString('en-IN')}
             </div>
           </div>
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2">
-            <div className="text-[10.5px] font-semibold text-emerald-700 uppercase tracking-wide">
+          <div className="rounded-lg border border-success/35 bg-success-soft px-3 py-2">
+            <div className="text-[11px] font-semibold text-success uppercase tracking-wide">
               Total Qty
             </div>
-            <div className="text-xl font-bold font-mono-num text-emerald-900">
+            <div className="text-xl font-bold font-mono-num text-success">
               {loading && !summary ? '—' : totalQty.toLocaleString('en-IN')}
             </div>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2">
-            <div className="text-[10.5px] font-semibold text-slate-500 uppercase tracking-wide">
+          <div className="rounded-lg border border-line bg-subtle/70 px-3 py-2">
+            <div className="text-[11px] font-semibold text-fg-muted uppercase tracking-wide">
               Date Range
             </div>
-            <div className="text-xs font-mono-num font-semibold text-slate-800 mt-1 truncate">
+            <div className="text-xs font-mono-num font-semibold text-fg mt-1 truncate">
               {summary?.date_range_start
                 ? `${formatIstDateShort(getIstDateStr(new Date(summary.date_range_start)))} → ${formatIstDateShort(
                     getIstDateStr(new Date(summary.date_range_end || summary.date_range_start))
@@ -315,12 +315,12 @@ export const AccountingCsvTab: React.FC<AccountingCsvTabProps> = ({
         </div>
 
         {toast && (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 flex items-start gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+          <div className="rounded-lg border border-success/35 bg-success-soft px-3 py-2 text-xs text-success flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 text-success shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <div className="font-semibold">{toast.msg}</div>
               {toast.path && (
-                <div className="text-[11px] font-mono-num text-emerald-800 flex items-center gap-1">
+                <div className="text-[11px] font-mono-num text-success flex items-center gap-1">
                   <FolderOpen className="w-3.5 h-3.5 shrink-0" />
                   <span>Drive save path (synced by office-pc): {toast.path}</span>
                 </div>
@@ -330,29 +330,29 @@ export const AccountingCsvTab: React.FC<AccountingCsvTabProps> = ({
         )}
 
         {error && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div className="rounded-lg border border-warning/35 bg-warning-soft px-3 py-2 text-xs text-warning flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
         )}
       </section>
 
       {/* Pending SKU,QTY preview */}
-      <section className="rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
+      <section className="rounded-xl border border-line bg-card shadow-2xs overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-line flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Package className="w-4 h-4 text-slate-600" />
-            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+            <Package className="w-4 h-4 text-fg-2" />
+            <h3 className="text-xs font-bold text-fg uppercase tracking-wide">
               Pending Shipped Inventory (SKU, QTY)
             </h3>
           </div>
-          <span className="text-[11px] text-slate-500 font-mono-num">
+          <span className="text-[11px] text-fg-muted font-mono-num">
             {rows.length} SKU(s) · {totalQty} unit(s)
           </span>
         </div>
 
         {rows.length === 0 ? (
-          <div className="px-4 py-10 text-center text-xs text-slate-500">
+          <div className="px-4 py-10 text-center text-xs text-fg-muted">
             {loading
               ? 'Loading pending shipped orders...'
               : 'All shipped orders have been exported. New Shipped / In Transit / Delivered orders will accumulate here automatically.'}
@@ -360,21 +360,21 @@ export const AccountingCsvTab: React.FC<AccountingCsvTabProps> = ({
         ) : (
           <div className="overflow-x-auto max-h-[380px] overflow-y-auto">
             <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10.5px] font-bold uppercase tracking-wide text-slate-600">
+              <thead className="sticky top-0 bg-subtle border-b border-line text-[11px] font-bold uppercase tracking-wide text-fg-2">
                 <tr>
                   <th className="px-4 py-2 w-12">#</th>
                   <th className="px-4 py-2">SKU</th>
                   <th className="px-4 py-2 text-right">QTY</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-line">
                 {rows.map((row, idx) => (
-                  <tr key={row.sku} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-1.5 text-slate-400 font-mono-num">{idx + 1}</td>
-                    <td className="px-4 py-1.5 font-mono-num font-semibold text-slate-900">
+                  <tr key={row.sku} className="hover:bg-subtle/70">
+                    <td className="px-4 py-1.5 text-fg-muted font-mono-num">{idx + 1}</td>
+                    <td className="px-4 py-1.5 font-mono-num font-semibold text-fg">
                       {row.sku}
                     </td>
-                    <td className="px-4 py-1.5 text-right font-mono-num font-bold text-emerald-700">
+                    <td className="px-4 py-1.5 text-right font-mono-num font-bold text-success">
                       {row.qty.toLocaleString('en-IN')}
                     </td>
                   </tr>
@@ -386,24 +386,24 @@ export const AccountingCsvTab: React.FC<AccountingCsvTabProps> = ({
       </section>
 
       {/* Past exports history */}
-      <section className="rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
-          <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+      <section className="rounded-xl border border-line bg-card shadow-2xs overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-line flex items-center justify-between gap-2">
+          <h3 className="text-xs font-bold text-fg uppercase tracking-wide">
             Past Exports
           </h3>
-          <span className="text-[11px] text-slate-500 font-mono-num">
+          <span className="text-[11px] text-fg-muted font-mono-num">
             {exportsList.length} export(s)
           </span>
         </div>
 
         {exportsList.length === 0 ? (
-          <div className="px-4 py-8 text-center text-xs text-slate-500">
+          <div className="px-4 py-8 text-center text-xs text-fg-muted">
             No accounting CSV exports created yet.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-slate-50 border-b border-slate-200 text-[10.5px] font-bold uppercase tracking-wide text-slate-600">
+              <thead className="bg-subtle border-b border-line text-[11px] font-bold uppercase tracking-wide text-fg-2">
                 <tr>
                   <th className="px-4 py-2">Date</th>
                   <th className="px-4 py-2">Export ID</th>
@@ -413,29 +413,29 @@ export const AccountingCsvTab: React.FC<AccountingCsvTabProps> = ({
                   <th className="px-4 py-2 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-line">
                 {exportsList.map((exp) => (
-                  <tr key={exp.export_id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-2 whitespace-nowrap font-mono-num text-slate-700">
+                  <tr key={exp.export_id} className="hover:bg-subtle/70">
+                    <td className="px-4 py-2 whitespace-nowrap font-mono-num text-fg-2">
                       {fmtTimestamp(exp.created_at)}
                     </td>
-                    <td className="px-4 py-2 font-mono-num font-semibold text-slate-900">
+                    <td className="px-4 py-2 font-mono-num font-semibold text-fg">
                       {exp.export_id}
                     </td>
-                    <td className="px-4 py-2 text-right font-mono-num text-slate-700">
+                    <td className="px-4 py-2 text-right font-mono-num text-fg-2">
                       {exp.order_count.toLocaleString('en-IN')}
                     </td>
-                    <td className="px-4 py-2 text-right font-mono-num font-bold text-slate-900">
+                    <td className="px-4 py-2 text-right font-mono-num font-bold text-fg">
                       {exp.total_qty.toLocaleString('en-IN')}
                     </td>
-                    <td className="px-4 py-2 font-mono-num text-[11px] text-slate-600 max-w-[320px] truncate" title={exp.file_path}>
+                    <td className="px-4 py-2 font-mono-num text-[11px] text-fg-2 max-w-[320px] truncate" title={exp.file_path}>
                       {exp.file_path || exp.filename}
                       {exp.drive_written_at ? (
-                        <span className="ml-1.5 inline-block px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9.5px] font-sans font-semibold">
+                        <span className="ml-1.5 inline-block px-1.5 py-0.2 rounded bg-success-soft text-success border border-success/35 text-[11px] font-sans font-semibold">
                           On Drive
                         </span>
                       ) : (
-                        <span className="ml-1.5 inline-block px-1.5 py-0.2 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[9.5px] font-sans font-semibold">
+                        <span className="ml-1.5 inline-block px-1.5 py-0.2 rounded bg-warning-soft text-warning border border-warning/35 text-[11px] font-sans font-semibold">
                           Syncing
                         </span>
                       )}
@@ -445,7 +445,7 @@ export const AccountingCsvTab: React.FC<AccountingCsvTabProps> = ({
                         type="button"
                         disabled={downloadingId === exp.export_id}
                         onClick={() => handleRedownload(exp)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-line bg-subtle hover:bg-subtle text-[11px] font-semibold text-fg-2 cursor-pointer disabled:opacity-50"
                       >
                         {downloadingId === exp.export_id ? (
                           <Loader2 className="w-3 h-3 animate-spin" />

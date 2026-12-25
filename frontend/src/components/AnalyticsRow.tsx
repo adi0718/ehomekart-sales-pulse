@@ -361,8 +361,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     return out;
   }, [showMilestones, milestonePace.milestones, isMultiDayEquity, equityData.length]);
 
-  const barColor = isProfit ? '#059669' : '#6366F1';
-  const lineColor = isProfit ? '#6366F1' : '#10B981';
+  const barColor = isProfit ? 'var(--chart-2)' : 'var(--chart-1)';
+  const lineColor = isProfit ? 'var(--chart-1)' : 'var(--chart-2)';
   const metricLabel = isProfit ? 'Profit' : 'Sales';
   const showPrevEquity =
     previousOrders.length > 0 &&
@@ -385,10 +385,10 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       : 'vs yest pace';
 
   return (
-    <section className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+    <section className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-2 flex-wrap">
-          <h2 className="text-sm font-semibold text-slate-900">
+          <h2 className="text-sm font-semibold text-fg">
             {chartMode === 'hourly'
               ? `Hourly ${metricLabel} & Velocity`
               : `Cumulative ${metricLabel} Equity Curve`}
@@ -396,8 +396,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
 
           {chartMode === 'hourly' && peakLabel && (
             <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-mono-num ${
-                isProfit ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'
+              className={`px-2 py-0.5 rounded-full text-[11px] font-bold font-mono-num ${
+                isProfit ? 'bg-success-soft text-success' : 'bg-info-soft text-info'
               }`}
             >
               Peak: {peakLabel}
@@ -406,13 +406,13 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
 
           {chartMode === 'equity' && (
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold font-mono-num">
+              <span className="px-2 py-0.5 rounded-full bg-success-soft text-success text-[11px] font-bold font-mono-num">
                 {formatINR(totalMetric)} · {totalOrders} ord
               </span>
               {paceDiffAtNow !== null && (
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-mono-num ${
-                    paceDiffAtNow >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold font-mono-num ${
+                    paceDiffAtNow >= 0 ? 'bg-success-soft text-success' : 'bg-danger-soft text-danger'
                   }`}
                 >
                   {paceDiffAtNow >= 0 ? '+' : ''}
@@ -425,7 +425,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-          <div className="hidden lg:flex items-center gap-3 text-[11px] text-slate-500">
+          <div className="hidden lg:flex items-center gap-3 text-[11px] text-fg-muted">
             {chartMode === 'hourly' ? (
               <>
                 <span className="inline-flex items-center gap-1">
@@ -446,16 +446,16 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
             ) : (
               <>
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-2.5 h-0.5 bg-emerald-500 inline-block" /> Cumulative {metricLabel}
+                  <span className="w-2.5 h-0.5 inline-block" style={{ backgroundColor: 'var(--chart-2)' }} /> Cumulative {metricLabel}
                 </span>
                 {showPrevEquity && (
                   <span className="inline-flex items-center gap-1">
-                    <span className="w-2.5 h-0.5 border-t border-dashed border-slate-400 inline-block" /> {prevLegendLabel}
+                    <span className="w-2.5 h-0.5 border-t border-dashed inline-block" style={{ borderColor: 'var(--chart-compare)' }} /> {prevLegendLabel}
                   </span>
                 )}
                 {showMilestones && hasAvgCurve && (
                   <span className="inline-flex items-center gap-1">
-                    <span className="w-2.5 h-0.5 border-t-2 border-dotted border-amber-700 inline-block" /> {avgLegendLabel}
+                    <span className="w-2.5 h-0.5 border-t-2 border-dotted inline-block" style={{ borderColor: 'var(--chart-1)' }} /> {avgLegendLabel}
                   </span>
                 )}
               </>
@@ -490,7 +490,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   backgroundColor: 'var(--bg-subtle)',
                   borderColor: 'var(--border-card)',
                 }}
-                className="inline-flex rounded-lg p-0.5 border text-[10.5px] font-semibold"
+                className="inline-flex rounded-lg p-0.5 border text-[11px] font-semibold"
               >
                 {([7, 14] as AvgWindow[]).map((w) => (
                   <button
@@ -520,14 +520,14 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
 
           {/* Metric Toggle: Sales | Profit (Owner only) */}
           {showProfit && (
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-semibold">
+            <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line text-[11px] font-semibold">
               <button
                 type="button"
                 onClick={() => setMetricMode('sales')}
                 className={`min-h-[28px] px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
                   metricMode === 'sales'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
                 Sales ₹
@@ -537,8 +537,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 onClick={() => setMetricMode('profit')}
                 className={`min-h-[28px] px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
                   metricMode === 'profit'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-success text-on-accent shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
                 Profit ₹
@@ -547,14 +547,14 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
           )}
 
           {/* Chart View Toggle: Hourly Split | Equity Curve */}
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-semibold">
+          <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line text-[11px] font-semibold">
             <button
               type="button"
               onClick={() => setChartMode('hourly')}
               className={`min-h-[28px] px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
                 chartMode === 'hourly'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                  : 'text-fg-2 hover:text-fg'
               }`}
             >
               Hourly Split
@@ -564,8 +564,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               onClick={() => setChartMode('equity')}
               className={`min-h-[28px] px-2.5 py-0.5 rounded-md transition-colors cursor-pointer ${
                 chartMode === 'equity'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                  : 'text-fg-2 hover:text-fg'
               }`}
             >
               Equity Curve
@@ -578,7 +578,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         {chartMode === 'hourly' ? (
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={hourlyData} margin={{ top: 20, right: 6, left: -10, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border-card)" strokeOpacity={0.55} vertical={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" strokeOpacity={0.65} vertical={false} />
               <XAxis
                 dataKey="label"
                 tick={{ fontSize: 11, fill: 'var(--text-secondary)', fontWeight: 500 }}
@@ -681,11 +681,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
             <AreaChart data={equityData} margin={{ top: 24, right: 26, left: -6, bottom: 0 }}>
               <defs>
                 <linearGradient id="equityGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#10B981" stopOpacity={0.28} />
-                  <stop offset="95%" stopColor="#10B981" stopOpacity={0.02} />
+                  <stop offset="5%" stopColor="var(--chart-2)" stopOpacity={0.28} />
+                  <stop offset="95%" stopColor="var(--chart-2)" stopOpacity={0.02} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border-card)" strokeOpacity={0.55} vertical={false} />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" strokeOpacity={0.65} vertical={false} />
               <XAxis
                 dataKey="label"
                 tick={{ fontSize: 11, fill: 'var(--text-secondary)', fontWeight: 500 }}
@@ -719,14 +719,14 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   <ReferenceLine
                     key={`ms-${m.value}`}
                     y={m.value}
-                    stroke="#C26347"
-                    strokeOpacity={0.45}
+                    stroke="var(--chart-1)"
+                    strokeOpacity={0.5}
                     strokeDasharray="3 4"
                     label={{
                       value: m.label,
                       position: 'insideTopRight',
-                      fontSize: 10,
-                      fill: 'var(--accent)',
+                      fontSize: 11,
+                      fill: 'var(--accent-text)',
                       fontWeight: 700,
                     }}
                   />
@@ -758,7 +758,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 <Area
                   type="monotone"
                   dataKey="prevCumValue"
-                  stroke="#94A3B8"
+                  stroke="var(--chart-compare)"
                   strokeWidth={1.5}
                   strokeDasharray="4 3"
                   fill="none"
@@ -770,7 +770,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 <Area
                   type="monotone"
                   dataKey="avgCumValue"
-                  stroke="#B45309"
+                  stroke="var(--chart-1)"
                   strokeWidth={1.75}
                   strokeDasharray="2 4"
                   fill="none"
@@ -781,7 +781,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               <Area
                 type="monotone"
                 dataKey="cumValue"
-                stroke="#10B981"
+                stroke="var(--chart-2)"
                 strokeWidth={2.25}
                 fill="url(#equityGrad)"
                 dot={(dotProps) => {
@@ -807,8 +807,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                         cx={cx}
                         cy={cy}
                         r={4}
-                        fill="#059669"
-                        stroke="#FFFFFF"
+                        fill="var(--chart-2)"
+                        stroke="var(--bg-card)"
                         strokeWidth={1.5}
                       />
                     );
@@ -822,15 +822,15 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                           cx={cx}
                           cy={cy}
                           r={4.2}
-                          fill="#C26347"
-                          stroke="#FFFFFF"
+                          fill="var(--chart-1)"
+                          stroke="var(--bg-card)"
                           strokeWidth={1.5}
                         />
                       </g>
                     );
                   }
                   if (equityLabelIndices.has(index) || nonNullEquityCount <= 2) {
-                    return <circle key={`dot-${index}`} cx={cx} cy={cy} r={2.5} fill="#10B981" />;
+                    return <circle key={`dot-${index}`} cx={cx} cy={cy} r={2.5} fill="var(--chart-2)" />;
                   }
                   return <g key={`empty-${index}`} />;
                 }}
@@ -896,7 +896,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               </h3>
               <span
                 style={{ color: 'var(--text-secondary)' }}
-                className="text-[10.5px]"
+                className="text-[11px]"
               >
                 vs {avgLegendLabel}
                 {milestonePace.avgDaysUsed > 0 && milestonePace.avgDaysUsed < avgWindow
@@ -906,10 +906,10 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
             </div>
             <div
               style={{ color: 'var(--text-secondary)' }}
-              className="flex flex-wrap items-center gap-3 text-[10.5px]"
+              className="flex flex-wrap items-center gap-3 text-[11px]"
             >
               <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#C26347] inline-block" />
+                <span className="w-2.5 h-2.5 rounded-full bg-accent inline-block" />
                 Current
               </span>
               <span className="inline-flex items-center gap-1">
@@ -923,7 +923,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                 {prevLegendLabel}
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="w-2 h-2 rotate-45 bg-emerald-600 inline-block" />
+                <span className="w-2 h-2 rotate-45 bg-success inline-block" />
                 {avgLegendLabel}
               </span>
             </div>
@@ -949,11 +949,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
 
               const deltaBadgeCls =
                 m.deltaKind === 'faster'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  ? 'bg-success-soft text-success border-success/35'
                   : m.deltaKind === 'slower'
-                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                  ? 'bg-danger-soft text-danger border-danger/35'
                   : m.deltaKind === 'progress'
-                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                  ? 'bg-warning-soft text-warning border-warning/35'
                   : '';
               const deltaBadgeStyle =
                 m.deltaKind === 'even'
@@ -977,27 +977,20 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                       borderColor: 'var(--border-card)',
                       color: 'var(--text-primary)',
                     }}
-                    className="px-1.5 py-0.5 rounded-md border text-[10.5px] font-bold font-mono-num text-center truncate"
+                    className="px-1.5 py-0.5 rounded-md border text-[11px] font-bold font-mono-num text-center truncate"
                   >
                     {m.label}
                   </span>
 
                   {/* Horizontal race track */}
                   <div className="relative h-6 flex items-center">
-                    <div
-                      style={{
-                        backgroundColor: 'var(--bg-subtle)',
-                        borderColor: 'var(--border-card)',
-                      }}
-                      className="w-full h-1.5 rounded-full border overflow-hidden"
-                    >
+                    <div className="w-full h-1.5 rounded-full bg-subtle ring-1 ring-line-strong overflow-hidden">
                       {fillPct > 0 && (
                         <div
-                          className="h-full rounded-full transition-all"
+                          className="h-full rounded-full bg-accent transition-all"
                           style={{
                             width: `${fillPct}%`,
-                            backgroundColor: '#C26347',
-                            opacity: curPct !== null ? 0.32 : 0.22,
+                            opacity: curPct !== null ? 0.5 : 0.35,
                           }}
                         />
                       )}
@@ -1011,7 +1004,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                           left: `${avgPct}%`,
                           borderColor: 'var(--bg-card)',
                         }}
-                        className="absolute -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-emerald-600 border shadow-xs z-10"
+                        className="absolute -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-success border shadow-xs z-10"
                       />
                     )}
 
@@ -1028,7 +1021,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                       />
                     )}
 
-                    {/* Current marker (solid terracotta dot) */}
+                    {/* Current marker (solid accent dot) */}
                     {curPct !== null && (
                       <span
                         title={`Current: ${m.currentLabel}`}
@@ -1036,7 +1029,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                           left: `${curPct}%`,
                           borderColor: 'var(--bg-card)',
                         }}
-                        className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#C26347] border-2 shadow-sm z-30"
+                        className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-accent border-2 shadow-sm z-30"
                       />
                     )}
                   </div>
@@ -1044,7 +1037,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   {/* Right delta / progress pill */}
                   <span
                     style={deltaBadgeStyle}
-                    className={`px-1.5 py-0.5 rounded-full border text-[10px] font-bold font-mono-num text-center whitespace-nowrap ${deltaBadgeCls}`}
+                    className={`px-1.5 py-0.5 rounded-full border text-[11px] font-bold font-mono-num text-center whitespace-nowrap ${deltaBadgeCls}`}
                   >
                     {m.deltaText}
                   </span>
@@ -1057,7 +1050,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               <div />
               <div
                 style={{ color: 'var(--text-secondary)' }}
-                className="relative h-4 text-[10px] sm:text-[11px] font-medium font-mono-num"
+                className="relative h-4 text-[11px] sm:text-[11px] font-medium font-mono-num"
               >
                 {milestonePace.axisTicks.map((tk, idx) => {
                   const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);

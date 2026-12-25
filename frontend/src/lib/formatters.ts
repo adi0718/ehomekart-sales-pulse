@@ -75,29 +75,29 @@ export function shortChannelLabel(channelName: string): string {
 export function channelBadgeCode(channelName: string): { code: string; colorClass: string } {
   const lower = (channelName || '').toLowerCase();
   if (lower.includes('direct fulfillment')) {
-    return { code: 'AMZ-DF', colorClass: 'bg-amber-50 text-amber-700 border-amber-200' };
+    return { code: 'AMZ-DF', colorClass: 'bg-warning-soft text-warning border-warning/35' };
   }
   if (lower.includes('amazon flex')) {
-    return { code: 'AMZ-FX', colorClass: 'bg-orange-50 text-orange-700 border-orange-200' };
+    return { code: 'AMZ-FX', colorClass: 'bg-accent-soft text-accent-text border-accent/35' };
   }
   if (lower.includes('amazon')) {
-    return { code: 'AMZ', colorClass: 'bg-amber-50 text-amber-700 border-amber-200' };
+    return { code: 'AMZ', colorClass: 'bg-warning-soft text-warning border-warning/35' };
   }
   if (lower.includes('flipkart')) {
-    return { code: 'FK', colorClass: 'bg-sky-50 text-sky-700 border-sky-200' };
+    return { code: 'FK', colorClass: 'bg-info-soft text-info border-info/35' };
   }
   if (lower.includes('firstcry')) {
-    return { code: 'FC', colorClass: 'bg-rose-50 text-rose-700 border-rose-200' };
+    return { code: 'FC', colorClass: 'bg-danger-soft text-danger border-danger/35' };
   }
   if (lower.includes('meesho')) {
-    return { code: 'MSH', colorClass: 'bg-purple-50 text-purple-700 border-purple-200' };
+    return { code: 'MSH', colorClass: 'bg-info-soft text-info border-info/35' };
   }
   if (lower.includes('shopify')) {
-    return { code: 'SHO', colorClass: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+    return { code: 'SHO', colorClass: 'bg-success-soft text-success border-success/35' };
   }
   return {
     code: shortChannelLabel(channelName).slice(0, 6).toUpperCase(),
-    colorClass: 'bg-slate-100 text-slate-700 border-slate-200',
+    colorClass: 'bg-subtle text-fg-2 border-line',
   };
 }
 

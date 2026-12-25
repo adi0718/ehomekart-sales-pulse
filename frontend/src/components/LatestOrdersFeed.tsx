@@ -136,20 +136,20 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
     'grid items-center gap-x-3 px-3 sm:px-4 py-2 grid-cols-[54px_1fr_auto] sm:grid-cols-[100px_112px_minmax(0,1fr)_90px_92px]';
 
   return (
-    <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
-      <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+    <section className="bg-card rounded-xl border border-line shadow-2xs overflow-hidden">
+      <div className="px-3.5 sm:px-4 py-2.5 border-b border-line flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 flex-wrap">
-          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+          <h2 className="text-sm font-semibold text-fg flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-warning" />
             Latest Orders ({windowMode === '2h' ? '2h' : windowMode === '6h' ? '6h' : 'Today'})
           </h2>
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-mono-num">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-success-soft text-success font-mono-num">
+            <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
             {visibleOrdersCount} live · {formatINR(visibleOrdersValue)}
           </span>
         </div>
 
-        <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-xs font-medium">
+        <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line text-xs font-medium">
           {(
             [
               ['2h', '2H'],
@@ -163,8 +163,8 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
               onClick={() => setWindowMode(key)}
               className={`min-h-[34px] px-3 py-1 rounded-md transition-colors cursor-pointer ${
                 windowMode === key
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-accent text-on-accent shadow-xs'
+                  : 'text-fg-2 hover:text-fg'
               }`}
             >
               {label}
@@ -175,14 +175,14 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
 
       {/* Interactive Clickable Channel Filter Strip (All + Each Channel) */}
       {totalWindowOrders > 0 && (
-        <div className="px-3.5 sm:px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div className="px-3.5 sm:px-4 py-2 bg-subtle/70 border-b border-line flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setLocalChannel('ALL')}
             className={`inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 rounded-full border text-[11px] font-mono-num shrink-0 cursor-pointer transition-colors ${
               localChannel === 'ALL'
-                ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                ? 'bg-accent text-on-accent border-accent shadow-xs'
+                : 'bg-card text-fg-2 border-line hover:bg-subtle'
             }`}
           >
             <span className="font-bold">All</span>
@@ -208,15 +208,15 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                 }
                 className={`inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-full border text-[11px] font-mono-num shrink-0 cursor-pointer transition-colors ${
                   isSel
-                    ? 'font-bold ring-1 ring-slate-900/10'
-                    : 'bg-white border-slate-200 hover:bg-slate-50'
+                    ? 'font-bold ring-1 ring-line-strong'
+                    : 'bg-card border-line hover:bg-subtle'
                 }`}
               >
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
-                <span className="font-semibold text-slate-800">{c.label}</span>
-                <span className="font-bold text-slate-900">{c.count}</span>
-                <span className="text-slate-400">·</span>
-                <span className="font-bold text-slate-900">{formatINR(c.sales)}</span>
+                <span className="font-semibold text-fg">{c.label}</span>
+                <span className="font-bold text-fg">{c.count}</span>
+                <span className="text-fg-muted">·</span>
+                <span className="font-bold text-fg">{formatINR(c.sales)}</span>
               </button>
             );
           })}
@@ -224,14 +224,14 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
       )}
 
       {groups.length === 0 ? (
-        <div className="py-5 text-center text-xs text-slate-400">
+        <div className="py-5 text-center text-xs text-fg-muted">
           No orders recorded in this time window for the selected channel.
         </div>
       ) : (
         <div className="max-h-[420px] overflow-y-auto overscroll-contain">
           {/* Desktop Sticky Header */}
           <div
-            className={`hidden sm:grid sticky top-0 z-10 ${ROW_GRID} bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wide text-slate-500`}
+            className={`hidden sm:grid sticky top-0 z-10 ${ROW_GRID} bg-subtle border-b border-line text-[11px] font-semibold uppercase tracking-wide text-fg-muted`}
           >
             <span>Time</span>
             <span>Channel</span>
@@ -240,7 +240,7 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
             <span className="text-right">Amount</span>
           </div>
 
-          <ul className="divide-y divide-slate-100">
+          <ul className="divide-y divide-line">
             {groups.map((g) => {
               const dt = g.latestDate ? new Date(g.latestDate) : null;
               const minsAgo = dt ? Math.max(1, Math.round((Date.now() - dt.getTime()) / 60000)) : 0;
@@ -275,12 +275,12 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                     onClick={() => isMulti && setExpandedKey(isExpanded ? null : g.key)}
                     style={{ borderLeftColor: g.channelColor }}
                     className={`${ROW_GRID} border-l-4 min-h-[54px] text-xs transition-colors ${
-                      isMulti ? 'cursor-pointer hover:bg-slate-50/90' : 'hover:bg-slate-50/70'
+                      isMulti ? 'cursor-pointer hover:bg-subtle/90' : 'hover:bg-subtle/70'
                     }`}
                   >
                     <div className="leading-tight font-mono-num">
-                      <div className="text-xs font-bold text-slate-900 tabular-nums">{agoShort}</div>
-                      <div className="hidden sm:block text-[10px] text-slate-400">{istTime}</div>
+                      <div className="text-xs font-bold text-fg tabular-nums">{agoShort}</div>
+                      <div className="hidden sm:block text-[11px] text-fg-muted">{istTime}</div>
                     </div>
 
                     <span
@@ -294,15 +294,15 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                       <img
                         src={thumb}
                         alt={g.skuCode}
-                        className="w-9 h-9 rounded-lg object-cover border border-slate-200 bg-slate-50 shrink-0"
+                        className="w-9 h-9 rounded-lg object-cover border border-line bg-subtle shrink-0"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="font-mono font-bold text-xs sm:text-[13px] text-slate-900 truncate">
+                          <span className="font-mono font-bold text-xs sm:text-[13px] text-fg truncate">
                             {g.skuCode}
                           </span>
                           {(isMulti || g.totalQty > 1) && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-800 text-[10px] font-bold font-mono-num shrink-0">
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-subtle border border-line text-fg text-[11px] font-bold font-mono-num shrink-0">
                               ×{isMulti ? g.items.length : g.totalQty}
                               {isMulti &&
                                 (isExpanded ? (
@@ -313,12 +313,12 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                             </span>
                           )}
                           {g.brand && (
-                            <span className="hidden sm:inline px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold shrink-0">
+                            <span className="hidden sm:inline px-1.5 py-0.5 rounded bg-subtle text-fg-2 text-[11px] font-semibold shrink-0">
                               {g.brand}
                             </span>
                           )}
                         </div>
-                        <div className="sm:hidden text-[10px] text-slate-500 truncate mt-0.5">
+                        <div className="sm:hidden text-[11px] text-fg-muted truncate mt-0.5">
                           <span className="font-semibold" style={{ color: g.channelColor }}>
                             {g.channelLabel}
                           </span>
@@ -327,26 +327,26 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                       </div>
                     </div>
 
-                    <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 truncate">
+                    <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-fg-2 truncate">
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
                           g.cancelled
-                            ? 'bg-rose-500'
+                            ? 'bg-danger'
                             : isNew
-                            ? 'bg-emerald-500'
-                            : 'bg-amber-500'
+                            ? 'bg-success'
+                            : 'bg-warning'
                         }`}
                       />
                       {g.status}
                     </span>
 
-                    <span className="text-right font-mono-num font-extrabold text-xs sm:text-sm text-slate-900 tabular-nums shrink-0">
+                    <span className="text-right font-mono-num font-extrabold text-xs sm:text-sm text-fg tabular-nums shrink-0">
                       {formatINR(g.totalAmount)}
                     </span>
                   </div>
 
                   {isMulti && isExpanded && (
-                    <div className="bg-slate-50/70 border-t border-slate-100 px-4 py-2 space-y-1">
+                    <div className="bg-subtle/70 border-t border-line px-4 py-2 space-y-1">
                       {g.items.map((ord) => {
                         const oTime = ord.order_date
                           ? new Date(ord.order_date).toLocaleTimeString('en-IN', {
@@ -359,12 +359,12 @@ export const LatestOrdersFeed: React.FC<LatestOrdersFeedProps> = ({ orders, skuC
                         return (
                           <div
                             key={ord.channel_sub_order_id}
-                            className="flex items-center justify-between text-[11px] text-slate-600 font-mono-num"
+                            className="flex items-center justify-between text-[11px] text-fg-2 font-mono-num"
                           >
                             <span>
                               {oTime} · #{ord.channel_order_id || ord.channel_sub_order_id} · {ord.order_status}
                             </span>
-                            <span className="font-bold text-slate-900">{formatINR(ord.total)}</span>
+                            <span className="font-bold text-fg">{formatINR(ord.total)}</span>
                           </div>
                         );
                       })}

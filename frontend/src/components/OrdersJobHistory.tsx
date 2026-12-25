@@ -40,7 +40,7 @@ function renderJobStatusBadge(job: OpsJob) {
     return (
       <span
         title={`Recovered automatically by Job #${job.resolved_by_job_id}`}
-        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200"
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-success-soft text-success border border-success/35"
       >
         <CheckCircle2 className="w-3 h-3" /> Fixed{fixedAt ? ` at ${fixedAt}` : ''}
       </span>
@@ -50,37 +50,37 @@ function renderJobStatusBadge(job: OpsJob) {
   switch (status) {
     case 'ok':
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-success-soft text-success border border-success/35">
           <CheckCircle2 className="w-3 h-3" /> OK
         </span>
       );
     case 'partial':
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-warning-soft text-warning border border-warning/35">
           <AlertTriangle className="w-3 h-3" /> Partial
         </span>
       );
     case 'running':
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-accent-soft text-accent-text border border-accent/35">
           <Loader2 className="w-3 h-3 animate-spin" /> Running
         </span>
       );
     case 'queued':
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-warning-soft text-warning border border-warning/35">
           <Clock className="w-3 h-3" /> Queued
         </span>
       );
     case 'missed':
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-danger-soft text-danger border border-danger/35">
           <MinusCircle className="w-3 h-3" /> Missed
         </span>
       );
     default:
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-danger-soft text-danger border border-danger/35">
           <AlertTriangle className="w-3 h-3" /> {status || 'Error'}
         </span>
       );
@@ -176,20 +176,20 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
   }, [jobs, logCategory, channelFilter, statusFilter]);
 
   return (
-    <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
-      <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+    <section className="bg-card rounded-xl border border-line shadow-2xs overflow-hidden">
+      <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2.5">
         <div>
-          <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-            <History className="w-4 h-4 text-slate-500" />
+          <h2 className="text-sm font-semibold text-fg flex items-center gap-1.5">
+            <History className="w-4 h-4 text-fg-muted" />
             Job History ({filteredJobs.length})
           </h2>
-          <p className="text-[11px] text-slate-400">
+          <p className="text-[11px] text-fg-muted">
             Last 20 queued &amp; scheduled runs — tap any row to open the Live Run Panel timeline &amp; logs
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-semibold">
+          <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line text-[11px] font-semibold">
             {(
               [
                 ['orders', 'Order Processing'],
@@ -202,8 +202,8 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                 onClick={() => setLogCategory(k)}
                 className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
                   logCategory === k
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-accent text-on-accent shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
                 {lbl}
@@ -211,7 +211,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
             ))}
           </div>
 
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium overflow-x-auto max-w-full">
+          <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line text-[11px] font-medium overflow-x-auto max-w-full">
             {(
               [
                 ['all', 'All'],
@@ -227,8 +227,8 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                 onClick={() => setChannelFilter(k)}
                 className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
                   channelFilter === k
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
                 {lbl}
@@ -236,7 +236,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
             ))}
           </div>
 
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium">
+          <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line text-[11px] font-medium">
             {(
               [
                 ['all', 'All'],
@@ -253,8 +253,8 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                 onClick={() => setStatusFilter(k)}
                 className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
                   statusFilter === k
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-accent text-on-accent shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
                 {lbl}
@@ -265,13 +265,13 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
       </div>
 
       {filteredJobs.length === 0 ? (
-        <div className="py-10 px-4 text-center text-xs text-slate-400">
+        <div className="py-10 px-4 text-center text-xs text-fg-muted">
           No jobs match this filter yet.
         </div>
       ) : (
         <>
           {/* Mobile Cards */}
-          <div className="md:hidden divide-y divide-slate-100">
+          <div className="md:hidden divide-y divide-line">
             {filteredJobs.map((job) => {
               const run = runByJobId.get(job.id);
               const ts = job.started_at || job.created_at;
@@ -279,26 +279,26 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                 <div
                   key={job.id}
                   onClick={() => run && onSelectRun(run)}
-                  className={`p-3 space-y-1.5 ${run ? 'cursor-pointer active:bg-slate-50' : ''}`}
+                  className={`p-3 space-y-1.5 ${run ? 'cursor-pointer active:bg-subtle' : ''}`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-mono-num font-bold text-xs text-slate-900">
+                      <span className="font-mono-num font-bold text-xs text-fg">
                         #{job.id} · {formatIstTime(ts)}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold uppercase">
+                      <span className="px-1.5 py-0.5 rounded bg-subtle text-fg-2 text-[11px] font-semibold uppercase">
                         {job.channel || job.type}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-semibold">
+                      <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-text text-[11px] font-semibold">
                         {job.source}
                       </span>
                     </div>
                     {renderJobStatusBadge(job)}
                   </div>
-                  <div className="text-[11px] text-slate-700 break-words">
+                  <div className="text-[11px] text-fg-2 break-words">
                     {summarizeRunResult(job, run)}
                   </div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400">
+                  <div className="flex items-center justify-between text-[11px] text-fg-muted">
                     <span>{job.requested_by || 'planner'} · {job.worker_host || 'unassigned'}</span>
                     <span className="font-mono-num">{formatDur(job.started_at || job.created_at, job.finished_at)}</span>
                   </div>
@@ -311,7 +311,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
           <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr className="bg-subtle border-b border-line text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
                   <th className="py-2.5 pl-4 pr-2">Job / Time (IST)</th>
                   <th className="py-2.5 px-2">Source</th>
                   <th className="py-2.5 px-2">Channel · Type</th>
@@ -321,7 +321,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                   <th className="py-2.5 pl-2 pr-4">Result &amp; Timeline</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
+              <tbody className="divide-y divide-line text-xs">
                 {filteredJobs.map((job) => {
                   const run = runByJobId.get(job.id);
                   const ts = job.started_at || job.created_at;
@@ -329,45 +329,45 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                     <tr
                       key={job.id}
                       onClick={() => run && onSelectRun(run)}
-                      className={`hover:bg-slate-50/80 ${run ? 'cursor-pointer' : ''}`}
+                      className={`hover:bg-subtle/80 ${run ? 'cursor-pointer' : ''}`}
                     >
                       <td className="py-2.5 pl-4 pr-2 whitespace-nowrap font-mono-num">
-                        <span className="font-bold text-slate-900">#{job.id}</span>{' '}
-                        <span className="text-slate-600">{formatIstTime(ts)}</span>{' '}
-                        <span className="text-[10px] text-slate-400">
+                        <span className="font-bold text-fg">#{job.id}</span>{' '}
+                        <span className="text-fg-2">{formatIstTime(ts)}</span>{' '}
+                        <span className="text-[11px] text-fg-muted">
                           {formatIstDateShort(getIstDateStr(new Date(ts)))}
                         </span>
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap">
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
                             job.source === 'manual'
-                              ? 'bg-indigo-50 text-indigo-700'
-                              : 'bg-slate-100 text-slate-600'
+                              ? 'bg-info-soft text-info'
+                              : 'bg-subtle text-fg-2'
                           }`}
                         >
                           {job.source === 'manual' ? 'Manual' : 'Schedule'}
                         </span>
                         {job.requested_by && (
-                          <div className="text-[10px] text-slate-400 truncate max-w-[140px]">
+                          <div className="text-[11px] text-fg-muted truncate max-w-[140px]">
                             {job.requested_by}
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-2 whitespace-nowrap font-semibold text-slate-800">
-                        {job.channel || 'all'} <span className="text-slate-400 font-normal">· {job.type}</span>
+                      <td className="py-2.5 px-2 whitespace-nowrap font-semibold text-fg">
+                        {job.channel || 'all'} <span className="text-fg-muted font-normal">· {job.type}</span>
                       </td>
-                      <td className="py-2.5 px-2 whitespace-nowrap text-[11px] text-slate-600">
+                      <td className="py-2.5 px-2 whitespace-nowrap text-[11px] text-fg-2">
                         <span className="inline-flex items-center gap-1">
-                          <Cpu className="w-3 h-3 text-slate-400" />
+                          <Cpu className="w-3 h-3 text-fg-muted" />
                           {job.worker_host || '—'}
                         </span>
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap">{renderJobStatusBadge(job)}</td>
-                      <td className="py-2.5 px-2 whitespace-nowrap text-right font-mono-num text-slate-600">
+                      <td className="py-2.5 px-2 whitespace-nowrap text-right font-mono-num text-fg-2">
                         {formatDur(job.started_at || job.created_at, job.finished_at)}
                       </td>
-                      <td className="py-2.5 pl-2 pr-4 text-[11px] text-slate-600">
+                      <td className="py-2.5 pl-2 pr-4 text-[11px] text-fg-2">
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate max-w-md">{summarizeRunResult(job, run)}</span>
                           <div className="flex items-center gap-2 shrink-0">
@@ -379,7 +379,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                                   e.stopPropagation();
                                   onCancelJob(job.id);
                                 }}
-                                className="px-2 py-0.5 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[10px] font-semibold text-rose-700 cursor-pointer disabled:opacity-50"
+                                className="px-2 py-0.5 rounded border border-danger/35 bg-danger-soft hover:bg-danger-soft text-[11px] font-semibold text-danger cursor-pointer disabled:opacity-50"
                               >
                                 {busyCancelId === job.id ? 'Cancelling...' : 'Cancel'}
                               </button>
@@ -387,13 +387,13 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                             {job.status === 'running' && (
                               <span
                                 title="Running jobs cannot be cancelled in Phase 1"
-                                className="text-[10px] text-slate-400"
+                                className="text-[11px] text-fg-muted"
                               >
                                 In progress
                               </span>
                             )}
                             {run && (
-                              <span className="text-[10px] font-semibold text-blue-700 underline">
+                              <span className="text-[11px] font-semibold text-accent-text underline">
                                 Inspect →
                               </span>
                             )}

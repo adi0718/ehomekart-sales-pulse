@@ -76,34 +76,34 @@ const SCOPE_OPTIONS: { value: OpsSlotScope; label: string; activeCls: string; ti
   {
     value: 'default',
     label: 'Def',
-    activeCls: 'bg-stone-200 text-stone-800 border-stone-400',
+    activeCls: 'bg-subtle text-fg-2 border-line-strong',
     title: 'Use channel default date checkboxes',
   },
   {
     value: 'today',
     label: 'Today',
-    activeCls: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    activeCls: 'bg-accent-soft text-accent-text border-accent/40',
     title: 'Process Today orders only',
   },
   {
     value: 'today_tomorrow',
     label: 'T+1',
-    activeCls: 'bg-amber-100 text-amber-900 border-amber-300',
+    activeCls: 'bg-info-soft text-info border-info/40',
     title: 'Process Today + Tomorrow orders',
   },
   {
     value: 'all',
     label: 'All',
-    activeCls: 'bg-sky-100 text-sky-900 border-sky-300',
+    activeCls: 'bg-success-soft text-success border-success/40',
     title: 'Process Today + Tomorrow + Future orders',
   },
 ];
 
 function chipTintForScope(scope: OpsSlotScope): string {
-  if (scope === 'today') return 'bg-emerald-50/70 border-emerald-200 text-emerald-900';
-  if (scope === 'today_tomorrow') return 'bg-amber-50/70 border-amber-200 text-amber-900';
-  if (scope === 'all') return 'bg-sky-50/70 border-sky-200 text-sky-900';
-  return 'bg-slate-50 border-slate-200 text-slate-800';
+  if (scope === 'today') return 'bg-accent-soft border-accent/35 text-accent-text';
+  if (scope === 'today_tomorrow') return 'bg-info-soft border-info/35 text-info';
+  if (scope === 'all') return 'bg-success-soft border-success/35 text-success';
+  return 'bg-subtle border-line text-fg-2';
 }
 
 function isValidTime(hhmm: string): boolean {
@@ -374,40 +374,40 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
   }, [channels, channelMeta, nowHm]);
 
   return (
-    <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+    <section className="bg-card rounded-xl border border-line shadow-2xs overflow-hidden">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
+        className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-subtle/70 transition-colors cursor-pointer"
       >
         <div className="flex flex-wrap items-center gap-2">
           {expanded ? (
-            <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+            <ChevronDown className="w-4 h-4 text-fg-muted shrink-0" />
           ) : (
-            <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+            <ChevronRight className="w-4 h-4 text-fg-muted shrink-0" />
           )}
-          <Clock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-          <span className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+          <Clock className="w-3.5 h-3.5 text-accent-text shrink-0" />
+          <span className="text-xs font-bold text-fg uppercase tracking-wide">
             Schedule Editor
           </span>
           <span
-            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+            className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
               enabledCount > 0
-                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                : 'bg-slate-100 text-slate-600 border border-slate-200'
+                ? 'bg-success-soft text-success border border-success/35'
+                : 'bg-subtle text-fg-2 border border-line'
             }`}
           >
             {enabledCount > 0 ? `${enabledCount}/4 Active` : 'All 4 Paused'}
           </span>
           {collisions.length > 0 && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warning-soft text-warning border border-warning/35 text-[11px] font-bold">
               <AlertTriangle className="w-3 h-3" />
               {collisions.length} collision(s)
             </span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-fg-muted">
           {next3Fires.length > 0 ? (
             <span className="font-mono-num">
               Next: {next3Fires.map((f) => f.label).join(' · ')}
@@ -419,8 +419,8 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
       </button>
 
       {expanded && (
-        <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-100 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <div className="px-3.5 pb-3.5 pt-2 border-t border-line space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-fg-muted">
             <div className="space-y-0.5">
               {updatedAt && (
                 <div>
@@ -430,7 +430,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                 </div>
               )}
               {next3Fires.length > 0 && (
-                <div className="text-slate-700 font-medium font-mono-num">
+                <div className="text-fg-2 font-medium font-mono-num">
                   Next 3 IST fires: {next3Fires.map((f) => f.label).join('  →  ')}
                 </div>
               )}
@@ -441,7 +441,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={onSaveClick}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent/90 text-on-accent text-xs font-bold cursor-pointer disabled:opacity-50"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>Save Schedule</span>
@@ -450,15 +450,15 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
           </div>
 
           {hasActiveJob && (
-            <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">
+            <div className="rounded-lg border border-accent/35 bg-accent-soft px-3 py-2 text-[11px] text-accent-text">
               A job is currently queued/running — schedule changes apply starting from the next
               scheduled slot.
             </div>
           )}
 
           {collisions.length > 0 && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="rounded-lg border border-warning/35 bg-warning-soft px-3 py-2 text-[11px] text-warning flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
               <div>
                 <span className="font-bold">Same-minute schedule collision:</span>{' '}
                 {collisions
@@ -478,12 +478,12 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
               return (
                 <div
                   key={meta.key}
-                  className={`rounded-xl border border-slate-200 border-t-4 ${meta.topBorder} bg-white p-3 space-y-2.5 flex flex-col`}
+                  className={`rounded-xl border border-line border-t-4 ${meta.topBorder} bg-card p-3 space-y-2.5 flex flex-col`}
                 >
                   {/* Card Header */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold text-slate-900">{meta.title}</span>
+                      <span className="text-xs font-bold text-fg">{meta.title}</span>
                       <button
                         type="button"
                         disabled={busy}
@@ -493,10 +493,10 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                             [meta.key]: { ...chCfg, enabled: !chCfg.enabled },
                           })
                         }
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer ${
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold cursor-pointer ${
                           chCfg.enabled
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-slate-100 text-slate-500 border border-slate-200'
+                            ? 'bg-success-soft text-success border border-success/35'
+                            : 'bg-subtle text-fg-muted border border-line'
                         }`}
                       >
                         {chCfg.enabled ? (
@@ -512,12 +512,12 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                     </div>
 
                     {/* Channel default dates + Add Cutoff button */}
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-slate-100">
-                      <div className="flex items-center gap-2 text-[10.5px]">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-line">
+                      <div className="flex items-center gap-2 text-[11px]">
                         {(['today', 'tomorrow', 'future'] as const).map((dk) => (
                           <label
                             key={dk}
-                            className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-slate-700"
+                            className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-fg-2"
                           >
                             <input
                               type="checkbox"
@@ -549,7 +549,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                             [meta.key]: !prev[meta.key],
                           }))
                         }
-                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-[10px] font-semibold text-amber-900 cursor-pointer transition-colors"
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-warning/35 bg-warning-soft hover:bg-warning-soft text-[11px] font-semibold text-warning cursor-pointer transition-colors"
                       >
                         <Scissors className="w-2.5 h-2.5" />
                         <span>Add Cutoff</span>
@@ -568,7 +568,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                               [meta.key]: e.target.value,
                             }))
                           }
-                          className="flex-1 min-w-0 px-2 py-1 rounded border border-amber-200 bg-amber-50/40 text-[11px] font-mono-num text-slate-800"
+                          className="flex-1 min-w-0 px-2 py-1 rounded border border-warning/35 bg-warning-soft text-[11px] font-mono-num text-fg"
                         />
                         <button
                           type="button"
@@ -578,7 +578,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                             setChannelCutoffs(meta.key, [...chCutoffs, val]);
                             setCutoffDraftOpen((prev) => ({ ...prev, [meta.key]: false }));
                           }}
-                          className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold cursor-pointer shrink-0"
+                          className="px-2 py-1 rounded bg-warning hover:bg-amber-700 text-on-accent text-[11px] font-bold cursor-pointer shrink-0"
                         >
                           Set
                         </button>
@@ -588,7 +588,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                           onClick={() =>
                             setCutoffDraftOpen((prev) => ({ ...prev, [meta.key]: false }))
                           }
-                          className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          className="p-1 text-fg-muted hover:text-fg-2 cursor-pointer"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -608,7 +608,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                             },
                           })
                         }
-                        className="w-full text-[11px] font-mono-num rounded border border-slate-200 bg-slate-50 px-2 py-1 text-slate-700"
+                        className="w-full text-[11px] font-mono-num rounded border border-line bg-subtle px-2 py-1 text-fg-2"
                       />
                     )}
                   </div>
@@ -622,16 +622,16 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
 
                       return (
                         <div key={band.index} className="space-y-1.5">
-                          <div className="rounded-lg border border-stone-200/80 bg-stone-50/60 p-2 space-y-1.5">
+                          <div className="rounded-lg border border-line bg-subtle/60 p-2 space-y-1.5">
                             {/* Band header + Scope pills */}
                             <div className="flex flex-wrap items-center justify-between gap-1">
-                              <span className="text-[10.5px] font-bold text-stone-700 flex items-center gap-1">
+                              <span className="text-[11px] font-bold text-fg-2 flex items-center gap-1">
                                 <span>{band.label}</span>
-                                <span className="text-[9.5px] font-mono-num font-normal text-stone-400">
+                                <span className="text-[11px] font-mono-num font-normal text-fg-muted">
                                   ({band.slots.length})
                                 </span>
                                 {band.uniformScope === 'mixed' && (
-                                  <span className="px-1 rounded bg-stone-200 text-stone-600 text-[9px] font-semibold">
+                                  <span className="px-1 rounded bg-subtle text-fg-2 text-[11px] font-semibold">
                                     mixed
                                   </span>
                                 )}
@@ -667,10 +667,10 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                                           [meta.key]: { ...chCfg, times: nextTimes },
                                         });
                                       }}
-                                      className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold cursor-pointer transition-colors disabled:opacity-50 ${
+                                      className={`px-1.5 py-0.5 rounded border text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50 ${
                                         isActive
                                           ? opt.activeCls
-                                          : 'bg-white border-stone-200 text-stone-500 hover:text-stone-800 hover:border-stone-300'
+                                          : 'bg-card border-line text-fg-muted hover:text-fg hover:border-line-strong'
                                       }`}
                                     >
                                       {opt.label}
@@ -682,7 +682,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
 
                             {/* Compact wrapping time chips (no per-slot dropdowns) */}
                             {band.slots.length === 0 ? (
-                              <div className="text-[10px] italic text-stone-400 py-0.5">
+                              <div className="text-[11px] italic text-fg-muted py-0.5">
                                 No slots in this window yet
                               </div>
                             ) : (
@@ -693,7 +693,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                                   return (
                                     <span
                                       key={t}
-                                      className={`inline-flex items-center justify-between gap-1 px-1.5 py-0.5 rounded border text-[10.5px] font-mono-num ${chipTintForScope(sc)}`}
+                                      className={`inline-flex items-center justify-between gap-1 px-1.5 py-0.5 rounded border text-[11px] font-mono-num ${chipTintForScope(sc)}`}
                                     >
                                       <span className="truncate">{format12h(t)}</span>
                                       <button
@@ -710,7 +710,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                                             },
                                           })
                                         }
-                                        className="text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                                        className="text-fg-muted hover:text-danger cursor-pointer shrink-0"
                                       >
                                         <X className="w-2.5 h-2.5" />
                                       </button>
@@ -725,8 +725,8 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                           {band.cutoffAfter && (
                             <div className="flex items-center gap-1.5 px-1">
                               <div className="flex-1 h-px bg-amber-300/80" />
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[9.5px] font-bold font-mono-num text-amber-900">
-                                <Scissors className="w-2.5 h-2.5 text-amber-600" />
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warning-soft border border-warning/35 text-[11px] font-bold font-mono-num text-warning">
+                                <Scissors className="w-2.5 h-2.5 text-warning" />
                                 <span>Cutoff {format12h(band.cutoffAfter)}</span>
                                 <button
                                   type="button"
@@ -737,7 +737,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                                       chCutoffs.filter((c) => c !== band.cutoffAfter)
                                     )
                                   }
-                                  className="text-amber-600 hover:text-rose-600 cursor-pointer"
+                                  className="text-warning hover:text-danger cursor-pointer"
                                 >
                                   <X className="w-2.5 h-2.5" />
                                 </button>
@@ -751,14 +751,14 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                   </div>
 
                   {/* Add time (auto-places into matching cutoff band & inherits band scope) */}
-                  <div className="flex items-center gap-1 pt-1 border-t border-slate-100">
+                  <div className="flex items-center gap-1 pt-1 border-t border-line">
                     <input
                       type="time"
                       value={newTimeInputs[meta.key]}
                       onChange={(e) =>
                         setNewTimeInputs((prev) => ({ ...prev, [meta.key]: e.target.value }))
                       }
-                      className="flex-1 min-w-0 px-2 py-1 rounded border border-slate-200 bg-slate-50 text-[11px] font-mono-num text-slate-800"
+                      className="flex-1 min-w-0 px-2 py-1 rounded border border-line bg-subtle text-[11px] font-mono-num text-fg"
                     />
                     <button
                       type="button"
@@ -785,7 +785,7 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                           [meta.key]: { ...chCfg, times: nextTimes },
                         });
                       }}
-                      className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer shrink-0"
+                      className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded border border-line bg-subtle hover:bg-subtle text-[11px] font-semibold text-fg-2 cursor-pointer shrink-0"
                     >
                       <Plus className="w-3 h-3" /> Add
                     </button>

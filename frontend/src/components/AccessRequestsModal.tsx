@@ -62,23 +62,23 @@ export const AccessRequestsModal: React.FC<AccessRequestsModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl overflow-hidden max-h-[85vh] flex flex-col"
+        className="w-full sm:max-w-md bg-card rounded-t-2xl sm:rounded-2xl border border-line shadow-xl overflow-hidden max-h-[85vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-line flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <span className="h-8 w-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+            <span className="h-8 w-8 rounded-lg bg-accent-soft text-accent-text flex items-center justify-center">
               <Shield className="w-4 h-4" />
             </span>
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Access &amp; Invites</h3>
-              <p className="text-[11px] text-slate-500">Only approved emails can view Sales Pulse</p>
+              <h3 className="text-sm font-bold text-fg">Access &amp; Invites</h3>
+              <p className="text-[11px] text-fg-muted">Only approved emails can view Sales Pulse</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="p-1.5 rounded-lg text-fg-muted hover:text-fg-2 hover:bg-subtle cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -86,11 +86,11 @@ export const AccessRequestsModal: React.FC<AccessRequestsModalProps> = ({
 
         <div className="p-4 space-y-4 overflow-y-auto text-xs">
           <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted mb-2">
               Pending Invite Requests ({pending.length})
             </div>
             {pending.length === 0 ? (
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-slate-500">
+              <div className="rounded-lg border border-line bg-subtle px-3 py-2.5 text-fg-muted">
                 No pending access requests right now.
               </div>
             ) : (
@@ -98,19 +98,19 @@ export const AccessRequestsModal: React.FC<AccessRequestsModalProps> = ({
                 {pending.map((req) => (
                   <div
                     key={req.email}
-                    className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 flex items-center justify-between gap-2"
+                    className="rounded-xl border border-warning/35 bg-warning-soft p-3 flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
-                      <div className="font-bold text-slate-900 truncate">{req.name}</div>
-                      <div className="font-mono text-[11px] text-slate-700 truncate">{req.email}</div>
-                      {req.note && <div className="text-[11px] text-slate-500 truncate">{req.note}</div>}
+                      <div className="font-bold text-fg truncate">{req.name}</div>
+                      <div className="font-mono text-[11px] text-fg-2 truncate">{req.email}</div>
+                      {req.note && <div className="text-[11px] text-fg-muted truncate">{req.note}</div>}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         disabled={busyEmail === req.email}
                         onClick={() => handleDecision(req.email, 'approve')}
-                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-lg bg-success hover:bg-success/90 text-on-accent font-semibold flex items-center gap-1 cursor-pointer"
                       >
                         {busyEmail === req.email ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -123,7 +123,7 @@ export const AccessRequestsModal: React.FC<AccessRequestsModalProps> = ({
                         type="button"
                         disabled={busyEmail === req.email}
                         onClick={() => handleDecision(req.email, 'reject')}
-                        className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        className="p-1.5 rounded-lg border border-danger/35 text-danger hover:bg-danger-soft cursor-pointer"
                         title="Decline"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -136,18 +136,18 @@ export const AccessRequestsModal: React.FC<AccessRequestsModalProps> = ({
           </div>
 
           <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted mb-2">
               Approved Emails ({allowedEmails.length})
             </div>
-            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+            <div className="divide-y divide-line rounded-xl border border-line">
               {allowedEmails.map((em) => (
                 <div key={em} className="px-3 py-2 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span className="font-mono text-[11px] text-slate-800 truncate">{em}</span>
+                    <Check className="w-3.5 h-3.5 text-success shrink-0" />
+                    <span className="font-mono text-[11px] text-fg truncate">{em}</span>
                   </div>
                   {em === 'adi0723@gmail.com' ? (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-accent-soft text-accent-text">
                       Owner
                     </span>
                   ) : (
@@ -155,7 +155,7 @@ export const AccessRequestsModal: React.FC<AccessRequestsModalProps> = ({
                       type="button"
                       disabled={busyEmail === em}
                       onClick={() => handleDecision(em, 'revoke')}
-                      className="p-1 rounded text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      className="p-1 rounded text-danger hover:bg-danger-soft cursor-pointer"
                       title="Revoke access"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -167,7 +167,7 @@ export const AccessRequestsModal: React.FC<AccessRequestsModalProps> = ({
           </div>
 
           {msg && (
-            <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-800">
+            <div className="rounded-lg border border-accent/35 bg-accent-soft px-3 py-2 text-[11px] text-accent-text">
               {msg}
             </div>
           )}

@@ -265,14 +265,14 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const renderStatusBadge = (status: string, dryRun: boolean) => {
     if (dryRun || status === 'dry_run') {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-subtle text-fg-2">
           Dry Run
         </span>
       );
     }
     if (status === 'success') {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-success-soft text-success">
           <CheckCircle2 className="w-3 h-3" />
           Updated
         </span>
@@ -280,7 +280,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
     }
     if (status === 'no_action') {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-subtle text-fg-2">
           <MinusCircle className="w-3 h-3" />
           0 OOB
         </span>
@@ -288,7 +288,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
     }
     if (status === 'waiting_login') {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-warning-soft text-warning">
           <KeyRound className="w-3 h-3" />
           Waiting Login
         </span>
@@ -296,14 +296,14 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
     }
     if (status === 'AMS out of balance' || status === 'payment_failure') {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-danger-soft text-danger border border-danger/35">
           <AlertTriangle className="w-3 h-3" />
           AMS out of balance
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-danger-soft text-danger">
         <AlertTriangle className="w-3 h-3" />
         Error
       </span>
@@ -313,18 +313,18 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   return (
     <div className="space-y-3">
       {activeWaitingLog && (
-        <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
-          <div className="text-xs text-emerald-900">
+        <div className="rounded-xl border border-success/45 bg-success-soft px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+          <div className="text-xs text-success">
             <div className="font-bold flex items-center gap-1.5">
-              <KeyRound className="w-4 h-4 text-emerald-600" />
+              <KeyRound className="w-4 h-4 text-success" />
               Phone Cloud Login Ready (Expires in 4 mins)
             </div>
-            <div className="text-[11px] text-emerald-800 mt-0.5">{activeWaitingLog.message}</div>
+            <div className="text-[11px] text-success mt-0.5">{activeWaitingLog.message}</div>
           </div>
           <button
             type="button"
             onClick={onOpenPhoneLogin}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-success hover:bg-success/90 text-on-accent text-xs font-bold cursor-pointer"
           >
             <Smartphone className="w-3.5 h-3.5" />
             Open Amazon Login
@@ -336,15 +336,15 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         (latestLog?.status === 'error' ||
           latestLog?.status === 'AMS out of balance' ||
           latestLog?.status === 'payment_failure') && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs text-rose-800">
+        <div className="rounded-xl border border-danger/35 bg-danger-soft px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs text-danger">
             <span className="font-bold">Latest Ads Bot Error:</span>{' '}
             <span>{latestLog.message || 'Amazon session needs refresh.'}</span>
           </div>
           <button
             type="button"
             onClick={onOpenPhoneLogin}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-danger hover:bg-danger/90 text-on-accent text-xs font-bold cursor-pointer"
           >
             <Smartphone className="w-3.5 h-3.5" />
             Re-Login from Phone
@@ -363,29 +363,29 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       {/* Top 4 Summary Cards */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {/* Card 1: Midnight Reset */}
-        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+        <div className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-fg-muted">
             <span className="flex items-center gap-1.5">
-              <Moon className="w-3.5 h-3.5 text-indigo-500" />
+              <Moon className="w-3.5 h-3.5 text-info" />
               {formatHm12(adsCfg.reset_window_start)} Reset (₹{adsCfg.reset_budget})
             </span>
             {todayResetLog ? (
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700">
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-success-soft text-success">
                 Done Today
               </span>
             ) : missedResetToday ? (
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700">
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-danger-soft text-danger">
                 Missed Reset
               </span>
             ) : (
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700">
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-warning-soft text-warning">
                 Scheduled {formatHm12(adsCfg.reset_window_start)}
               </span>
             )}
           </div>
           <div
             className={`mt-2 text-lg font-bold font-mono-num ${
-              missedResetToday ? 'text-rose-700' : 'text-slate-900'
+              missedResetToday ? 'text-danger' : 'text-fg'
             }`}
           >
             {todayResetLog
@@ -394,7 +394,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               ? 'Not Run Yet'
               : `Waiting ${formatHm12(adsCfg.reset_window_start)}`}
           </div>
-          <p className="mt-1 text-[11px] text-slate-500 truncate">
+          <p className="mt-1 text-[11px] text-fg-muted truncate">
             {todayResetLog
               ? `Reset ${todayResetLog.campaigns_count} enabled campaigns to ₹${adsCfg.reset_budget}`
               : `Clears Out-of-budget filter & sets all Enabled to ₹${adsCfg.reset_budget}`}
@@ -402,69 +402,69 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         </div>
 
         {/* Card 2: Current Active Tiered Rule */}
-        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+        <div className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-fg-muted">
             <span className="flex items-center gap-1.5">
-              <Zap className="w-3.5 h-3.5 text-orange-500" />
+              <Zap className="w-3.5 h-3.5 text-accent-text" />
               Active 30m Boost Rule
             </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-700 font-mono-num">
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-accent-soft text-accent-text font-mono-num">
               Next in {minsToNext30m}m
             </span>
           </div>
-          <div className="mt-2 text-lg font-bold text-slate-900 font-mono-num">
+          <div className="mt-2 text-lg font-bold text-fg font-mono-num">
             +{activePct}% every 30 min
           </div>
-          <p className="mt-1 text-[11px] text-slate-500">
+          <p className="mt-1 text-[11px] text-fg-muted">
             {activeRuleLabel} (+{activePct}% on Out of budget)
           </p>
         </div>
 
         {/* Card 3: Updates Executed Today */}
-        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+        <div className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-fg-muted">
             <span className="flex items-center gap-1.5">
-              <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
+              <TrendingUp className="w-3.5 h-3.5 text-success" />
               Updates Today
             </span>
-            <span className="text-[11px] font-mono-num text-slate-400">
+            <span className="text-[11px] font-mono-num text-fg-muted">
               {todayLogs.length} runs
             </span>
           </div>
-          <div className="mt-2 text-lg font-bold text-slate-900 font-mono-num">
+          <div className="mt-2 text-lg font-bold text-fg font-mono-num">
             {todayBoostActions.length} Boosts · {totalCampaignsBoostedToday} Campaigns
           </div>
-          <p className="mt-1 text-[11px] text-slate-500">
-            Account: <span className="font-semibold text-slate-700">ehomekart AMS</span>
+          <p className="mt-1 text-[11px] text-fg-muted">
+            Account: <span className="font-semibold text-fg-2">ehomekart AMS</span>
           </p>
         </div>
 
         {/* Card 4: Last Run Status */}
-        <div className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+        <div className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">
+          <div className="flex items-center justify-between text-xs font-medium text-fg-muted">
             <span className="flex items-center gap-1.5">
-              <Activity className="w-3.5 h-3.5 text-blue-600" />
+              <Activity className="w-3.5 h-3.5 text-accent-text" />
               Latest Check Status
             </span>
             {latestLog && renderStatusBadge(latestLog.status, latestLog.dry_run)}
           </div>
-          <div className="mt-2 text-lg font-bold text-slate-900 font-mono-num">
+          <div className="mt-2 text-lg font-bold text-fg font-mono-num">
             {latestLog ? formatIstTime(latestLog.run_at) : isLoading ? 'Loading...' : 'No runs yet'}
           </div>
-          <p className="mt-1 text-[11px] text-slate-500 truncate" title={latestLog?.message || ''}>
+          <p className="mt-1 text-[11px] text-fg-muted truncate" title={latestLog?.message || ''}>
             {latestLog?.message || 'Cloud worker runs every 30 min & 12:01 AM IST'}
           </p>
         </div>
       </section>
 
       {/* Daily Automation Rule Schedule Bar */}
-      <section className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-2xs">
+      <section className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-          <h3 className="text-xs font-semibold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5 text-slate-500" />
+          <h3 className="text-xs font-semibold text-fg uppercase tracking-wide flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5 text-fg-muted" />
             Daily Automation Schedule (IST)
           </h3>
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[11px] text-fg-muted">
             ehomekart AMS · Auto-logged to Supabase
           </span>
         </div>
@@ -473,10 +473,10 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           <div
             className={`rounded-lg border px-3 py-2 flex items-center justify-between text-xs ${
               todayResetLog
-                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                ? 'bg-success-soft border-success/35 text-success'
                 : missedResetToday
-                ? 'bg-rose-50/70 border-rose-200 text-rose-900'
-                : 'bg-slate-50 border-slate-200 text-slate-700'
+                ? 'bg-danger-soft border-danger/35 text-danger'
+                : 'bg-subtle border-line text-fg-2'
             }`}
           >
             <div>
@@ -495,8 +495,8 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                 key={`${rule.label}-${rIdx}`}
                 className={`rounded-lg border px-3 py-2 flex items-center justify-between text-xs ${
                   isAct
-                    ? 'bg-amber-50 border-amber-300 text-amber-900 ring-1 ring-amber-300/60'
-                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                    ? 'bg-warning-soft border-warning/45 text-warning ring-1 ring-amber-300/60'
+                    : 'bg-subtle border-line text-fg-2'
                 }`}
               >
                 <div>
@@ -510,7 +510,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             );
           })}
 
-          <div className="rounded-lg border border-purple-200 bg-purple-50/70 text-purple-900 px-3 py-2 flex items-center justify-between text-xs">
+          <div className="rounded-lg border border-info/35 bg-info-soft text-info px-3 py-2 flex items-center justify-between text-xs">
             <div>
               <div className="font-bold">Every {adsCfg.portfolio_interval_hrs}h · Portfolios</div>
               <div className="text-[11px] opacity-80">Out of budget → +₹{adsCfg.portfolio_inc}</div>
@@ -520,9 +520,9 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         </div>
 
         {/* Manual Schedule Override Controls */}
-        <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold text-slate-600 flex items-center gap-1.5">
-            <Play className="w-3.5 h-3.5 text-orange-500" />
+        <div className="mt-3 pt-2.5 border-t border-line flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-fg-2 flex items-center gap-1.5">
+            <Play className="w-3.5 h-3.5 text-accent-text" />
             Manual Override (Run Instantly Without Waiting for Schedule):
           </span>
           <div className="flex flex-wrap items-center gap-2">
@@ -530,7 +530,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               type="button"
               disabled={busyMode !== null || pendingRunMode !== null}
               onClick={() => runAdsInstant('boost')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer shadow-2xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-orange-700 disabled:opacity-50 text-on-accent text-[11px] font-bold cursor-pointer shadow-2xs"
             >
               <Zap className={`w-3.5 h-3.5 ${pendingRunMode === 'boost' ? 'animate-spin' : ''}`} />
               <span>
@@ -546,7 +546,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               type="button"
               disabled={busyMode !== null || pendingRunMode !== null}
               onClick={() => runAdsInstant('portfolio')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer shadow-2xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info hover:bg-purple-700 disabled:opacity-50 text-on-accent text-[11px] font-bold cursor-pointer shadow-2xs"
             >
               <Briefcase className={`w-3.5 h-3.5 ${pendingRunMode === 'portfolio' ? 'animate-spin' : ''}`} />
               <span>
@@ -562,7 +562,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               type="button"
               disabled={busyMode !== null || pendingRunMode !== null}
               onClick={() => runAdsInstant('reset')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer shadow-2xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent/90 disabled:opacity-50 text-on-accent text-[11px] font-bold cursor-pointer shadow-2xs"
             >
               <Moon className={`w-3.5 h-3.5 ${pendingRunMode === 'reset' ? 'animate-spin' : ''}`} />
               <span>
@@ -580,8 +580,8 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           <div
             className={`mt-2.5 rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
               overrideMsg.tone === 'ok'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
+                ? 'bg-success-soft border-success/35 text-success'
+                : 'bg-danger-soft border-danger/35 text-danger'
             }`}
           >
             <span>{overrideMsg.text}</span>
@@ -609,13 +609,13 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       </section>
 
       {/* Activity Log of the Day */}
-      <section className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+      <section className="bg-card rounded-xl border border-line shadow-2xs overflow-hidden">
+        <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">
+            <h2 className="text-sm font-semibold text-fg">
               Amazon Ads Budget Log ({filteredLogs.length})
             </h2>
-            <p className="text-[11px] text-slate-400">
+            <p className="text-[11px] text-fg-muted">
               Every 12:01 AM reset & 30-minute out-of-budget adjustment recorded automatically
             </p>
           </div>
@@ -624,12 +624,12 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             <button
               type="button"
               onClick={onOpenPhoneLogin}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-[11px] font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-accent-soft hover:bg-accent-soft text-accent-text border border-accent/35 text-[11px] font-semibold cursor-pointer"
             >
               <Smartphone className="w-3.5 h-3.5" />
               Phone Re-Login
             </button>
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px] font-medium">
+            <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line text-[11px] font-medium">
             {(
               [
                 ['today', 'Today'],
@@ -643,8 +643,8 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                 onClick={() => setWindowFilter(k)}
                 className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
                   windowFilter === k
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-accent text-on-accent shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
                 {lbl}
@@ -655,34 +655,34 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         </div>
 
         {filteredLogs.length === 0 ? (
-          <div className="py-10 px-4 text-center text-xs text-slate-400">
+          <div className="py-10 px-4 text-center text-xs text-fg-muted">
             No Amazon Ads budget runs recorded for this day yet. Updates will appear here automatically after the next 30-minute or 12:01 AM IST run.
           </div>
         ) : (
           <>
             {/* Mobile Compact Cards */}
-            <div className="md:hidden divide-y divide-slate-100">
+            <div className="md:hidden divide-y divide-line">
               {filteredLogs.map((log) => (
                 <div key={log.id} className="p-3 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono-num font-bold text-xs text-slate-900">
+                      <span className="font-mono-num font-bold text-xs text-fg">
                         {formatIstTime(log.run_at)}
                       </span>
                       {windowFilter === '7d' && (
-                        <span className="text-[10px] text-slate-400">
+                        <span className="text-[11px] text-fg-muted">
                           ({formatIstDateShort(log.run_date_ist)})
                         </span>
                       )}
                       <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                        className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${
                           log.mode === 'reset'
-                            ? 'bg-indigo-50 text-indigo-700'
+                            ? 'bg-info-soft text-info'
                             : log.mode === 'portfolio'
-                            ? 'bg-purple-50 text-purple-700'
+                            ? 'bg-info-soft text-info'
                             : log.rule_label.includes('10%')
-                            ? 'bg-amber-50 text-amber-700'
-                            : 'bg-orange-50 text-orange-700'
+                            ? 'bg-warning-soft text-warning'
+                            : 'bg-accent-soft text-accent-text'
                         }`}
                       >
                         {log.rule_label}
@@ -692,16 +692,16 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                   </div>
 
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-800">
+                    <span className="font-semibold text-fg">
                       {log.status === 'waiting_login' ? 'Cloud Login Screen' : log.budget_action}
                     </span>
-                    <span className="font-mono-num font-bold text-slate-900">
+                    <span className="font-mono-num font-bold text-fg">
                       {log.campaigns_count} campaigns
                     </span>
                   </div>
 
                   {log.message && (
-                    <p className="text-[11px] text-slate-500">{log.message}</p>
+                    <p className="text-[11px] text-fg-muted">{log.message}</p>
                   )}
                 </div>
               ))}
@@ -711,7 +711,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <tr className="bg-subtle border-b border-line text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
                     <th className="py-2.5 pl-4 pr-2">Time (IST)</th>
                     <th className="py-2.5 px-2">Schedule Rule</th>
                     <th className="py-2.5 px-2">Action Applied</th>
@@ -720,42 +720,42 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                     <th className="py-2.5 pl-2 pr-4">Details</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
+                <tbody className="divide-y divide-line text-xs">
                   {filteredLogs.map((log) => (
-                    <tr key={log.id} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 pl-4 pr-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
+                    <tr key={log.id} className="hover:bg-subtle/70">
+                      <td className="py-2.5 pl-4 pr-2 font-mono-num font-semibold text-fg whitespace-nowrap">
                         {formatIstTime(log.run_at)}
                         {windowFilter === '7d' && (
-                          <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                          <span className="ml-1.5 text-[11px] font-normal text-fg-muted">
                             {formatIstDateShort(log.run_date_ist)}
                           </span>
                         )}
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap">
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
                             log.mode === 'reset'
-                              ? 'bg-indigo-50 text-indigo-700'
+                              ? 'bg-info-soft text-info'
                               : log.mode === 'portfolio'
-                              ? 'bg-purple-50 text-purple-700'
+                              ? 'bg-info-soft text-info'
                               : log.rule_label.includes('10%')
-                              ? 'bg-amber-50 text-amber-700'
-                              : 'bg-orange-50 text-orange-700'
+                              ? 'bg-warning-soft text-warning'
+                              : 'bg-accent-soft text-accent-text'
                           }`}
                         >
                           {log.rule_label}
                         </span>
                       </td>
-                      <td className="py-2.5 px-2 font-semibold text-slate-800 whitespace-nowrap">
+                      <td className="py-2.5 px-2 font-semibold text-fg whitespace-nowrap">
                         {log.status === 'waiting_login' ? 'Cloud Login Screen' : log.budget_action}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono-num font-bold text-slate-900 tabular-nums">
+                      <td className="py-2.5 px-2 text-right font-mono-num font-bold text-fg tabular-nums">
                         {log.campaigns_count.toLocaleString('en-IN')}
                       </td>
                       <td className="py-2.5 px-2 whitespace-nowrap">
                         {renderStatusBadge(log.status, log.dry_run)}
                       </td>
-                      <td className="py-2.5 pl-2 pr-4 text-[11px] text-slate-500">
+                      <td className="py-2.5 pl-2 pr-4 text-[11px] text-fg-muted">
                         {log.message || '—'}
                       </td>
                     </tr>

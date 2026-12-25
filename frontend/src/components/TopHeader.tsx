@@ -18,7 +18,87 @@ import {
 import type { DashboardTab, DateRangePreset, StatusFilterMode } from '../types';
 import { formatRelativeTime, getNextSyncLabel, shortChannelLabel } from '../lib/formatters';
 
-export type DashboardTheme = 'ivory' | 'clay' | 'olive' | 'espresso';
+export type DashboardTheme =
+  | 'ivory'
+  | 'clay'
+  | 'olive'
+  | 'espresso'
+  | 'kiln-light'
+  | 'kiln-dark'
+  | 'olive-light'
+  | 'olive-dark'
+  | 'indigo-light'
+  | 'indigo-dark'
+  | 'teal-light'
+  | 'teal-dark';
+
+const VALID_THEMES = new Set<DashboardTheme>([
+  'ivory',
+  'clay',
+  'olive',
+  'espresso',
+  'kiln-light',
+  'kiln-dark',
+  'olive-light',
+  'olive-dark',
+  'indigo-light',
+  'indigo-dark',
+  'teal-light',
+  'teal-dark',
+]);
+
+const LEGACY_THEME_MAP: Record<string, DashboardTheme> = {
+  cloud: 'indigo-light',
+  midnight: 'indigo-dark',
+  emerald: 'teal-light',
+};
+
+export const THEME_GROUPS: { family: string; options: { id: DashboardTheme; label: string }[] }[] = [
+  {
+    family: 'Original Themes',
+    options: [
+      { id: 'ivory', label: 'Warm Ivory' },
+      { id: 'clay', label: 'Terracotta Clay' },
+      { id: 'olive', label: 'Forest Olive' },
+      { id: 'espresso', label: 'Dark Espresso' },
+    ],
+  },
+  {
+    family: 'Terracotta Kiln',
+    options: [
+      { id: 'kiln-light', label: 'Terracotta Kiln, Light' },
+      { id: 'kiln-dark', label: 'Terracotta Kiln, Dark' },
+    ],
+  },
+  {
+    family: 'Olive Grove',
+    options: [
+      { id: 'olive-light', label: 'Olive Grove, Light' },
+      { id: 'olive-dark', label: 'Olive Grove, Dark' },
+    ],
+  },
+  {
+    family: 'Indigo Slate',
+    options: [
+      { id: 'indigo-light', label: 'Indigo Slate, Light' },
+      { id: 'indigo-dark', label: 'Indigo Slate, Dark' },
+    ],
+  },
+  {
+    family: 'Marigold and Teal',
+    options: [
+      { id: 'teal-light', label: 'Marigold and Teal, Light' },
+      { id: 'teal-dark', label: 'Marigold and Teal, Dark' },
+    ],
+  },
+];
+
+export function normalizeDashboardTheme(saved: string | null | undefined): DashboardTheme {
+  if (!saved) return 'kiln-light';
+  if (VALID_THEMES.has(saved as DashboardTheme)) return saved as DashboardTheme;
+  if (saved in LEGACY_THEME_MAP) return LEGACY_THEME_MAP[saved];
+  return 'kiln-light';
+}
 const SHOW_ACCOUNTING_CSV_TAB = import.meta.env.VITE_SHOW_ACCOUNTING_CSV === 'true';
 
 interface ChannelOption {
@@ -134,7 +214,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   return (
     <>
-    <header className="bg-white/95 backdrop-blur border-b border-slate-200 sticky top-0 z-30">
+    <header className="bg-header backdrop-blur border-b border-line sticky top-0 z-30">
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6">
         {/* Row 1: Logo, Tabs, Always-Visible Sync Clock, Controls + Mobile More Menu */}
         <div className="py-2 flex flex-wrap items-center justify-between gap-2">
@@ -150,19 +230,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 alt="eHomeKart"
                 className="h-7 sm:h-8 w-auto object-contain shrink-0"
               />
-              <span className="hidden sm:inline text-xs font-bold text-slate-700 tracking-tight">
+              <span className="hidden sm:inline text-xs font-bold text-fg-2 tracking-tight">
                 Sales Pulse
               </span>
             </button>
 
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+            <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line">
               <button
                 type="button"
                 onClick={() => onTabChange('sales')}
                 className={`inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
                   activeTab === 'sales'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
                 <BarChart3 className="w-3 h-3" />
@@ -173,14 +253,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 onClick={() => onTabChange('orders')}
                 className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
                   activeTab === 'orders'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
-                <PackageCheck className="w-3 h-3 text-teal-600" />
+                <PackageCheck className="w-3 h-3 text-success" />
                 <span>Orders</span>
                 {orderLogsTodayCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-teal-100 text-teal-700 text-[9px] font-mono-num">
+                  <span className="px-1.5 py-0.2 rounded-full bg-success-soft text-success text-[11px] font-mono-num">
                     {orderLogsTodayCount}
                   </span>
                 )}
@@ -190,14 +270,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 onClick={() => onTabChange('cpt')}
                 className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
                   activeTab === 'cpt'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
-                <Clock className={`w-3 h-3 ${cptUrgentCount > 0 ? 'text-rose-600 animate-pulse' : 'text-rose-600'}`} />
+                <Clock className={`w-3 h-3 ${cptUrgentCount > 0 ? 'text-danger animate-pulse' : 'text-danger'}`} />
                 <span>CPT</span>
                 {cptUrgentCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[9px] font-mono-num animate-pulse">
+                  <span className="px-1.5 py-0.2 rounded-full bg-danger text-on-accent text-[11px] font-mono-num animate-pulse">
                     {cptUrgentCount}
                   </span>
                 )}
@@ -207,14 +287,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 onClick={() => onTabChange('print')}
                 className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
                   activeTab === 'print'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
-                <Printer className="w-3 h-3 text-indigo-600" />
+                <Printer className="w-3 h-3 text-info" />
                 <span>Print</span>
                 {printQueueCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-700 text-[9px] font-mono-num">
+                  <span className="px-1.5 py-0.2 rounded-full bg-info-soft text-info text-[11px] font-mono-num">
                     {printQueueCount}
                   </span>
                 )}
@@ -225,11 +305,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   onClick={() => onTabChange('accounting')}
                   className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
                     activeTab === 'accounting'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                      : 'text-fg-2 hover:text-fg'
                   }`}
                 >
-                  <FileSpreadsheet className="w-3 h-3 text-emerald-600" />
+                  <FileSpreadsheet className="w-3 h-3 text-success" />
                   <span>Accounting CSV</span>
                 </button>
               )}
@@ -238,14 +318,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 onClick={() => onTabChange('ads')}
                 className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
                   activeTab === 'ads'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
-                <Zap className="w-3 h-3 text-orange-500" />
+                <Zap className="w-3 h-3 text-accent-text" />
                 <span>Ads Bot</span>
                 {adsLogsTodayCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-orange-100 text-orange-700 text-[9px] font-mono-num">
+                  <span className="px-1.5 py-0.2 rounded-full bg-accent-soft text-accent-text text-[11px] font-mono-num">
                     {adsLogsTodayCount}
                   </span>
                 )}
@@ -255,14 +335,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 onClick={() => onTabChange('asin_health')}
                 className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
                   activeTab === 'asin_health'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
-                <ShieldAlert className={`w-3 h-3 ${heroSuppressedCount > 0 ? 'text-rose-600' : 'text-amber-600'}`} />
+                <ShieldAlert className={`w-3 h-3 ${heroSuppressedCount > 0 ? 'text-danger' : 'text-warning'}`} />
                 <span>ASIN Health</span>
                 {heroSuppressedCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[9px] font-mono-num">
+                  <span className="px-1.5 py-0.2 rounded-full bg-danger text-on-accent text-[11px] font-mono-num">
                     {heroSuppressedCount}
                   </span>
                 )}
@@ -285,23 +365,23 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               const isFresh = isDemoMode || (ageMin !== null && ageMin < freshLimit);
               const isWarn = !isDemoMode && ageMin !== null && ageMin >= freshLimit && ageMin <= warnLimit;
               const pillCls = isFresh
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                ? 'bg-success-soft border-success/35 text-success'
                 : isWarn
-                ? 'bg-amber-50 border-amber-200 text-amber-800'
-                : 'bg-rose-50 border-rose-200 text-rose-800';
+                ? 'bg-warning-soft border-warning/35 text-warning'
+                : 'bg-danger-soft border-danger/35 text-danger';
               const dotCls = isFresh
-                ? 'bg-emerald-500 animate-pulse'
+                ? 'bg-success animate-pulse'
                 : isWarn
-                ? 'bg-amber-500'
-                : 'bg-rose-500';
+                ? 'bg-warning'
+                : 'bg-danger';
               const divCls = isFresh
-                ? 'text-emerald-600/85 border-emerald-200'
+                ? 'text-success border-success/35'
                 : isWarn
-                ? 'text-amber-700/85 border-amber-200'
-                : 'text-rose-700/85 border-rose-200';
+                ? 'text-warning border-warning/35'
+                : 'text-danger border-danger/35';
               return (
                 <div
-                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[10px] sm:text-[11px] font-medium ${pillCls}`}
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full border text-[11px] sm:text-[11px] font-medium ${pillCls}`}
                   title={isDemoMode ? 'Demo CSV Mode' : 'Supabase Live Realtime (Worker 30m Day / 2h Night Sync)'}
                 >
                   <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
@@ -315,25 +395,30 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
             {/* Desktop Secondary Controls (md+) */}
             <div className="hidden md:flex items-center gap-1.5">
-              <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1" title="Dashboard Theme">
-                <Palette className="w-3.5 h-3.5 text-slate-500" />
+              <div className="flex items-center gap-1 bg-subtle border border-line rounded-lg px-2 py-1" title="Dashboard Theme">
+                <Palette className="w-3.5 h-3.5 text-fg-muted" />
                 <select
                   value={theme}
-                  onChange={(e) => onThemeChange(e.target.value as DashboardTheme)}
+                  onChange={(e) => onThemeChange(normalizeDashboardTheme(e.target.value))}
                   aria-label="Theme"
-                  className="bg-transparent text-[11px] font-medium text-slate-700 focus:outline-none cursor-pointer"
+                  className="bg-transparent text-[11px] font-medium text-fg-2 focus:outline-none cursor-pointer"
                 >
-                  <option value="ivory">Warm Ivory</option>
-                  <option value="clay">Terracotta Clay</option>
-                  <option value="olive">Forest Olive</option>
-                  <option value="espresso">Dark Espresso</option>
+                  {THEME_GROUPS.map((g) => (
+                    <optgroup key={g.family} label={g.family}>
+                      {g.options.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
                 </select>
               </div>
 
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium shadow-xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-accent hover:bg-accent/90 text-on-accent text-[11px] font-medium shadow-xs transition-colors cursor-pointer"
               >
                 <Upload className="w-3 h-3" />
                 <span>CSV/ZIP</span>
@@ -345,7 +430,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   onClick={onRefresh}
                   disabled={isLoading}
                   title="Refresh data"
-                  className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
+                  className="p-1.5 rounded-lg border border-line text-fg-2 hover:bg-subtle transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
                 </button>
@@ -356,12 +441,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   type="button"
                   onClick={onOpenAccessModal}
                   title="Manage Approved Access & Invite Requests"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line bg-subtle hover:bg-subtle text-fg-2 text-[11px] font-semibold transition-colors cursor-pointer"
                 >
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                  <ShieldCheck className="w-3.5 h-3.5 text-success" />
                   <span>Access</span>
                   {pendingAccessCount > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[9px] font-mono-num">
+                    <span className="px-1.5 py-0.2 rounded-full bg-warning text-on-accent text-[11px] font-mono-num">
                       {pendingAccessCount}
                     </span>
                   )}
@@ -373,7 +458,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   type="button"
                   onClick={onSignOut}
                   title="Sign Out"
-                  className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer"
+                  className="p-1.5 rounded-lg border border-line text-fg-2 hover:bg-subtle transition-colors cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                 </button>
@@ -386,29 +471,34 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 type="button"
                 onClick={() => setMobileMenuOpen((v) => !v)}
                 aria-label="More options"
-                className="inline-flex items-center justify-center min-h-[34px] min-w-[34px] rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                className="inline-flex items-center justify-center min-h-[34px] min-w-[34px] rounded-lg border border-line bg-subtle text-fg-2 hover:bg-subtle cursor-pointer"
               >
                 <MoreHorizontal className="w-4 h-4" />
               </button>
 
               {mobileMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-52 rounded-xl border border-slate-200 bg-white shadow-lg p-2 space-y-2 z-50">
+                <div className="absolute right-0 mt-1.5 w-52 rounded-xl border border-line bg-card shadow-lg p-2 space-y-2 z-50">
                   <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1 px-1">
+                    <label className="block text-[11px] font-semibold uppercase tracking-wider text-fg-muted mb-1 px-1">
                       Theme
                     </label>
                     <select
                       value={theme}
                       onChange={(e) => {
-                        onThemeChange(e.target.value as DashboardTheme);
+                        onThemeChange(normalizeDashboardTheme(e.target.value));
                         setMobileMenuOpen(false);
                       }}
-                      className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-800"
+                      className="w-full rounded-lg border border-line bg-subtle px-2.5 py-2 text-xs font-medium text-fg"
                     >
-                      <option value="ivory">Warm Ivory</option>
-                      <option value="clay">Terracotta Clay</option>
-                      <option value="olive">Forest Olive</option>
-                      <option value="espresso">Dark Espresso</option>
+                      {THEME_GROUPS.map((g) => (
+                        <optgroup key={g.family} label={g.family}>
+                          {g.options.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
                     </select>
                   </div>
 
@@ -418,9 +508,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       fileInputRef.current?.click();
                       setMobileMenuOpen(false);
                     }}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-fg-2 hover:bg-subtle cursor-pointer"
                   >
-                    <Upload className="w-3.5 h-3.5 text-blue-600" />
+                    <Upload className="w-3.5 h-3.5 text-accent-text" />
                     <span>Upload CSV / ZIP</span>
                   </button>
 
@@ -432,9 +522,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         setMobileMenuOpen(false);
                       }}
                       disabled={isLoading}
-                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-fg-2 hover:bg-subtle cursor-pointer disabled:opacity-50"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 text-slate-600 ${isLoading ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`w-3.5 h-3.5 text-fg-2 ${isLoading ? 'animate-spin' : ''}`} />
                       <span>Refresh Data</span>
                     </button>
                   )}
@@ -446,14 +536,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         onOpenAccessModal();
                         setMobileMenuOpen(false);
                       }}
-                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium text-fg-2 hover:bg-subtle cursor-pointer"
                     >
                       <span className="flex items-center gap-2">
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                        <ShieldCheck className="w-3.5 h-3.5 text-success" />
                         <span>Access &amp; Invites</span>
                       </span>
                       {pendingAccessCount > 0 && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold font-mono-num">
+                        <span className="px-1.5 py-0.5 rounded-full bg-warning text-on-accent text-[11px] font-bold font-mono-num">
                           {pendingAccessCount}
                         </span>
                       )}
@@ -467,7 +557,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         onSignOut();
                         setMobileMenuOpen(false);
                       }}
-                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-danger hover:bg-danger-soft cursor-pointer"
                     >
                       <LogOut className="w-3.5 h-3.5" />
                       <span>Sign Out</span>
@@ -493,29 +583,29 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               type="date"
               value={customStart}
               onChange={(e) => onCustomStartChange(e.target.value)}
-              className="border border-slate-200 rounded-lg px-2 py-1 text-xs text-slate-700 bg-white"
+              className="border border-line rounded-lg px-2 py-1 text-xs text-fg-2 bg-card"
             />
-            <span className="text-slate-400">to</span>
+            <span className="text-fg-muted">to</span>
             <input
               type="date"
               value={customEnd}
               onChange={(e) => onCustomEndChange(e.target.value)}
-              className="border border-slate-200 rounded-lg px-2 py-1 text-xs text-slate-700 bg-white"
+              className="border border-line rounded-lg px-2 py-1 text-xs text-fg-2 bg-card"
             />
           </div>
         )}
 
         {/* Row 2: Sales Date/Status + Channels & Brands — keeps Row 1 identical across all tabs */}
         {activeTab === 'sales' && (
-          <div className="py-1.5 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5">
+          <div className="py-1.5 border-t border-line flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x -mx-3 px-3 sm:mx-0 sm:px-0">
-              <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 min-h-[32px] shrink-0">
-                <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <div className="flex items-center gap-1 bg-subtle border border-line rounded-lg px-2 min-h-[32px] shrink-0">
+                <Calendar className="w-3.5 h-3.5 text-fg-muted shrink-0" />
                 <select
                   value={datePreset}
                   onChange={(e) => onDatePresetChange(e.target.value as DateRangePreset)}
                   aria-label="Date Range"
-                  className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"
+                  className="bg-transparent text-xs font-semibold text-fg-2 focus:outline-none cursor-pointer"
                 >
                   <option value="today">Today</option>
                   <option value="yesterday">Yesterday</option>
@@ -526,14 +616,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   <option value="custom">Custom</option>
                 </select>
               </div>
-              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 shrink-0">
+              <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line shrink-0">
                 <button
                   type="button"
                   onClick={() => onStatusModeChange('active')}
                   className={`min-h-[26px] px-2 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
                     statusMode === 'active'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                      : 'text-fg-2 hover:text-fg'
                   }`}
                 >
                   Active
@@ -543,22 +633,22 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   onClick={() => onStatusModeChange('all')}
                   className={`min-h-[26px] px-2 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
                     statusMode === 'all'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                      : 'text-fg-2 hover:text-fg'
                   }`}
                 >
                   All
                 </button>
               </div>
-              <span className="h-4 w-px bg-slate-200 shrink-0 mx-0.5" />
-              <span className="text-[11px] font-medium text-slate-400 shrink-0">Channels:</span>
+              <span className="h-4 w-px bg-subtle shrink-0 mx-0.5" />
+              <span className="text-[11px] font-medium text-fg-muted shrink-0">Channels:</span>
               <button
                 type="button"
                 onClick={() => onSelectChannel('ALL')}
                 className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-medium border transition-colors shrink-0 snap-start cursor-pointer ${
                   selectedChannel === 'ALL'
-                    ? 'bg-blue-50 text-blue-700 border-blue-300'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    ? 'bg-accent-soft text-accent-text border-accent/45'
+                    : 'bg-card text-fg-2 border-line hover:bg-subtle'
                 }`}
               >
                 All ({totalChannelOrders})
@@ -570,8 +660,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   onClick={() => onSelectChannel(selectedChannel === ch.name ? 'ALL' : ch.name)}
                   className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-medium border transition-colors shrink-0 snap-start cursor-pointer ${
                     selectedChannel === ch.name
-                      ? 'bg-blue-50 text-blue-700 border-blue-300'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      ? 'bg-accent-soft text-accent-text border-accent/45'
+                      : 'bg-card text-fg-2 border-line hover:bg-subtle'
                   }`}
                 >
                   {shortChannelLabel(ch.name)} ({ch.count})
@@ -581,14 +671,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
             {brands.length > 0 && onSelectBrand && (
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x -mx-3 px-3 sm:mx-0 sm:px-0">
-                <span className="text-[11px] font-medium text-slate-400 shrink-0">Brands:</span>
+                <span className="text-[11px] font-medium text-fg-muted shrink-0">Brands:</span>
                 <button
                   type="button"
                   onClick={() => onSelectBrand('ALL')}
                   className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-medium border transition-colors shrink-0 snap-start cursor-pointer ${
                     selectedBrand === 'ALL'
-                      ? 'bg-indigo-50 text-indigo-700 border-indigo-300'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      ? 'bg-info-soft text-info border-info/45'
+                      : 'bg-card text-fg-2 border-line hover:bg-subtle'
                   }`}
                 >
                   All
@@ -600,8 +690,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     onClick={() => onSelectBrand(selectedBrand === b ? 'ALL' : b)}
                     className={`min-h-[34px] px-3 py-1 rounded-full text-xs font-medium border transition-colors shrink-0 snap-start cursor-pointer ${
                       selectedBrand === b
-                        ? 'bg-indigo-50 text-indigo-700 border-indigo-300'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        ? 'bg-info-soft text-info border-info/45'
+                        : 'bg-card text-fg-2 border-line hover:bg-subtle'
                     }`}
                   >
                     {b}

@@ -236,17 +236,17 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
+        className="w-full sm:max-w-lg bg-card rounded-t-2xl sm:rounded-2xl border border-line shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-line flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <span className="h-8 w-8 rounded-lg bg-orange-50 text-orange-600 flex items-center justify-center">
+            <span className="h-8 w-8 rounded-lg bg-accent-soft text-accent-text flex items-center justify-center">
               <Smartphone className="w-4 h-4" />
             </span>
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Remote Re-Login (Phone &amp; Web)</h3>
-              <p className="text-[11px] text-slate-500">
+              <h3 className="text-sm font-bold text-fg">Remote Re-Login (Phone &amp; Web)</h3>
+              <p className="text-[11px] text-fg-muted">
                 Save or refresh credentials for all channels (separate DF &amp; FirstCry logins)
               </p>
             </div>
@@ -254,19 +254,19 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="p-1.5 rounded-lg text-fg-muted hover:text-fg-2 hover:bg-subtle cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="px-4 pt-3 space-y-2">
-          <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl text-[11px] font-semibold">
+          <div className="grid grid-cols-3 gap-1.5 bg-subtle p-1 rounded-xl text-[11px] font-semibold">
             <button
               type="button"
               onClick={() => setService('amazon')}
               className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
-                service === 'amazon' ? 'bg-orange-600 text-white shadow-2xs' : 'text-slate-700'
+                service === 'amazon' ? 'bg-accent text-on-accent shadow-2xs' : 'text-fg-2'
               }`}
             >
               Amazon Ads/SC
@@ -275,7 +275,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               type="button"
               onClick={() => setService('sellerflex')}
               className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
-                service === 'sellerflex' ? 'bg-teal-600 text-white shadow-2xs' : 'text-slate-700'
+                service === 'sellerflex' ? 'bg-accent text-on-accent shadow-2xs' : 'text-fg-2'
               }`}
             >
               Seller Flex
@@ -284,7 +284,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               type="button"
               onClick={() => setService('amazon_df')}
               className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
-                service === 'amazon_df' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-700'
+                service === 'amazon_df' ? 'bg-accent text-on-accent shadow-2xs' : 'text-fg-2'
               }`}
             >
               Amazon DF
@@ -293,7 +293,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               type="button"
               onClick={() => setService('firstcry')}
               className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
-                service === 'firstcry' ? 'bg-pink-600 text-white shadow-2xs' : 'text-slate-700'
+                service === 'firstcry' ? 'bg-pink-600 text-white shadow-2xs' : 'text-fg-2'
               }`}
             >
               FirstCry
@@ -302,7 +302,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               type="button"
               onClick={() => setService('flipkart')}
               className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
-                service === 'flipkart' ? 'bg-amber-600 text-white shadow-2xs' : 'text-slate-700'
+                service === 'flipkart' ? 'bg-warning text-on-accent shadow-2xs' : 'text-fg-2'
               }`}
             >
               Flipkart
@@ -311,14 +311,14 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               type="button"
               onClick={() => setService('omsguru')}
               className={`py-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
-                service === 'omsguru' ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-700'
+                service === 'omsguru' ? 'bg-accent text-on-accent shadow-2xs' : 'text-fg-2'
               }`}
             >
               OMSGuru
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+          <div className="grid grid-cols-2 gap-1.5 bg-subtle p-1 rounded-xl text-xs font-semibold">
             <button
               type="button"
               onClick={() => {
@@ -327,10 +327,10 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 setStatusMsg(null);
               }}
               className={`py-2 px-2 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                mode === 'cloud' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                mode === 'cloud' ? 'bg-card text-fg shadow-2xs' : 'text-fg-2'
               }`}
             >
-              <Cloud className="w-3.5 h-3.5 text-blue-600" />
+              <Cloud className="w-3.5 h-3.5 text-accent-text" />
               Cloud Browser (Phone / Web)
             </button>
             <button
@@ -341,10 +341,10 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 setStatusMsg(null);
               }}
               className={`py-2 px-2 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                mode === 'cookie' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                mode === 'cookie' ? 'bg-card text-fg shadow-2xs' : 'text-fg-2'
               }`}
             >
-              <ClipboardPaste className="w-3.5 h-3.5 text-orange-600" />
+              <ClipboardPaste className="w-3.5 h-3.5 text-accent-text" />
               Cookie Paste (Instant &lt;5s)
             </button>
           </div>
@@ -352,17 +352,17 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
 
         <div className="p-4 space-y-3 overflow-y-auto text-xs">
           {reloginLink?.active && reloginLink.vncUrl ? (
-            <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 space-y-2">
+            <div className="rounded-xl border border-success/45 bg-success-soft p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-emerald-900 flex items-center gap-1.5">
-                  <KeyRound className="w-4 h-4 text-emerald-600" />
+                <span className="font-bold text-success flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-success" />
                   Remote Login Screen Ready!
                 </span>
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-200/80 text-emerald-900">
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-200/80 text-success">
                   4-min window
                 </span>
               </div>
-              <p className="text-[11px] text-emerald-800">
+              <p className="text-[11px] text-success">
                 Owner-only private session ready
                 {reloginLink.vncPass ? ` · Code: ${reloginLink.vncPass}` : ''}.
               </p>
@@ -370,25 +370,25 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 href={reloginLink.vncUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2 shadow-xs"
+                className="w-full py-2.5 px-3 rounded-lg bg-success hover:bg-success/90 text-on-accent font-bold flex items-center justify-center gap-2 shadow-xs"
               >
                 <ExternalLink className="w-4 h-4" />
                 Open Remote Login Screen (Phone / Web)
               </a>
             </div>
           ) : activeWaitingLog ? (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-[11px] text-emerald-800">
+            <div className="rounded-xl border border-success/35 bg-success-soft px-3 py-2 text-[11px] text-success">
               Cloud login browser is starting — fetching your owner-only link...
             </div>
           ) : null}
 
           {mode === 'cloud' ? (
             <div className="space-y-3">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-slate-700">
-                <div className="font-semibold text-slate-900">
+              <div className="rounded-xl border border-line bg-subtle p-3 space-y-1.5 text-fg-2">
+                <div className="font-semibold text-fg">
                   Zero-Extension Method (Works on Phone &amp; Desktop Web)
                 </div>
-                <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
+                <ol className="list-decimal list-inside space-y-1 text-[11px] text-fg-2">
                   <li>Tap <strong>Start 4-Min Cloud Login</strong> below (boots cached Chrome in ~15–25s).</li>
                   <li>A green <strong>Open Remote Login Screen</strong> button pops up automatically.</li>
                   <li>Sign in with your {service === 'omsguru' ? 'OMSGuru' : service === 'sellerflex' ? 'Seller Flex (QNMP)' : 'Amazon'} credentials (click page &amp; type on Web, or use top bar on Phone) — cookies auto-save!</li>
@@ -399,7 +399,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 type="button"
                 disabled={busy || Boolean(bootingSince)}
                 onClick={handleStartCloudRelogin}
-                className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-2.5 px-4 rounded-xl bg-accent hover:bg-accent/90 disabled:opacity-60 text-on-accent font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
                 {busy || bootingSince ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -414,7 +414,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
               </button>
 
               {needsVercelSetup && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2 text-[11px] text-amber-900">
+                <div className="rounded-xl border border-warning/35 bg-warning-soft p-3 space-y-2 text-[11px] text-warning">
                   <div className="font-semibold">
                     Quick Mobile Fallback (Zero Vercel Config Needed):
                   </div>
@@ -425,7 +425,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                     href={GITHUB_RELOGIN_WORKFLOW_URL}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-warning text-on-accent font-semibold"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     Open GitHub Phone Re-Login Workflow
@@ -435,11 +435,11 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-slate-700">
-                <div className="font-semibold text-slate-900">
+              <div className="rounded-xl border border-line bg-subtle p-3 space-y-1.5 text-fg-2">
+                <div className="font-semibold text-fg">
                   Instant Browser Paste (Zero Cloud Wait — Desktop Web &amp; Mobile)
                 </div>
-                <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600">
+                <ol className="list-decimal list-inside space-y-1 text-[11px] text-fg-2">
                   <li>
                     Use <strong>Chrome / Edge Desktop</strong> or <strong>Mises / Orion Mobile</strong> with the free <strong>Cookie-Editor</strong> extension.
                   </li>
@@ -461,14 +461,14 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                     ? 'Paste Cookie-Editor JSON from client.omsguru.com'
                     : 'Paste Cookie-Editor JSON here: [{"name":"at-acbin",...}]'
                 }
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-[11px] font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-400"
+                className="w-full rounded-xl border border-line-strong px-3 py-2 text-[11px] font-mono text-fg focus:outline-none focus:ring-2 focus:ring-orange-400"
               />
 
               <button
                 type="button"
                 disabled={busy}
                 onClick={handleUploadCookies}
-                className="w-full py-2.5 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white font-bold flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-2.5 px-4 rounded-xl bg-accent hover:bg-orange-700 disabled:opacity-60 text-on-accent font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
                 {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
                 {busy ? 'Saving Cookies...' : 'Save Session & Trigger Bots'}
@@ -477,15 +477,15 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
           )}
 
           {statusMsg && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-800 flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <div className="rounded-xl border border-success/35 bg-success-soft px-3 py-2 text-[11px] text-success flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-success shrink-0 mt-0.5" />
               <span>{statusMsg}</span>
             </div>
           )}
 
           {errorMsg && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="rounded-xl border border-danger/35 bg-danger-soft px-3 py-2 text-[11px] text-danger flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
           )}

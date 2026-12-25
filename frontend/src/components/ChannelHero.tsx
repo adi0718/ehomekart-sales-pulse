@@ -35,7 +35,7 @@ export function DeltaBadge({
     return (
       <span
         title={`${titlePrefix}: ₹0`}
-        className="inline-flex items-center gap-0.5 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-mono-num shrink-0"
+        className="inline-flex items-center gap-0.5 text-[11px] font-bold px-2 py-0.5 rounded-full bg-success-soft text-success font-mono-num shrink-0"
       >
         NEW{suffix ? ` ${suffix}` : ''}
       </span>
@@ -48,7 +48,7 @@ export function DeltaBadge({
     <span
       title={`${titlePrefix}: ${formatINR(previous)}`}
       className={`inline-flex items-center gap-0.5 text-[11px] font-bold px-2 py-0.5 rounded-full font-mono-num shrink-0 ${
-        isUp ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+        isUp ? 'bg-success-soft text-success' : 'bg-danger-soft text-danger'
       }`}
     >
       <Icon className="w-3 h-3 shrink-0" />
@@ -305,11 +305,11 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
   const hasFilter = selectedChannel !== 'ALL' || selectedBrand !== 'ALL';
 
   return (
-    <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs">
+    <section className="bg-card rounded-2xl border border-line p-4 sm:p-5 shadow-xs">
       {/* Top Hero Headline + View By Toggle + Highlighted Yesterday Pill */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
             {activeChStat
               ? `${activeChStat.label} · ${isProfitHero ? 'Approx Profit' : 'Gross Sales'}`
               : activeBrStat
@@ -321,7 +321,7 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
           <div className="mt-1 flex flex-wrap items-center gap-2.5">
             <span
               className={`font-mono-num text-3xl sm:text-5xl font-extrabold tracking-tight leading-none ${
-                isProfitHero ? 'text-emerald-700' : 'text-slate-900'
+                isProfitHero ? 'text-success' : 'text-fg'
               }`}
             >
               {formatINR(displayMetric)}
@@ -332,14 +332,14 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
               titlePrefix={comparisonLabel}
             />
             {hasPrevData && displayPrevMetric !== null && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 font-mono-num">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-subtle border border-line px-2.5 py-1 text-xs font-semibold text-fg-2 font-mono-num">
                 {comparisonLabel === 'vs yest' ? 'Yesterday' : 'Previous'}: {formatINR(displayPrevMetric)}
                 {displayPrevOrders !== null ? ` · ${displayPrevOrders} ord` : ''}
               </span>
             )}
           </div>
-          <p className="mt-1.5 text-xs sm:text-sm font-medium text-slate-600">
-            <span className="font-mono-num font-bold text-slate-800">
+          <p className="mt-1.5 text-xs sm:text-sm font-medium text-fg-2">
+            <span className="font-mono-num font-bold text-fg">
               {displayOrders.toLocaleString('en-IN')} orders
             </span>{' '}
             {isProfitHero
@@ -358,7 +358,7 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                 onSelectChannel('ALL');
                 onSelectBrand('ALL');
               }}
-              className="inline-flex items-center gap-1.5 min-h-[34px] rounded-full bg-blue-50 border border-blue-200 text-blue-700 px-3 py-1 text-xs font-semibold hover:bg-blue-100 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 min-h-[34px] rounded-full bg-accent-soft border border-accent/35 text-accent-text px-3 py-1 text-xs font-semibold hover:bg-accent-soft cursor-pointer transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Reset
@@ -367,14 +367,14 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
 
           {/* Metric Toggle: Sales | Profit (Owner only) */}
           {showProfit && (
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+            <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line">
               <button
                 type="button"
                 onClick={() => setHeroMetric('sales')}
                 className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                   heroMetric === 'sales'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
                 Sales ₹
@@ -384,8 +384,8 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                 onClick={() => setHeroMetric('profit')}
                 className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                   heroMetric === 'profit'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-success text-on-accent shadow-xs'
+                    : 'text-fg-2 hover:text-fg'
                 }`}
               >
                 Profit ₹
@@ -394,14 +394,14 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
           )}
 
           {/* View By Channel | Brand Toggle */}
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+          <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line">
             <button
               type="button"
               onClick={() => setViewBy('channel')}
               className={`min-h-[32px] px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                 viewBy === 'channel'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                  : 'text-fg-2 hover:text-fg'
               }`}
             >
               By Channel
@@ -411,8 +411,8 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
               onClick={() => setViewBy('brand')}
               className={`min-h-[32px] px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                 viewBy === 'brand'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                  : 'text-fg-2 hover:text-fg'
               }`}
             >
               By Brand
@@ -423,13 +423,13 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
 
       {viewBy === 'channel' ? (
         channelStats.length === 0 ? (
-          <div className="h-28 flex items-center justify-center text-sm text-slate-400">
+          <div className="h-28 flex items-center justify-center text-sm text-fg-muted">
             No orders match the current date or brand filter.
           </div>
         ) : (
           <>
             <div
-              className="mt-4 flex h-3.5 w-full gap-0.5 overflow-hidden rounded-full bg-slate-100"
+              className="mt-4 flex h-3.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle"
               role="img"
               aria-label="Revenue share by channel"
             >
@@ -464,25 +464,25 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                       borderLeftColor: ch.color,
                       backgroundColor: isSelected ? `${ch.color}10` : undefined,
                     }}
-                    className={`min-h-[96px] rounded-xl border border-slate-200 border-l-4 p-3 text-left transition-all cursor-pointer active:scale-[0.98] ${
+                    className={`min-h-[96px] rounded-xl border border-line border-l-4 p-3 text-left transition-all cursor-pointer active:scale-[0.98] ${
                       isSelected
-                        ? 'ring-1 ring-blue-500/40 shadow-2xs'
-                        : 'bg-white hover:bg-slate-50/70'
+                        ? 'ring-1 ring-accent/40 shadow-2xs'
+                        : 'bg-card hover:bg-subtle/70'
                     } ${isDimmed ? 'opacity-50 hover:opacity-85' : 'opacity-100'}`}
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="truncate text-xs font-bold text-slate-800">{ch.label}</span>
+                      <span className="truncate text-xs font-bold text-fg">{ch.label}</span>
                       <span className="text-xs font-bold font-mono-num shrink-0" style={{ color: ch.color }}>
                         {ch.sharePct}%
                       </span>
                     </div>
 
-                    <div className="mt-1 font-mono-num text-lg sm:text-xl font-extrabold text-slate-900 leading-tight">
+                    <div className="mt-1 font-mono-num text-lg sm:text-xl font-extrabold text-fg leading-tight">
                       {formatINR(isProfitHero ? ch.profit : ch.sales)}
                     </div>
 
                     <div className="mt-1.5 flex items-center justify-between gap-1 flex-wrap">
-                      <span className="text-xs font-medium text-slate-600 font-mono-num">
+                      <span className="text-xs font-medium text-fg-2 font-mono-num">
                         {ch.count} ord
                       </span>
                       <DeltaBadge
@@ -494,17 +494,17 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
 
                     {showProfit && (
                       <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono-num">
-                        <span className="text-emerald-700 font-bold truncate">
+                        <span className="text-success font-bold truncate">
                           {isProfitHero ? `Sales ${formatINR(ch.sales)}` : `Profit ${formatINR(ch.profit)}`}
                         </span>
-                        <span className="text-emerald-600/90 font-semibold shrink-0">
+                        <span className="text-success font-semibold shrink-0">
                           {ch.sales > 0 ? `${Math.round((ch.profit / ch.sales) * 1000) / 10}%` : '–'}
                         </span>
                       </div>
                     )}
 
                     {hasPrevData && ch.prevSales !== null && (
-                      <div className="mt-1 text-[11px] font-medium text-slate-600 font-mono-num truncate">
+                      <div className="mt-1 text-[11px] font-medium text-fg-2 font-mono-num truncate">
                         {comparisonLabel === 'vs yest' ? 'yest' : 'prev'}{' '}
                         {formatINR(isProfitHero ? (ch.prevProfit || 0) : ch.prevSales)}
                         {ch.prevCount !== null ? ` · ${ch.prevCount} ord` : ''}
@@ -517,14 +517,14 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
           </>
         )
       ) : brandStats.length === 0 ? (
-        <div className="h-28 flex items-center justify-center text-sm text-slate-400">
+        <div className="h-28 flex items-center justify-center text-sm text-fg-muted">
           No orders match the current date or channel filter.
         </div>
       ) : (
         <>
           {/* 100% Proportional Brand Share Bar */}
           <div
-            className="mt-4 flex h-3.5 w-full gap-0.5 overflow-hidden rounded-full bg-slate-100"
+            className="mt-4 flex h-3.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle"
             role="img"
             aria-label="Revenue share by brand"
           >
@@ -560,25 +560,25 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                     borderLeftColor: br.color,
                     backgroundColor: isSelected ? `${br.color}10` : undefined,
                   }}
-                  className={`rounded-xl border border-slate-200 border-l-4 p-3 text-left transition-all cursor-pointer active:scale-[0.99] ${
+                  className={`rounded-xl border border-line border-l-4 p-3 text-left transition-all cursor-pointer active:scale-[0.99] ${
                     isSelected
-                      ? 'ring-1 ring-blue-500/40 shadow-2xs'
-                      : 'bg-white hover:bg-slate-50/70'
+                      ? 'ring-1 ring-accent/40 shadow-2xs'
+                      : 'bg-card hover:bg-subtle/70'
                   } ${isDimmed ? 'opacity-50 hover:opacity-85' : 'opacity-100'}`}
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <span className="truncate text-xs font-bold text-slate-900">{br.name}</span>
+                    <span className="truncate text-xs font-bold text-fg">{br.name}</span>
                     <span className="text-xs font-bold font-mono-num shrink-0" style={{ color: br.color }}>
                       {br.sharePct}%
                     </span>
                   </div>
 
-                  <div className="mt-1 font-mono-num text-lg sm:text-xl font-extrabold text-slate-900 leading-tight">
+                  <div className="mt-1 font-mono-num text-lg sm:text-xl font-extrabold text-fg leading-tight">
                     {formatINR(isProfitHero ? br.profit : br.sales)}
                   </div>
 
                   <div className="mt-1.5 flex items-center justify-between gap-1 flex-wrap">
-                    <span className="text-xs font-medium text-slate-600 font-mono-num">
+                    <span className="text-xs font-medium text-fg-2 font-mono-num">
                       {br.count} ord
                     </span>
                     <DeltaBadge
@@ -590,17 +590,17 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
 
                   {showProfit && (
                     <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono-num">
-                      <span className="text-emerald-700 font-bold truncate">
+                      <span className="text-success font-bold truncate">
                         {isProfitHero ? `Sales ${formatINR(br.sales)}` : `Profit ${formatINR(br.profit)}`}
                       </span>
-                      <span className="text-emerald-600/90 font-semibold shrink-0">
+                      <span className="text-success font-semibold shrink-0">
                         {br.sales > 0 ? `${Math.round((br.profit / br.sales) * 1000) / 10}%` : '–'}
                       </span>
                     </div>
                   )}
 
                   {hasPrevData && br.prevSales !== null && (
-                    <div className="mt-1 text-[11px] font-medium text-slate-600 font-mono-num truncate">
+                    <div className="mt-1 text-[11px] font-medium text-fg-2 font-mono-num truncate">
                       {comparisonLabel === 'vs yest' ? 'yest' : 'prev'}{' '}
                       {formatINR(isProfitHero ? (br.prevProfit || 0) : br.prevSales)}
                       {br.prevCount !== null ? ` · ${br.prevCount} ord` : ''}
@@ -608,8 +608,8 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                   )}
 
                   {/* Mini 4-color Channel Split inside each Brand Card */}
-                  <div className="mt-2.5 pt-2 border-t border-slate-100 space-y-1.5">
-                    <div className="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-slate-100">
+                  <div className="mt-2.5 pt-2 border-t border-line space-y-1.5">
+                    <div className="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle">
                       {CHANNEL_LANES.map((lane) => {
                         const val = isProfitHero ? br.laneProfit[lane.key] || 0 : br.laneSales[lane.key] || 0;
                         const denomLane = isProfitHero ? Math.max(br.profit, 1) : brSalesSafe;
@@ -642,17 +642,17 @@ export const ChannelHero: React.FC<ChannelHeroProps> = ({
                             }}
                             disabled={!rawCh}
                             className={`flex items-center justify-between rounded px-1 py-0.5 text-left transition-colors ${
-                              rawCh ? 'hover:bg-slate-100 cursor-pointer' : 'opacity-45 cursor-default'
+                              rawCh ? 'hover:bg-subtle cursor-pointer' : 'opacity-45 cursor-default'
                             }`}
                           >
-                            <span className="inline-flex items-center gap-1 text-slate-600 font-semibold">
+                            <span className="inline-flex items-center gap-1 text-fg-2 font-semibold">
                               <span
                                 className="w-1.5 h-1.5 rounded-full shrink-0"
                                 style={{ backgroundColor: lane.color }}
                               />
                               {lane.label}
                             </span>
-                            <span className="font-bold text-slate-900">{formatCompactINR(val)}</span>
+                            <span className="font-bold text-fg">{formatCompactINR(val)}</span>
                           </button>
                         );
                       })}

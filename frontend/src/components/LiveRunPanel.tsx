@@ -72,18 +72,18 @@ function statusBadgeStyle(status: string): string {
   switch (status) {
     case 'ok':
     case 'success':
-      return 'bg-emerald-100 text-emerald-800 border-emerald-200';
+      return 'bg-success-soft text-success border-success/35';
     case 'partial':
-      return 'bg-amber-100 text-amber-800 border-amber-200';
+      return 'bg-warning-soft text-warning border-warning/35';
     case 'error':
     case 'failure':
     case 'timed_out':
     case 'cancelled':
-      return 'bg-rose-100 text-rose-800 border-rose-200';
+      return 'bg-danger-soft text-danger border-danger/35';
     case 'running':
-      return 'bg-blue-100 text-blue-800 border-blue-200';
+      return 'bg-accent-soft text-accent-text border-accent/35';
     default:
-      return 'bg-slate-100 text-slate-700 border-slate-200';
+      return 'bg-subtle text-fg-2 border-line';
   }
 }
 
@@ -224,22 +224,22 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-2xl bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl max-h-[88vh] flex flex-col overflow-hidden"
+        className="w-full sm:max-w-2xl bg-card rounded-t-2xl sm:rounded-2xl border border-line shadow-2xl max-h-[88vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50/80">
+        <div className="px-4 py-3.5 border-b border-line flex items-center justify-between gap-3 bg-subtle/80">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-bold text-slate-900 truncate">{title}</h3>
-              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border uppercase ${statusBadgeStyle(status)}`}>
+              <h3 className="text-sm font-bold text-fg truncate">{title}</h3>
+              <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border uppercase ${statusBadgeStyle(status)}`}>
                 {status}
               </span>
               {isOps && (
-                <span className="text-[11px] font-mono text-slate-500">Run #{run!.id}</span>
+                <span className="text-[11px] font-mono text-fg-muted">Run #{run!.id}</span>
               )}
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-muted">
               <span className="inline-flex items-center gap-1">
                 <Cpu className="w-3 h-3" /> {runnerHost}
               </span>
@@ -248,7 +248,7 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
               </span>
               <span className="font-mono-num">Duration {formatDuration(startedAt, finishedAt)}</span>
               {!finishedAt && (
-                <span className="text-blue-700 font-medium">
+                <span className="text-accent-text font-medium">
                   Heartbeat {formatIstTimestamp(heartbeatAt)} IST
                 </span>
               )}
@@ -261,7 +261,7 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
                 href={fallbackRun.html_url}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line bg-card text-[11px] font-semibold text-fg-2 hover:bg-subtle"
               >
                 GH Logs <ExternalLink className="w-3 h-3" />
               </a>
@@ -269,7 +269,7 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 cursor-pointer"
+              className="p-1.5 rounded-lg text-fg-muted hover:text-fg hover:bg-subtle cursor-pointer"
               aria-label="Close Live Run Panel"
             >
               <X className="w-4 h-4" />
@@ -281,10 +281,10 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
         <div className="p-4 space-y-4 overflow-y-auto text-xs">
           {/* Plain-English Failure Callout */}
           {errorText && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-rose-900 flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="rounded-xl border border-danger/35 bg-danger-soft px-3.5 py-2.5 text-danger flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-danger shrink-0 mt-0.5" />
               <div className="min-w-0">
-                <div className="font-bold text-rose-950">Failure Summary</div>
+                <div className="font-bold text-danger">Failure Summary</div>
                 <div className="mt-0.5 text-[11.5px] leading-relaxed break-words">{errorText}</div>
               </div>
             </div>
@@ -308,17 +308,17 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
                       }
                       className={`text-left rounded-lg border px-3 py-2 transition-colors ${
                         isActive
-                          ? 'border-blue-400 bg-blue-50 ring-1 ring-blue-300'
-                          : 'border-slate-200 bg-slate-50/70'
+                          ? 'border-blue-400 bg-accent-soft ring-1 ring-blue-300'
+                          : 'border-line bg-subtle/70'
                       } ${canInspect ? 'cursor-pointer hover:border-blue-300' : 'cursor-default'}`}
                     >
-                      <div className="flex items-center justify-between gap-1 text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                      <div className="flex items-center justify-between gap-1 text-[11px] uppercase tracking-wider text-fg-muted font-semibold">
                         <span>{m.label}</span>
                         {canInspect && (
-                          <span className="text-[9px] text-blue-600 normal-case font-medium">View</span>
+                          <span className="text-[11px] text-accent-text normal-case font-medium">View</span>
                         )}
                       </div>
-                      <div className="mt-0.5 text-sm font-bold text-slate-900 font-mono-num truncate">
+                      <div className="mt-0.5 text-sm font-bold text-fg font-mono-num truncate">
                         {m.value}
                       </div>
                     </button>
@@ -335,21 +335,21 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
                     ? matchedOrders.filter((o) => !['new', 'pending', 'cancelled'].includes((o.order_status || '').toLowerCase()))
                     : matchedOrders;
                 return (
-                  <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3 space-y-2">
+                  <div className="rounded-xl border border-accent/35 bg-accent-soft p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-blue-950">
+                      <span className="text-[11px] font-bold text-accent-text">
                         {selectedMetric.label}: {selectedMetric.value} — Matched Orders ({filtered.length})
                       </span>
                       <button
                         type="button"
                         onClick={() => setSelectedMetric(null)}
-                        className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                        className="text-[11px] font-semibold text-accent-text hover:underline cursor-pointer"
                       >
                         Close
                       </button>
                     </div>
                     {filtered.length === 0 ? (
-                      <div className="text-[11px] text-slate-600">
+                      <div className="text-[11px] text-fg-2">
                         No order records matched this run&apos;s window in loaded orders yet. (Future runs record exact <code>order_ids</code> automatically.)
                       </div>
                     ) : (
@@ -359,12 +359,12 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
                           return (
                             <div
                               key={o.channel_sub_order_id}
-                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[11px] space-y-0.5"
+                              className="rounded-lg border border-line bg-card px-2.5 py-2 text-[11px] space-y-0.5"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-mono-num font-bold text-slate-900">{oid}</span>
+                                <span className="font-mono-num font-bold text-fg">{oid}</span>
                                 <div className="flex items-center gap-1.5">
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-semibold">
+                                  <span className="px-1.5 py-0.5 rounded bg-success-soft text-success border border-success/35 text-[11px] font-semibold">
                                     {o.order_status}
                                   </span>
                                   <button
@@ -374,16 +374,16 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
                                       setCopiedId(oid);
                                       window.setTimeout(() => setCopiedId(null), 1200);
                                     }}
-                                    className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-700 cursor-pointer"
+                                    className="px-1.5 py-0.5 rounded border border-line bg-subtle text-[11px] font-semibold text-fg-2 cursor-pointer"
                                   >
                                     {copiedId === oid ? 'Copied' : 'Copy'}
                                   </button>
                                 </div>
                               </div>
-                              <div className="text-slate-700">
+                              <div className="text-fg-2">
                                 SKU: <b className="font-mono-num">{o.product_sku_code || o.listing_sku_code || '—'}</b> · Qty <b>{o.qty}</b> · ₹{Number(o.total || 0).toLocaleString('en-IN')}
                               </div>
-                              <div className="text-[10px] font-mono-num text-slate-500 flex flex-wrap gap-x-2">
+                              <div className="text-[11px] font-mono-num text-fg-muted flex flex-wrap gap-x-2">
                                 {o.invoice_number && <span>Inv: {o.invoice_number}</span>}
                                 {o.shipment_tracker && <span>· AWB: {o.shipment_tracker}</span>}
                                 {o.sla_date && <span>· SLA: {formatIstTimestamp(o.sla_date)}</span>}
@@ -401,41 +401,41 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
           )}
 
           {/* Step Timeline */}
-          <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2.5">
+          <div className="rounded-xl border border-line bg-card p-3.5">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-fg-muted mb-2.5">
               Step Timeline (IST)
             </div>
             {timelineRows.length === 0 ? (
-              <div className="text-slate-400 text-[11px]">Waiting for first step update...</div>
+              <div className="text-fg-muted text-[11px]">Waiting for first step update...</div>
             ) : (
               <div className="space-y-2">
                 {timelineRows.map((row, idx) => (
                   <div key={`${row.label}-${idx}`} className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 min-w-0">
                       {row.state === 'done' ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
                       ) : row.state === 'active' ? (
-                        <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+                        <Loader2 className="w-4 h-4 text-accent-text animate-spin shrink-0" />
                       ) : row.state === 'error' ? (
-                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                        <AlertTriangle className="w-4 h-4 text-danger shrink-0" />
                       ) : (
-                        <span className="w-4 h-4 rounded-full border-2 border-slate-300 inline-block shrink-0" />
+                        <span className="w-4 h-4 rounded-full border-2 border-line-strong inline-block shrink-0" />
                       )}
                       <span
                         className={`truncate ${
                           row.state === 'active'
-                            ? 'font-bold text-blue-900'
+                            ? 'font-bold text-accent-text'
                             : row.state === 'error'
-                            ? 'font-bold text-rose-800'
+                            ? 'font-bold text-danger'
                             : row.state === 'done'
-                            ? 'font-medium text-slate-800'
-                            : 'text-slate-400'
+                            ? 'font-medium text-fg'
+                            : 'text-fg-muted'
                         }`}
                       >
                         {row.label}
                       </span>
                     </div>
-                    <span className="font-mono-num text-[11px] text-slate-500 shrink-0">
+                    <span className="font-mono-num text-[11px] text-fg-muted shrink-0">
                       {row.ts ? formatIstTimestamp(row.ts) : '—'}
                     </span>
                   </div>
@@ -446,26 +446,26 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
 
           {/* Saved Drive Folder & Filenames */}
           {(driveFolder || emittedFiles.length > 0 || rawFiles.length > 0) && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                <FolderOpen className="w-3.5 h-3.5 text-amber-600" />
+            <div className="rounded-xl border border-line bg-subtle/70 p-3.5 space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-fg-2">
+                <FolderOpen className="w-3.5 h-3.5 text-warning" />
                 Saved Drive Documents
               </div>
               {driveFolder && (
-                <div className="text-[11px] font-mono text-slate-700 break-all bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                <div className="text-[11px] font-mono text-fg-2 break-all bg-card border border-line rounded-lg px-2.5 py-1.5">
                   {driveFolder}
                 </div>
               )}
               {emittedFiles.length > 0 && (
                 <div>
-                  <div className="text-[10px] font-bold text-emerald-700 uppercase mb-1">
+                  <div className="text-[11px] font-bold text-success uppercase mb-1">
                     TO_PRINT Delta Packets ({emittedFiles.length})
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {emittedFiles.map((fn) => (
                       <span
                         key={fn}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-mono"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-success-soft text-success border border-success/35 text-[11px] font-mono"
                       >
                         <FileText className="w-3 h-3 shrink-0" />
                         {fn}
@@ -476,16 +476,16 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
               )}
               {rawFiles.length > 0 && (
                 <div>
-                  <div className="text-[10px] font-bold text-slate-500 uppercase mb-1">
+                  <div className="text-[11px] font-bold text-fg-muted uppercase mb-1">
                     Raw / Batch Files ({rawFiles.length})
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {rawFiles.map((fn) => (
                       <span
                         key={fn}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white text-slate-700 border border-slate-200 text-[11px] font-mono"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card text-fg-2 border border-line text-[11px] font-mono"
                       >
-                        <FileText className="w-3 h-3 shrink-0 text-slate-400" />
+                        <FileText className="w-3 h-3 shrink-0 text-fg-muted" />
                         {fn}
                       </span>
                     ))}
@@ -498,11 +498,11 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
           {/* Log Tail */}
           {logTail && (
             <div className="rounded-xl border border-slate-800 bg-slate-950 text-slate-100 p-3">
-              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-fg-muted mb-2">
                 <Terminal className="w-3.5 h-3.5" />
                 Last 40 Log Lines
               </div>
-              <pre className="text-[10.5px] leading-relaxed font-mono whitespace-pre-wrap break-words max-h-56 overflow-y-auto text-slate-200">
+              <pre className="text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-words max-h-56 overflow-y-auto text-slate-200">
                 {logTail}
               </pre>
             </div>

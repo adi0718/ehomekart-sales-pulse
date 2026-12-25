@@ -12,7 +12,7 @@ import {
 import { parseOmsFile, SEEDED_SKUS } from './lib/omsParser';
 import { isCancelledOrReturned } from './lib/formatters';
 import { AuthGate } from './components/AuthGate';
-import { TopHeader, type DashboardTheme } from './components/TopHeader';
+import { TopHeader, normalizeDashboardTheme, type DashboardTheme } from './components/TopHeader';
 import { ChannelHero } from './components/ChannelHero';
 import { KpiRow } from './components/KpiRow';
 import { AnalyticsRow } from './components/AnalyticsRow';
@@ -72,14 +72,9 @@ export function App() {
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [unmappedOnly, setUnmappedOnly] = useState(false);
   const [statusMode, setStatusMode] = useState<StatusFilterMode>('active');
-  const [theme, setTheme] = useState<DashboardTheme>(() => {
-    const saved = localStorage.getItem('ehomekart_theme');
-    if (saved === 'ivory' || saved === 'clay' || saved === 'olive' || saved === 'espresso') {
-      return saved;
-    }
-    if (saved === 'midnight') return 'espresso';
-    return 'ivory';
-  });
+  const [theme, setTheme] = useState<DashboardTheme>(() =>
+    normalizeDashboardTheme(localStorage.getItem('ehomekart_theme'))
+  );
   const [editingSku, setEditingSku] = useState<SkuCatalogItem | null>(null);
   const [phoneLoginOpen, setPhoneLoginOpen] = useState(false);
   const [phoneLoginService, setPhoneLoginService] = useState<PortalReloginTarget>('amazon');
@@ -687,7 +682,7 @@ export function App() {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-xs text-slate-500">
+      <div className="min-h-screen flex items-center justify-center text-xs text-fg-muted">
         Initializing eHomeKart Sales Pulse...
       </div>
     );
@@ -746,7 +741,7 @@ export function App() {
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-3 space-y-3">
         {errorBanner && (
-          <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl px-4 py-2.5 flex items-center justify-between">
+          <div className="bg-danger-soft border border-danger/35 text-danger text-xs rounded-xl px-4 py-2.5 flex items-center justify-between">
             <span>{errorBanner}</span>
             <button
               type="button"
@@ -759,7 +754,7 @@ export function App() {
         )}
 
         {activeTab === 'sales' && (amazonSessionNeedsRefresh || omsSessionNeedsRefresh || activeWaitingLoginLog) && (
-          <div className="bg-amber-50 border border-amber-300 text-amber-900 text-xs rounded-xl px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-warning-soft border border-warning/45 text-warning text-xs rounded-xl px-4 py-2 flex flex-wrap items-center justify-between gap-2">
             <span>
               {activeWaitingLoginLog
                 ? 'Cloud Login browser is ready — tap to finish signing in on your phone.'
@@ -770,7 +765,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setPhoneLoginOpen(true)}
-              className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+              className="px-3 py-1 rounded-lg bg-warning hover:bg-amber-700 text-on-accent font-bold cursor-pointer"
             >
               {activeWaitingLoginLog ? 'Open Login Link' : 'Re-Login (Phone / Web)'}
             </button>

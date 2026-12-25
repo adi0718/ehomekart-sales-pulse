@@ -19,15 +19,15 @@ interface OrdersNeedsAttentionProps {
 }
 
 const KIND_META: Record<string, { label: string; cls: string }> = {
-  stuck_new: { label: 'Stuck New Order', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
-  hazmat_unavailable: { label: 'Hazmat / Disabled', cls: 'bg-orange-100 text-orange-800 border-orange-200' },
-  session_expired: { label: 'Session Expired', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
-  missed_slot: { label: 'Missed Slot', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
-  label_mismatch: { label: 'Label Mismatch', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
+  stuck_new: { label: 'Stuck New Order', cls: 'bg-warning-soft text-warning border-warning/35' },
+  hazmat_unavailable: { label: 'Hazmat / Disabled', cls: 'bg-accent-soft text-accent-text border-accent/35' },
+  session_expired: { label: 'Session Expired', cls: 'bg-danger-soft text-danger border-danger/35' },
+  missed_slot: { label: 'Missed Slot', cls: 'bg-danger-soft text-danger border-danger/35' },
+  label_mismatch: { label: 'Label Mismatch', cls: 'bg-danger-soft text-danger border-danger/35' },
   portal_oms_mismatch: { label: 'Portal Truth Mismatch', cls: 'bg-fuchsia-100 text-fuchsia-900 border-fuchsia-300' },
-  dispatch_pending: { label: 'Dispatch Pending', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
-  pack_failed: { label: 'Pack Failed', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
-  worker_error: { label: 'Worker Timeout / Error', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
+  dispatch_pending: { label: 'Dispatch Pending', cls: 'bg-warning-soft text-warning border-warning/35' },
+  pack_failed: { label: 'Pack Failed', cls: 'bg-danger-soft text-danger border-danger/35' },
+  worker_error: { label: 'Worker Timeout / Error', cls: 'bg-danger-soft text-danger border-danger/35' },
 };
 
 function getDoNotShipIds(item: OpsAttentionItem): string[] {
@@ -135,13 +135,13 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
   return (
     <div className="space-y-2.5">
       {doNotPackItems.length > 0 && (
-        <section className="rounded-xl border-2 border-rose-500 bg-rose-100/90 p-3.5 shadow-sm space-y-2">
+        <section className="rounded-xl border-2 border-danger bg-danger-soft p-3.5 shadow-sm space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-extrabold text-rose-950 uppercase tracking-wide flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+            <h2 className="text-xs font-extrabold text-danger uppercase tracking-wide flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-danger shrink-0" />
               DO NOT PACK — Hold These Orders ({doNotPackItems.length})
             </h2>
-            <span className="text-[11px] text-rose-800 font-semibold">
+            <span className="text-[11px] text-danger font-semibold">
               Stays visible until manually marked handled
             </span>
           </div>
@@ -151,13 +151,13 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
             return (
               <div
                 key={item.id}
-                className="rounded-lg border border-rose-400 bg-white px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                className="rounded-lg border border-danger/55 bg-card px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
               >
                 <div className="min-w-0 space-y-1">
-                  <div className="font-extrabold text-rose-800 font-mono break-all">
+                  <div className="font-extrabold text-danger font-mono break-all">
                     DO NOT PACK {dns.join(', ')}
                   </div>
-                  <p className="text-[11.5px] text-slate-800 break-words">{item.summary}</p>
+                  <p className="text-[11.5px] text-fg break-words">{item.summary}</p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
@@ -169,7 +169,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                         // ignore clipboard errors
                       }
                     }}
-                    className="min-h-[30px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                    className="min-h-[30px] px-2.5 py-1 rounded-md border border-line-strong bg-card hover:bg-subtle text-fg-2 text-[11px] font-semibold cursor-pointer"
                   >
                     Copy
                   </button>
@@ -177,7 +177,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                     type="button"
                     disabled={isBusy}
                     onClick={() => onAction(item.id, 'mark_handled')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-danger hover:bg-danger/90 text-on-accent text-[11px] font-bold cursor-pointer disabled:opacity-50"
                   >
                     <Check className="w-3 h-3" />
                     Mark Handled
@@ -190,26 +190,26 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
       )}
 
       {retryingItems.length > 0 && (
-        <section className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 shadow-2xs space-y-1.5">
+        <section className="rounded-xl border border-accent/35 bg-accent-soft p-3 shadow-2xs space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xs font-bold text-blue-950 uppercase tracking-wide flex items-center gap-1.5">
-              <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />
+            <h2 className="text-xs font-bold text-accent-text uppercase tracking-wide flex items-center gap-1.5">
+              <Loader2 className="w-3.5 h-3.5 text-accent-text animate-spin shrink-0" />
               Retrying Automatically ({retryingItems.length})
             </h2>
-            <span className="text-[11px] text-blue-700 font-medium">
+            <span className="text-[11px] text-accent-text font-medium">
               OMSGuru not packing / checking automatically — no action needed
             </span>
           </div>
           {retryingItems.map((item) => (
             <div
               key={item.id}
-              className="rounded-lg border border-blue-200/80 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+              className="rounded-lg border border-blue-200/80 bg-card px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
             >
-              <span className="text-slate-800 whitespace-pre-line break-words">
-                <strong className="uppercase text-blue-700 mr-1.5">{item.channel || item.kind}</strong>
+              <span className="text-fg whitespace-pre-line break-words">
+                <strong className="uppercase text-accent-text mr-1.5">{item.channel || item.kind}</strong>
                 {item.summary}
               </span>
-              <span className="text-[10px] font-mono-num text-slate-400">
+              <span className="text-[11px] font-mono-num text-fg-muted">
                 {formatIstTime(item.created_at)}
               </span>
             </div>
@@ -218,13 +218,13 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
       )}
 
       {partialItems.length > 0 && (
-        <section className="rounded-xl border border-amber-300 bg-amber-50/75 p-3 shadow-2xs space-y-2">
+        <section className="rounded-xl border border-warning/45 bg-warning-soft p-3 shadow-2xs space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xs font-bold text-amber-950 uppercase tracking-wide flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <h2 className="text-xs font-bold text-warning uppercase tracking-wide flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-warning shrink-0" />
               Partial — Waiting ({partialItems.length})
             </h2>
-            <span className="text-[11px] text-amber-800 font-medium">
+            <span className="text-[11px] text-warning font-medium">
               Some docs ready; remaining orders need checking
             </span>
           </div>
@@ -237,30 +237,30 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
             return (
               <div
                 key={item.id}
-                className="rounded-lg border border-amber-200 bg-white px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                className="rounded-lg border border-warning/35 bg-card px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
               >
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">
+                    <span className="px-1.5 py-0.5 rounded bg-warning-soft text-warning text-[11px] font-bold uppercase">
                       {item.channel || item.kind}
                     </span>
                     {exp > 0 && (
-                      <span className="text-[11px] font-semibold text-amber-900">
+                      <span className="text-[11px] font-semibold text-warning">
                         {lbl} ready · {miss} waiting
                       </span>
                     )}
-                    <span className="text-[10px] font-mono-num text-slate-400">
+                    <span className="text-[11px] font-mono-num text-fg-muted">
                       {formatIstTime(item.created_at)}
                     </span>
                   </div>
-                  <p className="text-[11.5px] text-slate-800 break-words">{item.summary}</p>
+                  <p className="text-[11.5px] text-fg break-words">{item.summary}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     disabled={isBusy}
                     onClick={() => onAction(item.id, 'retry')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-warning hover:bg-amber-700 text-on-accent text-[11px] font-bold cursor-pointer disabled:opacity-50"
                   >
                     {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
                     Retry
@@ -269,9 +269,9 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                     type="button"
                     disabled={isBusy}
                     onClick={() => onAction(item.id, 'mark_handled')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line bg-card hover:bg-subtle text-fg-2 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    <Check className="w-3 h-3 text-emerald-600" />
+                    <Check className="w-3 h-3 text-success" />
                     Mark Handled
                   </button>
                 </div>
@@ -282,13 +282,13 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
       )}
 
       {openRedItems.length > 0 && (
-        <section className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 shadow-2xs space-y-2.5">
+        <section className="rounded-xl border border-danger/35 bg-danger-soft p-3.5 shadow-2xs space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-bold text-rose-950 uppercase tracking-wide flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <h2 className="text-xs font-bold text-danger uppercase tracking-wide flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-danger shrink-0" />
               Needs Attention ({openRedItems.length})
             </h2>
-            <span className="text-[11px] text-rose-700 font-medium">
+            <span className="text-[11px] text-danger font-medium">
               Quarantined / operator action required
             </span>
           </div>
@@ -297,7 +297,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
             {openRedItems.map((item) => {
           const meta = KIND_META[item.kind] || {
             label: item.kind,
-            cls: 'bg-slate-100 text-slate-800 border-slate-200',
+            cls: 'bg-subtle text-fg border-line',
           };
           const isBusy = busyId === item.id;
           const omsUrl = getOmsUrl(item);
@@ -306,38 +306,38 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
           return (
             <div
               key={item.id}
-              className="rounded-lg border border-rose-200/80 bg-white px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+              className="rounded-lg border border-rose-200/80 bg-card px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
             >
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.cls}`}>
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${meta.cls}`}>
                     {meta.label}
                   </span>
                   {item.channel && (
-                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold uppercase">
+                    <span className="px-1.5 py-0.5 rounded bg-subtle text-fg-2 text-[11px] font-semibold uppercase">
                       {item.channel}
                     </span>
                   )}
                   {item.batch_id && (
-                    <span className="text-[11px] font-mono text-slate-700 font-semibold">
+                    <span className="text-[11px] font-mono text-fg-2 font-semibold">
                       Batch: {item.batch_id}
                     </span>
                   )}
                   {item.shipment_id && (
-                    <span className="text-[11px] font-mono text-slate-600">
+                    <span className="text-[11px] font-mono text-fg-2">
                       SID: {item.shipment_id}
                     </span>
                   )}
                   {item.order_id && (
-                    <span className="text-[11px] font-mono text-slate-600">
+                    <span className="text-[11px] font-mono text-fg-2">
                       Order: {item.order_id}
                     </span>
                   )}
-                  <span className="text-[10px] font-mono-num text-slate-400">
+                  <span className="text-[11px] font-mono-num text-fg-muted">
                     {formatIstTime(item.created_at)}
                   </span>
                 </div>
-                <p className="text-[11.5px] text-slate-800 whitespace-pre-line break-words leading-snug">
+                <p className="text-[11.5px] text-fg whitespace-pre-line break-words leading-snug">
                   {item.summary}
                 </p>
               </div>
@@ -352,7 +352,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                       // ignore clipboard errors on restricted contexts
                     }
                   }}
-                  className="min-h-[30px] px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                  className="min-h-[30px] px-2.5 py-1 rounded-md border border-line-strong bg-card hover:bg-subtle text-fg-2 text-[11px] font-semibold cursor-pointer"
                   title="Copy alert details & picklist IDs"
                 >
                   Copy
@@ -361,7 +361,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                   <button
                     type="button"
                     onClick={() => onRelogin(mapChannelToRelogin(item.channel, item.summary))}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-danger hover:bg-danger/90 text-on-accent text-[11px] font-bold cursor-pointer"
                   >
                     <KeyRound className="w-3 h-3" />
                     Re-login
@@ -371,7 +371,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                     type="button"
                     disabled={isBusy}
                     onClick={() => onAction(item.id, 'retry')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-accent hover:bg-accent/90 text-on-accent text-[11px] font-bold cursor-pointer disabled:opacity-50"
                   >
                     {isBusy ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
@@ -387,7 +387,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                     href={omsUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line bg-subtle hover:bg-subtle text-fg-2 text-[11px] font-semibold"
                   >
                     OMSGuru <ExternalLink className="w-3 h-3" />
                   </a>
@@ -397,9 +397,9 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                   type="button"
                   disabled={isBusy}
                   onClick={() => onAction(item.id, 'mark_handled')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line bg-card hover:bg-subtle text-fg-2 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  <Check className="w-3 h-3 text-emerald-600" />
+                  <Check className="w-3 h-3 text-success" />
                   Mark Handled
                 </button>
               </div>
@@ -411,20 +411,20 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
       )}
 
       {autoResolvedRecent.length > 0 && (
-        <section className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 shadow-2xs space-y-1.5">
+        <section className="rounded-xl border border-success/35 bg-success-soft p-3 shadow-2xs space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xs font-bold text-emerald-950 uppercase tracking-wide flex items-center gap-1.5">
-              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <h2 className="text-xs font-bold text-success uppercase tracking-wide flex items-center gap-1.5">
+              <Check className="w-3.5 h-3.5 text-success shrink-0" />
               Fixed Automatically ({autoResolvedRecent.length})
             </h2>
             <div className="flex items-center gap-2">
-              <span className="text-[11px] text-emerald-700 font-medium">
+              <span className="text-[11px] text-success font-medium">
                 Fades after 30 min · saved in history
               </span>
               <button
                 type="button"
                 onClick={() => dismissAutoResolved(autoResolvedRecent.map((i) => i.id))}
-                className="text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 bg-white/80 hover:bg-white border border-emerald-200 rounded-md px-2 py-0.5 cursor-pointer transition-colors"
+                className="text-[11px] font-semibold text-success hover:text-emerald-950 bg-card/90 hover:bg-card border border-success/35 rounded-md px-2 py-0.5 cursor-pointer transition-colors"
               >
                 Dismiss all
               </button>
@@ -438,15 +438,15 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
             return (
               <div
                 key={item.id}
-                className="rounded-lg border border-emerald-200/80 bg-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                className="rounded-lg border border-emerald-200/80 bg-card px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
               >
-                <span className="text-slate-800 break-words">
-                  <strong className="text-emerald-700 mr-1.5">{badge}</strong>
-                  <span className="text-slate-500">
+                <span className="text-fg break-words">
+                  <strong className="text-success mr-1.5">{badge}</strong>
+                  <span className="text-fg-muted">
                     {item.channel?.toUpperCase()} {item.batch_id ? `· ${item.batch_id}` : ''}
                   </span>
                 </span>
-                <span className="text-[10px] font-mono-num text-slate-400">
+                <span className="text-[11px] font-mono-num text-fg-muted">
                   {formatIstTime(item.handled_at || item.created_at)}
                 </span>
               </div>

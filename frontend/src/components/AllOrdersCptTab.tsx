@@ -82,11 +82,11 @@ type SortCol = 'channel' | 'order_id' | 'picklist_id' | 'sku' | 'cpt_at' | 'plat
 type SortDir = 'asc' | 'desc';
 
 const CH_BADGE: Record<string, string> = {
-  FLEX: 'bg-orange-100 text-orange-800 border-orange-200',
-  DF: 'bg-blue-100 text-blue-800 border-blue-200',
-  FC: 'bg-pink-100 text-pink-800 border-pink-200',
-  FK: 'bg-amber-100 text-amber-800 border-amber-200',
-  OTHER: 'bg-slate-100 text-slate-700 border-slate-200',
+  FLEX: 'bg-accent-soft text-accent-text border-accent/35',
+  DF: 'bg-accent-soft text-accent-text border-accent/35',
+  FC: 'bg-danger-soft text-danger border-pink-200',
+  FK: 'bg-warning-soft text-warning border-warning/35',
+  OTHER: 'bg-subtle text-fg-2 border-line',
 };
 
 const PORTAL_URLS: Record<string, string> = {
@@ -625,8 +625,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   const renderSortIcon = (col: SortCol) => {
     if (sortCol !== col) return <ArrowUpDown className="w-3 h-3 opacity-40 inline ml-0.5" />;
     return sortDir === 'asc'
-      ? <ArrowUp className="w-3 h-3 inline ml-0.5 text-amber-600" />
-      : <ArrowDown className="w-3 h-3 inline ml-0.5 text-amber-600" />;
+      ? <ArrowUp className="w-3 h-3 inline ml-0.5 text-warning" />
+      : <ArrowDown className="w-3 h-3 inline ml-0.5 text-warning" />;
   };
 
   const renderOrderRow = (o: CptOrderItem) => {
@@ -639,12 +639,12 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
         key={o.order_id}
         className={
           o.urgent
-            ? 'bg-rose-50/70'
+            ? 'bg-danger-soft'
             : o.warning
-            ? 'bg-amber-50/60'
+            ? 'bg-warning-soft'
             : checked
-            ? 'bg-amber-50/40'
-            : 'hover:bg-slate-50'
+            ? 'bg-warning-soft'
+            : 'hover:bg-subtle'
         }
       >
         <td className="px-2.5 py-2">
@@ -659,7 +659,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           />
         </td>
         <td className="px-2.5 py-2 whitespace-nowrap">
-          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${badge}`}>
+          <span className={`px-1.5 py-0.5 rounded border text-[11px] font-bold ${badge}`}>
             {o.channel}
           </span>
         </td>
@@ -667,27 +667,27 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <button
             type="button"
             onClick={() => setModalOrder(o)}
-            className="font-mono font-semibold text-indigo-700 hover:underline cursor-pointer"
+            className="font-mono font-semibold text-info hover:underline cursor-pointer"
           >
             {o.order_id}
           </button>
           {o.invoice_number && (
-            <span className="ml-1.5 text-[10px] text-slate-400 font-mono">{o.invoice_number}</span>
+            <span className="ml-1.5 text-[11px] text-fg-muted font-mono">{o.invoice_number}</span>
           )}
         </td>
-        <td className="px-2.5 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+        <td className="px-2.5 py-2 font-mono text-[11px] text-fg-2 whitespace-nowrap">
           {o.picklist_id || '—'}
         </td>
-        <td className="px-2.5 py-2 text-slate-700 font-mono-num whitespace-nowrap">
+        <td className="px-2.5 py-2 text-fg-2 font-mono-num whitespace-nowrap">
           <span>{o.sku}</span>
-          <span className="ml-1 text-slate-500">×{o.qty}</span>
+          <span className="ml-1 text-fg-muted">×{o.qty}</span>
           {multiCount > 1 && (
-            <span className="ml-1.5 px-1 py-0.2 rounded bg-purple-100 text-purple-700 border border-purple-200 text-[10px] font-bold">
+            <span className="ml-1.5 px-1 py-0.2 rounded bg-info-soft text-info border border-info/35 text-[11px] font-bold">
               {multiCount} SKUs
             </span>
           )}
         </td>
-        <td className="px-2.5 py-2 font-mono-num whitespace-nowrap text-right text-slate-700">
+        <td className="px-2.5 py-2 font-mono-num whitespace-nowrap text-right text-fg-2">
           {o.order_total ? formatInr(o.order_total) : '—'}
         </td>
         <td className="px-2.5 py-2 font-mono-num whitespace-nowrap">
@@ -695,16 +695,16 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             <div className="inline-flex items-center gap-1.5">
               <Clock
                 className={`w-3 h-3 shrink-0 ${
-                  o.urgent ? 'text-rose-600' : o.warning ? 'text-amber-600' : 'text-slate-400'
+                  o.urgent ? 'text-danger' : o.warning ? 'text-warning' : 'text-fg-muted'
                 }`}
               />
               <span
                 className={
                   o.urgent
-                    ? 'font-semibold text-rose-700'
+                    ? 'font-semibold text-danger'
                     : o.warning
-                    ? 'font-semibold text-amber-700'
-                    : 'text-slate-800'
+                    ? 'font-semibold text-warning'
+                    : 'text-fg'
                 }
               >
                 {String(o.channel || '').toUpperCase() === 'FK'
@@ -713,12 +713,12 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               </span>
               {showMins && (
                 <span
-                  className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                  className={`px-1.5 py-0.2 rounded text-[11px] font-bold ${
                     o.urgent
-                      ? 'bg-rose-100 text-rose-700'
+                      ? 'bg-danger-soft text-danger'
                       : o.warning
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-slate-100 text-slate-700'
+                      ? 'bg-warning-soft text-warning'
+                      : 'bg-subtle text-fg-2'
                   }`}
                 >
                   {o.mins_left! <= 0 ? 'DUE' : `${o.mins_left}m left`}
@@ -726,7 +726,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               )}
             </div>
           ) : (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-medium">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-subtle text-fg-2 text-[11px] font-medium">
               Pending
             </span>
           )}
@@ -737,41 +737,41 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             const low = st.toLowerCase();
             const cls =
               low.includes('accept') || low === 'new' || low.includes('new order') || low.includes('ready to pick')
-                ? 'bg-amber-50 text-amber-800 border-amber-200 font-semibold'
+                ? 'bg-warning-soft text-warning border-warning/35 font-semibold'
                 : low.includes('to pack') || low.includes('ready to pack') || low.includes('assigned') || low.includes('label')
-                ? 'bg-blue-50 text-blue-800 border-blue-200 font-semibold'
+                ? 'bg-accent-soft text-accent-text border-accent/35 font-semibold'
                 : low.includes('upcoming') || low.includes('handover') || low.includes('placed') || low.includes('waiting')
-                ? 'bg-purple-50 text-purple-800 border-purple-200 font-medium'
+                ? 'bg-info-soft text-info border-info/35 font-medium'
                 : low.includes('cancel') || low.includes('sidelin')
-                ? 'bg-rose-50 text-rose-800 border-rose-200 font-semibold'
+                ? 'bg-danger-soft text-danger border-danger/35 font-semibold'
                 : low === 'oms only'
-                ? 'text-slate-400 border-transparent'
-                : 'bg-emerald-50 text-emerald-800 border-emerald-200 font-medium';
+                ? 'text-fg-muted border-transparent'
+                : 'bg-success-soft text-success border-success/35 font-medium';
             return low === 'oms only' ? (
-              <span className="text-slate-400">{st}</span>
+              <span className="text-fg-muted">{st}</span>
             ) : (
-              <span className={`inline-block px-1.5 py-0.5 rounded border text-[10.5px] ${cls}`}>{st}</span>
+              <span className={`inline-block px-1.5 py-0.5 rounded border text-[11px] ${cls}`}>{st}</span>
             );
           })()}
         </td>
-        <td className="px-2.5 py-2 font-medium text-slate-900 whitespace-nowrap">{o.oms_status}</td>
+        <td className="px-2.5 py-2 font-medium text-fg whitespace-nowrap">{o.oms_status}</td>
         <td className="px-2.5 py-2 whitespace-nowrap">
-          <div className="flex flex-col gap-0.5 text-[10px] font-mono">
+          <div className="flex flex-col gap-0.5 text-[11px] font-mono">
             {o.pulse_id ? (
-              <span className="inline-block w-fit px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold" title="Processed through Sales Pulse">
+              <span className="inline-block w-fit px-1.5 py-0.2 rounded bg-success-soft text-success border border-success/35 font-bold" title="Processed through Sales Pulse">
                 Proc: {o.pulse_id}
               </span>
             ) : o.is_completed ? (
-              <span className="text-slate-400 font-sans">Proc: Direct</span>
+              <span className="text-fg-muted font-sans">Proc: Direct</span>
             ) : (
-              <span className="text-slate-300">—</span>
+              <span className="text-fg-muted">—</span>
             )}
             {o.print_id ? (
-              <span className="inline-block w-fit px-1.5 py-0.2 rounded bg-blue-50 text-blue-800 border border-blue-200 font-bold" title="Printed through Sales Pulse Print Tab">
+              <span className="inline-block w-fit px-1.5 py-0.2 rounded bg-accent-soft text-accent-text border border-accent/35 font-bold" title="Printed through Sales Pulse Print Tab">
                 Prn: {o.print_id}
               </span>
             ) : o.is_completed ? (
-              <span className="text-slate-400 font-sans">Prn: Direct</span>
+              <span className="text-fg-muted font-sans">Prn: Direct</span>
             ) : null}
           </div>
         </td>
@@ -795,7 +795,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   );
 
   const renderTableHeaderWithFilters = (showMasterCheckbox: boolean) => (
-    <thead className="bg-slate-50 text-[11px] text-slate-600 border-b border-slate-200">
+    <thead className="bg-subtle text-[11px] text-fg-2 border-b border-line">
       <tr>
         <th className="px-2.5 py-2 w-8">
           {showMasterCheckbox && (
@@ -833,13 +833,13 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
         </th>
         <th className="px-2.5 py-2 whitespace-nowrap">App ID (Proc / Prn)</th>
       </tr>
-      <tr className="border-t border-slate-200 bg-white/80 text-[10px]">
+      <tr className="border-t border-line bg-card/90 text-[11px]">
         <th className="px-2 py-1"></th>
         <th className="px-1.5 py-1">
           <select
             value={chFilter}
             onChange={(e) => setChFilter(e.target.value)}
-            className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+            className="w-full rounded border border-line bg-card px-1 py-0.5 text-fg"
           >
             <option value="ALL">All</option>
             <option value="FLEX">FLEX</option>
@@ -854,14 +854,14 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             value={orderIdQuery}
             onChange={(e) => setOrderIdQuery(e.target.value)}
             placeholder="Order / Inv…"
-            className="w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-800"
+            className="w-full rounded border border-line bg-card px-1.5 py-0.5 text-fg"
           />
         </th>
         <th className="px-1.5 py-1">
           <select
             value={picklistFilter}
             onChange={(e) => setPicklistFilter(e.target.value)}
-            className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+            className="w-full rounded border border-line bg-card px-1 py-0.5 text-fg"
           >
             <option value="ALL">Any</option>
             <option value="NONE">None (—)</option>
@@ -876,7 +876,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             value={skuQuery}
             onChange={(e) => setSkuQuery(e.target.value)}
             placeholder="Filter SKU…"
-            className="w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-800"
+            className="w-full rounded border border-line bg-card px-1.5 py-0.5 text-fg"
           />
         </th>
         <th className="px-1.5 py-1"></th>
@@ -887,7 +887,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               setSelectedSlotKeys([]);
               setSlotFilter(e.target.value);
             }}
-            className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+            className="w-full rounded border border-line bg-card px-1 py-0.5 text-fg"
           >
             <option value="ALL">All CPTs</option>
             <option value="URGENT">≤10m Urgent</option>
@@ -902,7 +902,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <select
             value={platformFilter}
             onChange={(e) => setPlatformFilter(e.target.value)}
-            className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+            className="w-full rounded border border-line bg-card px-1 py-0.5 text-fg"
           >
             <option value="ALL">All</option>
             {facetOptions.platforms.map((p) => (
@@ -914,7 +914,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <select
             value={omsFilter}
             onChange={(e) => setOmsFilter(e.target.value)}
-            className="w-full rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-800"
+            className="w-full rounded border border-line bg-card px-1 py-0.5 text-fg"
           >
             <option value="ALL">All</option>
             {facetOptions.omsStatuses.map((s) => (
@@ -936,9 +936,9 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
     <div className="space-y-3">
       {/* Urgent <=10m SLA Banner */}
       {urgentOrders.length > 0 && (
-        <section className="rounded-xl border-2 border-rose-500 bg-rose-50 p-3.5 space-y-2 shadow-sm">
+        <section className="rounded-xl border-2 border-rose-500 bg-danger-soft p-3.5 space-y-2 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-rose-800 font-bold text-sm">
+            <div className="flex items-center gap-2 text-danger font-bold text-sm">
               <ShieldAlert className="w-5 h-5 animate-pulse" />
               URGENT SLA: {urgentOrders.length} order(s) with ≤ 10 min left!
             </div>
@@ -947,7 +947,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 type="button"
                 disabled={busy !== null}
                 onClick={() => triggerProcessOrders(urgentOrders, false)}
-                className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 cursor-pointer"
+                className="px-2.5 py-1 rounded-lg bg-danger text-on-accent text-xs font-semibold hover:bg-danger/90 cursor-pointer"
               >
                 Process Urgent Now
               </button>
@@ -955,19 +955,19 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 type="button"
                 disabled={busy !== null}
                 onClick={() => triggerFallback(urgentOrders)}
-                className="px-2.5 py-1 rounded-lg border border-rose-300 bg-white text-rose-700 text-xs font-semibold hover:bg-rose-100 cursor-pointer"
+                className="px-2.5 py-1 rounded-lg border border-danger/45 bg-card text-danger text-xs font-semibold hover:bg-danger-soft cursor-pointer"
               >
                 Platform Fallback
               </button>
             </div>
           </div>
-          <div className="text-xs text-rose-800 flex flex-wrap gap-2">
+          <div className="text-xs text-danger flex flex-wrap gap-2">
             {urgentOrders.slice(0, 6).map((o) => (
               <button
                 key={o.order_id}
                 type="button"
                 onClick={() => setModalOrder(o)}
-                className="font-mono px-2 py-0.5 rounded bg-white border border-rose-200 hover:underline cursor-pointer"
+                className="font-mono px-2 py-0.5 rounded bg-card border border-danger/35 hover:underline cursor-pointer"
               >
                 {o.channel} · {o.order_id} · {o.mins_left! <= 0 ? 'DUE' : `${o.mins_left}m`}
               </button>
@@ -977,29 +977,29 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
       )}
 
       {/* Command Desk + CPT Waves Container */}
-      <section className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-3 shadow-2xs">
+      <section className="bg-card rounded-xl border border-line p-3.5 space-y-3 shadow-2xs">
         {/* Header Row */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">
+            <h2 className="text-sm font-semibold text-fg">
               All Orders · CPT &amp; SLA Queue{' '}
-              <span className="font-mono-num text-slate-500">
+              <span className="font-mono-num text-fg-muted">
                 ({filtered.length} order{filtered.length === 1 ? '' : 's'}
                 {filteredValue > 0 ? ` · ${formatInr(filteredValue)}` : ''})
               </span>
             </h2>
-            <p className="text-[11px] text-slate-500">
+            <p className="text-[11px] text-fg-muted">
               Click any Order ID for full details ·{' '}
               {feed?.updated_at ? `Updated ${formatIstTime(feed.updated_at)} IST` : 'Waiting for sync…'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[11px]">
+            <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line text-[11px]">
               <button
                 type="button"
                 onClick={() => setViewMode('waves')}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer ${
-                  viewMode === 'waves' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  viewMode === 'waves' ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs' : 'text-fg-2'
                 }`}
               >
                 <Layers className="w-3 h-3" /> Waves
@@ -1008,7 +1008,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 type="button"
                 onClick={() => setViewMode('table')}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer ${
-                  viewMode === 'table' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  viewMode === 'table' ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs' : 'text-fg-2'
                 }`}
               >
                 <List className="w-3 h-3" /> Table
@@ -1017,7 +1017,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             <button
               type="button"
               onClick={() => exportCsv(filtered)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line text-xs text-fg-2 hover:bg-subtle cursor-pointer"
               title="Export visible orders to CSV"
             >
               <Download className="w-3.5 h-3.5" /> CSV
@@ -1026,7 +1026,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               type="button"
               onClick={load}
               disabled={loading}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line text-xs text-fg-2 hover:bg-subtle cursor-pointer"
             >
               {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
               Refresh
@@ -1038,8 +1038,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           <div
             className={`text-xs px-3 py-1.5 rounded-lg border flex items-center justify-between gap-2 ${
               toast.kind === 'ok'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
+                ? 'bg-success-soft border-success/35 text-success'
+                : 'bg-danger-soft border-danger/35 text-danger'
             }`}
           >
             <span>{toast.text}</span>
@@ -1069,15 +1069,15 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 }}
                 className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition-colors ${
                   dayScope === k
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    ? 'bg-accent text-on-accent border-accent'
+                    : 'bg-card text-fg-2 border-line hover:bg-subtle'
                 }`}
               >
                 {lbl}
               </button>
             ))}
           </div>
-          <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer select-none">
+          <label className="inline-flex items-center gap-1.5 font-medium text-fg-2 cursor-pointer select-none">
             <input
               type="checkbox"
               checked={readyOnly}
@@ -1089,7 +1089,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
         {/* Option A/B Shared CPT Slot Chips (1-click filter & select exact deadline) */}
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="font-semibold text-slate-500 mr-0.5">CPT Slots:</span>
+          <span className="font-semibold text-fg-muted mr-0.5">CPT Slots:</span>
           <button
             type="button"
             onClick={() => {
@@ -1098,8 +1098,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             }}
             className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
               slotFilter === 'ALL' && selectedSlotKeys.length === 0
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                ? 'bg-accent text-on-accent border-accent'
+                : 'bg-card text-fg-2 border-line hover:bg-subtle'
             }`}
           >
             All ({scopedForFacets.length})
@@ -1112,8 +1112,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             }}
             className={`px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
               slotFilter === 'SOON60'
-                ? 'bg-rose-600 text-white border-rose-600'
-                : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                ? 'bg-danger text-on-accent border-rose-600'
+                : 'bg-danger-soft text-danger border-danger/35 hover:bg-danger-soft'
             }`}
           >
             ≤60m ({soon60Count})
@@ -1128,12 +1128,12 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 title="Click to toggle this CPT wave (select multiple waves together)"
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-semibold cursor-pointer ${
                   active
-                    ? 'bg-amber-600 text-white border-amber-600'
+                    ? 'bg-warning text-on-accent border-amber-600'
                     : s.urgent
-                    ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                    ? 'bg-danger-soft text-danger border-danger/35 hover:bg-danger-soft'
                     : s.key === 'pending'
-                    ? 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
-                    : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                    ? 'bg-subtle text-fg-2 border-line hover:bg-subtle'
+                    : 'bg-warning-soft text-warning border-warning/35 hover:bg-warning-soft'
                 }`}
               >
                 {active && <Check className="w-3 h-3" />}
@@ -1145,14 +1145,14 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
         {/* Global Search + Quick Channel Filter + Clear */}
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
+          <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line">
             {['ALL', 'FLEX', 'DF', 'FC', 'FK'].map((c) => (
               <button
                 key={c}
                 type="button"
                 onClick={() => setChFilter(c)}
                 className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
-                  chFilter === c ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  chFilter === c ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs' : 'text-fg-2'
                 }`}
               >
                 {c}
@@ -1160,20 +1160,20 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             ))}
           </div>
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-fg-muted" />
             <input
               type="text"
               value={globalQuery}
               onChange={(e) => setGlobalQuery(e.target.value)}
               placeholder="Search Order ID, SKU, Product, Invoice, Picklist, City…"
-              className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs"
+              className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-line bg-card text-fg text-xs"
             />
           </div>
           {hasActiveFilter && (
             <button
               type="button"
               onClick={clearFilters}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-line text-[11px] font-medium text-fg-2 hover:bg-subtle cursor-pointer"
             >
               <X className="w-3 h-3" /> Clear Filters
             </button>
@@ -1182,14 +1182,14 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
         {/* Sticky Bulk Action Bar */}
         {selectedOrders.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warning-soft border border-warning/35 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-bold text-amber-900">
+              <span className="font-bold text-warning">
                 {selectedOrders.length} selected · {selectedTotalQty} units
                 {selectedTotalValue > 0 ? ` · ${formatInr(selectedTotalValue)}` : ''}
               </span>
               {Object.entries(selectedChBreakdown).map(([ch, cnt]) => (
-                <span key={ch} className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${CH_BADGE[ch] || CH_BADGE.OTHER}`}>
+                <span key={ch} className={`px-1.5 py-0.5 rounded border text-[11px] font-bold ${CH_BADGE[ch] || CH_BADGE.OTHER}`}>
                   {ch} {cnt}
                 </span>
               ))}
@@ -1199,7 +1199,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 type="button"
                 disabled={busy !== null}
                 onClick={() => triggerProcessOrders(selectedOrders, false)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white font-semibold cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-on-accent font-semibold cursor-pointer disabled:opacity-50"
               >
                 <Play className="w-3 h-3" /> Process Selected
               </button>
@@ -1207,7 +1207,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 type="button"
                 disabled={busy !== null}
                 onClick={() => triggerProcessOrders(selectedOrders, true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line bg-card text-fg-2 font-medium cursor-pointer disabled:opacity-50"
               >
                 Dry Run
               </button>
@@ -1215,22 +1215,22 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                 type="button"
                 disabled={busy !== null}
                 onClick={() => triggerFallback(selectedOrders)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-amber-800 font-medium cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-warning/45 bg-card text-warning font-medium cursor-pointer disabled:opacity-50"
               >
                 <AlertTriangle className="w-3 h-3" /> Fallback
               </button>
               <button
                 type="button"
                 onClick={() => copyText(selectedOrders.map((o) => o.order_id).join('\n'), 'bulk')}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-line bg-card text-fg-2 font-medium cursor-pointer"
               >
-                {copiedKey === 'bulk' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                {copiedKey === 'bulk' ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
                 Copy IDs
               </button>
               <button
                 type="button"
                 onClick={() => setSelected([])}
-                className="px-2 py-1 text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                className="px-2 py-1 text-[11px] font-medium text-fg-muted hover:text-fg cursor-pointer"
               >
                 Clear
               </button>
@@ -1242,7 +1242,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
         {viewMode === 'waves' ? (
           <div className="space-y-2">
             {/* Global column-filter strip above waves */}
-            <div className="border border-slate-200 rounded-lg overflow-x-auto">
+            <div className="border border-line rounded-lg overflow-x-auto">
               <table className="w-full min-w-[1198px] table-fixed text-left text-xs">
                 {renderSharedColGroup()}
                 {renderTableHeaderWithFilters(true)}
@@ -1250,7 +1250,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             </div>
 
             {waves.length === 0 ? (
-              <div className="text-center text-xs text-slate-500 py-8 border border-dashed border-slate-200 rounded-lg">
+              <div className="text-center text-xs text-fg-muted py-8 border border-dashed border-line rounded-lg">
                 No active orders match these filters.
               </div>
             ) : (
@@ -1263,31 +1263,31 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                   <div
                     key={w.key}
                     className={`border rounded-xl overflow-hidden ${
-                      w.urgent ? 'border-rose-300' : 'border-slate-200'
+                      w.urgent ? 'border-danger/45' : 'border-line'
                     }`}
                   >
                     <div
                       className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs cursor-pointer ${
-                        w.urgent ? 'bg-rose-50' : w.key === 'pending' ? 'bg-slate-50' : 'bg-slate-50/80'
+                        w.urgent ? 'bg-danger-soft' : w.key === 'pending' ? 'bg-subtle' : 'bg-subtle/80'
                       }`}
                       onClick={() => setExpandedWaves((prev) => ({ ...prev, [w.key]: !isOpen }))}
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        {isOpen ? <ChevronDown className="w-4 h-4 text-slate-500" /> : <ChevronRight className="w-4 h-4 text-slate-500" />}
-                        <span className={`font-bold ${w.urgent ? 'text-rose-800' : 'text-slate-900'}`}>
+                        {isOpen ? <ChevronDown className="w-4 h-4 text-fg-muted" /> : <ChevronRight className="w-4 h-4 text-fg-muted" />}
+                        <span className={`font-bold ${w.urgent ? 'text-danger' : 'text-fg'}`}>
                           {w.label}
                         </span>
                         {showWaveMins && (
-                          <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${w.urgent ? 'bg-rose-600 text-white' : 'bg-amber-100 text-amber-800'}`}>
+                          <span className={`px-1.5 py-0.2 rounded text-[11px] font-bold ${w.urgent ? 'bg-danger text-on-accent' : 'bg-warning-soft text-warning'}`}>
                             {w.minMins! <= 0 ? 'DUE' : `${w.minMins}m left`}
                           </span>
                         )}
-                        <span className="text-slate-500 font-mono-num">
+                        <span className="text-fg-muted font-mono-num">
                           {w.orders.length} order{w.orders.length === 1 ? '' : 's'}
                           {w.totalValue > 0 ? ` · ${formatInr(w.totalValue)}` : ''}
                         </span>
                         {Object.entries(w.chCounts).map(([ch, cnt]) => (
-                          <span key={ch} className={`px-1.5 py-0.2 rounded border text-[10px] font-bold ${CH_BADGE[ch] || CH_BADGE.OTHER}`}>
+                          <span key={ch} className={`px-1.5 py-0.2 rounded border text-[11px] font-bold ${CH_BADGE[ch] || CH_BADGE.OTHER}`}>
                             {ch} {cnt}
                           </span>
                         ))}
@@ -1302,7 +1302,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                               setSelected((prev) => Array.from(new Set([...prev, ...waveIds])));
                             }
                           }}
-                          className="px-2 py-0.5 rounded border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          className="px-2 py-0.5 rounded border border-line bg-card text-[11px] font-medium text-fg-2 hover:bg-subtle cursor-pointer"
                         >
                           {allWaveChecked ? 'Deselect Wave' : 'Select Wave'}
                         </button>
@@ -1310,7 +1310,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                           type="button"
                           disabled={busy !== null}
                           onClick={() => triggerProcessOrders(w.orders, true)}
-                          className="px-2 py-0.5 rounded border border-slate-200 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          className="px-2 py-0.5 rounded border border-line bg-card text-[11px] font-medium text-fg-2 hover:bg-subtle cursor-pointer"
                         >
                           Dry Run
                         </button>
@@ -1318,8 +1318,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                           type="button"
                           disabled={busy !== null}
                           onClick={() => triggerProcessOrders(w.orders, false)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold text-white cursor-pointer ${
-                            w.urgent ? 'bg-rose-600 hover:bg-rose-700' : 'bg-slate-900 hover:bg-slate-800'
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[11px] font-semibold text-on-accent cursor-pointer ${
+                            w.urgent ? 'bg-danger hover:bg-danger/90' : 'bg-accent hover:bg-accent/90'
                           }`}
                         >
                           <Play className="w-3 h-3" /> Process Wave
@@ -1328,10 +1328,10 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                     </div>
 
                     {isOpen && (
-                      <div className="overflow-x-auto border-t border-slate-200">
+                      <div className="overflow-x-auto border-t border-line">
                         <table className="w-full min-w-[1198px] table-fixed text-left text-xs">
                           {renderSharedColGroup()}
-                          <tbody className="divide-y divide-slate-100">
+                          <tbody className="divide-y divide-line">
                             {w.orders.map(renderOrderRow)}
                           </tbody>
                         </table>
@@ -1343,14 +1343,14 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             )}
           </div>
         ) : (
-          <div className="border border-slate-200 rounded-lg overflow-x-auto">
+          <div className="border border-line rounded-lg overflow-x-auto">
             <table className="w-full min-w-[1198px] table-fixed text-left text-xs">
               {renderSharedColGroup()}
               {renderTableHeaderWithFilters(true)}
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-line">
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="px-3 py-6 text-center text-slate-500">
+                    <td colSpan={10} className="px-3 py-6 text-center text-fg-muted">
                       No active orders match these filters.
                     </td>
                   </tr>
@@ -1370,26 +1370,26 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
           onClick={() => setModalOrder(null)}
         >
           <div
-            className="bg-white rounded-xl border border-slate-200 max-w-2xl w-full max-h-[85vh] overflow-y-auto p-4 space-y-3 shadow-xl text-xs"
+            className="bg-card rounded-xl border border-line max-w-2xl w-full max-h-[85vh] overflow-y-auto p-4 space-y-3 shadow-xl text-xs"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${CH_BADGE[modalOrder.channel] || CH_BADGE.OTHER}`}>
+                  <span className={`px-1.5 py-0.5 rounded border text-[11px] font-bold ${CH_BADGE[modalOrder.channel] || CH_BADGE.OTHER}`}>
                     {modalOrder.channel}
                   </span>
-                  <h4 className="text-sm font-bold font-mono text-slate-900">{modalOrder.order_id}</h4>
+                  <h4 className="text-sm font-bold font-mono text-fg">{modalOrder.order_id}</h4>
                   <button
                     type="button"
                     onClick={() => copyText(modalOrder.order_id, 'modal_oid')}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200 text-[10px] text-slate-600 hover:bg-slate-50 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line text-[11px] text-fg-2 hover:bg-subtle cursor-pointer"
                   >
-                    {copiedKey === 'modal_oid' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copiedKey === 'modal_oid' ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
                     {copiedKey === 'modal_oid' ? 'Copied' : 'Copy'}
                   </button>
                 </div>
-                <div className="text-[11px] text-slate-500">
+                <div className="text-[11px] text-fg-muted">
                   {modalOrder.channel_name}
                   {modalOrder.order_date ? ` · Placed ${formatCptDateTime(modalOrder.order_date)}` : ''}
                 </div>
@@ -1397,43 +1397,43 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               <button
                 type="button"
                 onClick={() => setModalOrder(null)}
-                className="p-1 rounded hover:bg-slate-100 cursor-pointer"
+                className="p-1 rounded hover:bg-subtle cursor-pointer"
               >
-                <X className="w-4 h-4 text-slate-500" />
+                <X className="w-4 h-4 text-fg-muted" />
               </button>
             </div>
 
             {/* 4 Key Tiles */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
-                <div className="text-[10px] text-slate-500">CPT / SLA</div>
-                <div className={`font-semibold mt-0.5 ${modalOrder.urgent ? 'text-rose-700' : 'text-slate-900'}`}>
+              <div className="rounded-lg border border-line bg-subtle p-2">
+                <div className="text-[11px] text-fg-muted">CPT / SLA</div>
+                <div className={`font-semibold mt-0.5 ${modalOrder.urgent ? 'text-danger' : 'text-fg'}`}>
                   {modalOrder.cpt_at ? formatCptDateTime(modalOrder.cpt_at) : 'Pending SLA'}
                 </div>
                 {modalOrder.mins_left !== null && modalOrder.mins_left < 60 && (
-                  <div className="text-[10px] font-bold text-rose-600">
+                  <div className="text-[11px] font-bold text-danger">
                     {modalOrder.mins_left <= 0 ? 'DUE' : `${modalOrder.mins_left}m left`}
                   </div>
                 )}
               </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
-                <div className="text-[10px] text-slate-500">OMS / Platform</div>
-                <div className="font-semibold text-slate-900 mt-0.5">{modalOrder.oms_status}</div>
-                <div className="text-[10px] text-slate-500">{modalOrder.platform_status}</div>
+              <div className="rounded-lg border border-line bg-subtle p-2">
+                <div className="text-[11px] text-fg-muted">OMS / Platform</div>
+                <div className="font-semibold text-fg mt-0.5">{modalOrder.oms_status}</div>
+                <div className="text-[11px] text-fg-muted">{modalOrder.platform_status}</div>
               </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
-                <div className="text-[10px] text-slate-500">Order Value</div>
-                <div className="font-semibold font-mono-num text-slate-900 mt-0.5">
+              <div className="rounded-lg border border-line bg-subtle p-2">
+                <div className="text-[11px] text-fg-muted">Order Value</div>
+                <div className="font-semibold font-mono-num text-fg mt-0.5">
                   {modalOrder.order_total ? formatInr(modalOrder.order_total) : '—'}
                 </div>
-                <div className="text-[10px] text-slate-500">{modalOrder.order_type || '—'}</div>
+                <div className="text-[11px] text-fg-muted">{modalOrder.order_type || '—'}</div>
               </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
-                <div className="text-[10px] text-slate-500">Buyer Location</div>
-                <div className="font-semibold text-slate-900 mt-0.5">
+              <div className="rounded-lg border border-line bg-subtle p-2">
+                <div className="text-[11px] text-fg-muted">Buyer Location</div>
+                <div className="font-semibold text-fg mt-0.5">
                   {[modalOrder.buyer_city, modalOrder.buyer_state].filter(Boolean).join(', ') || '—'}
                 </div>
-                <div className="text-[10px] font-mono text-slate-500 truncate">
+                <div className="text-[11px] font-mono text-fg-muted truncate">
                   {modalOrder.invoice_number ? `Inv: ${modalOrder.invoice_number}` : ''}
                 </div>
               </div>
@@ -1441,17 +1441,17 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
             {/* Picklist & Tracker */}
             {(modalOrder.picklist_id || modalOrder.shipment_tracker) && (
-              <div className="flex flex-wrap gap-3 text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200">
+              <div className="flex flex-wrap gap-3 text-[11px] px-2.5 py-1.5 rounded-lg bg-subtle border border-line">
                 {modalOrder.picklist_id && (
                   <span>
-                    <span className="text-slate-500">Picklist / Batch:</span>{' '}
-                    <strong className="font-mono text-slate-900">{modalOrder.picklist_id}</strong>
+                    <span className="text-fg-muted">Picklist / Batch:</span>{' '}
+                    <strong className="font-mono text-fg">{modalOrder.picklist_id}</strong>
                   </span>
                 )}
                 {modalOrder.shipment_tracker && (
                   <span>
-                    <span className="text-slate-500">Tracker / AWB:</span>{' '}
-                    <strong className="font-mono text-slate-900">{modalOrder.shipment_tracker}</strong>
+                    <span className="text-fg-muted">Tracker / AWB:</span>{' '}
+                    <strong className="font-mono text-fg">{modalOrder.shipment_tracker}</strong>
                   </span>
                 )}
               </div>
@@ -1459,12 +1459,12 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
 
             {/* Grouped Line Items Table */}
             <div>
-              <div className="font-semibold text-slate-700 mb-1">
+              <div className="font-semibold text-fg-2 mb-1">
                 Line Items ({modalOrder.lines?.length || 1} · Total Qty {modalOrder.qty})
               </div>
-              <div className="border border-slate-200 rounded-lg overflow-x-auto">
+              <div className="border border-line rounded-lg overflow-x-auto">
                 <table className="w-full text-left text-[11px]">
-                  <thead className="bg-slate-50 text-slate-600">
+                  <thead className="bg-subtle text-fg-2">
                     <tr>
                       <th className="px-2.5 py-1.5">SKU</th>
                       <th className="px-2.5 py-1.5">Product</th>
@@ -1473,18 +1473,18 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                       <th className="px-2.5 py-1.5">Sub-Order ID</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-line">
                     {(modalOrder.lines || []).map((ln) => (
                       <tr key={ln.sub_order_id}>
-                        <td className="px-2.5 py-1.5 font-mono font-semibold text-slate-900 whitespace-nowrap">{ln.sku}</td>
-                        <td className="px-2.5 py-1.5 text-slate-600 max-w-[200px] truncate" title={ln.product_name || ''}>
+                        <td className="px-2.5 py-1.5 font-mono font-semibold text-fg whitespace-nowrap">{ln.sku}</td>
+                        <td className="px-2.5 py-1.5 text-fg-2 max-w-[200px] truncate" title={ln.product_name || ''}>
                           {ln.product_name || '—'}
                         </td>
                         <td className="px-2.5 py-1.5 text-right font-mono-num">{ln.qty}</td>
                         <td className="px-2.5 py-1.5 text-right font-mono-num">
                           {ln.total ? formatInr(ln.total) : '—'}
                         </td>
-                        <td className="px-2.5 py-1.5 font-mono text-[10px] text-slate-500">{ln.sub_order_id}</td>
+                        <td className="px-2.5 py-1.5 font-mono text-[11px] text-fg-muted">{ln.sub_order_id}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1493,13 +1493,13 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             </div>
 
             {/* Modal Actions */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-line">
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   disabled={busy !== null}
                   onClick={() => triggerProcessOrders([modalOrder], false)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent text-on-accent font-semibold hover:bg-accent/90 cursor-pointer disabled:opacity-50"
                 >
                   <Play className="w-3 h-3" /> Process Order
                 </button>
@@ -1507,7 +1507,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                   type="button"
                   disabled={busy !== null}
                   onClick={() => triggerProcessOrders([modalOrder], true)}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium hover:bg-slate-50 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg border border-line bg-card text-fg-2 font-medium hover:bg-subtle cursor-pointer"
                 >
                   Dry Run
                 </button>
@@ -1515,7 +1515,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                   type="button"
                   disabled={busy !== null}
                   onClick={() => triggerFallback([modalOrder])}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-warning/45 bg-warning-soft text-warning font-medium cursor-pointer"
                 >
                   <AlertTriangle className="w-3 h-3" /> Platform Fallback
                 </button>
@@ -1525,7 +1525,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
                   href={modalOrder.portal_url || PORTAL_URLS[modalOrder.channel]}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-indigo-700 font-medium hover:bg-slate-50"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-line text-info font-medium hover:bg-subtle"
                 >
                   Open Portal <ExternalLink className="w-3 h-3" />
                 </a>

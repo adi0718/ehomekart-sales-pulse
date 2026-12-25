@@ -395,10 +395,10 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
   return (
     <div className="space-y-2">
       {/* Compact Live Office PC Worker Strip (shows Local Queue Workers + GH Fallback Runners) */}
-      <div className="bg-slate-50/90 rounded-xl border border-slate-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      <div className="bg-subtle/90 rounded-xl border border-line px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
-            <Cpu className="w-3.5 h-3.5 text-slate-500" />
+          <span className="inline-flex items-center gap-1.5 font-semibold text-fg-2">
+            <Cpu className="w-3.5 h-3.5 text-fg-muted" />
             {opsWorkers.length > 0 ? 'Queue Workers:' : 'Office PC Runners:'}
           </span>
           {opsWorkers.length > 0 &&
@@ -411,15 +411,15 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                   key={`wk-${w.host}`}
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold font-mono-num border ${
                     !isOnline
-                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      ? 'bg-danger-soft text-danger border-danger/35'
                       : isBusy
-                      ? 'bg-amber-50 text-amber-800 border-amber-300'
-                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      ? 'bg-warning-soft text-warning border-warning/45'
+                      : 'bg-success-soft text-success border-success/35'
                   }`}
                 >
                   <span
                     className={`w-1.5 h-1.5 rounded-full ${
-                      !isOnline ? 'bg-rose-500' : isBusy ? 'bg-amber-500 animate-ping' : 'bg-emerald-500'
+                      !isOnline ? 'bg-danger' : isBusy ? 'bg-warning animate-ping' : 'bg-success'
                     }`}
                   />
                   {w.host}:{' '}
@@ -428,26 +428,26 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
               );
             })}
           {runners.length === 0 && opsWorkers.length === 0 ? (
-            <span className="text-slate-500">Checking status...</span>
+            <span className="text-fg-muted">Checking status...</span>
           ) : (
             runners.map((rn) => (
               <span
                 key={rn.name}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold font-mono-num border ${
                   rn.status !== 'online'
-                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                    ? 'bg-danger-soft text-danger border-danger/35'
                     : rn.busy
-                    ? 'bg-amber-50 text-amber-800 border-amber-300'
-                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    ? 'bg-warning-soft text-warning border-warning/45'
+                    : 'bg-success-soft text-success border-success/35'
                 }`}
               >
                 <span
                   className={`w-1.5 h-1.5 rounded-full ${
                     rn.status !== 'online'
-                      ? 'bg-rose-500'
+                      ? 'bg-danger'
                       : rn.busy
-                      ? 'bg-amber-500 animate-ping'
-                      : 'bg-emerald-500'
+                      ? 'bg-warning animate-ping'
+                      : 'bg-success'
                   }`}
                 />
                 GH {rn.name}:{' '}
@@ -456,7 +456,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
             ))
           )}
           {onlineRunners.length === 0 && onlineWorkers.length === 0 && (runners.length > 0 || opsWorkers.length > 0) && (
-            <span className="text-rose-700 font-semibold">
+            <span className="text-danger font-semibold">
               (Office PC appears offline — jobs will wait in queue until PC wakes)
             </span>
           )}
@@ -466,7 +466,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
           type="button"
           onClick={fetchLive}
           disabled={isChecking}
-          className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer disabled:opacity-50"
+          className="inline-flex items-center gap-1 text-[11px] font-semibold text-fg-2 hover:text-fg cursor-pointer disabled:opacity-50"
           title="Check live GitHub Actions / Office PC queue right now"
         >
           <RefreshCw className={`w-3 h-3 ${isChecking ? 'animate-spin' : ''}`} />
@@ -483,18 +483,18 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
             return (
               <div
                 key={`qjob-${qjob.id}`}
-                className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950 shadow-2xs flex flex-wrap items-center justify-between gap-2"
+                className="rounded-xl border border-warning/35 bg-warning-soft px-4 py-2.5 text-xs text-warning shadow-2xs flex flex-wrap items-center justify-between gap-2"
               >
                 <div className="flex flex-wrap items-center gap-2 font-bold">
-                  <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
+                  <Loader2 className="w-4 h-4 text-warning animate-spin shrink-0" />
                   <span>
                     Queued #{qjob.id} · {(qjob.channel || qjob.type).toUpperCase()} ({qjob.type})
                   </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-warning-soft text-warning">
                     Position {idx + 1} · waiting for free profile/worker
                   </span>
                 </div>
-                <span className="font-mono-num text-[11px] font-semibold text-amber-800">
+                <span className="font-mono-num text-[11px] font-semibold text-warning">
                   {formatElapsed(waitSec)}
                 </span>
               </div>
@@ -515,16 +515,16 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') handleOpenOpsRun(orun);
                 }}
-                className="rounded-xl border border-blue-200 bg-blue-50/90 hover:bg-blue-100/70 transition-colors px-4 py-3 text-xs text-blue-950 shadow-2xs space-y-1.5 cursor-pointer"
+                className="rounded-xl border border-accent/35 bg-accent-soft hover:bg-accent-soft/80 transition-colors px-4 py-3 text-xs text-accent-text shadow-2xs space-y-1.5 cursor-pointer"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 font-bold">
-                    <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+                    <Loader2 className="w-4 h-4 text-accent-text animate-spin shrink-0" />
                     <span>{orun.channel || orun.job_type.toUpperCase()}</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-accent-soft text-accent-text">
                       {orun.current_step || orun.status}
                     </span>
-                    <span className="text-[11px] font-medium text-blue-700">
+                    <span className="text-[11px] font-medium text-accent-text">
                       on {orun.runner_host || 'Office PC'}
                     </span>
                   </div>
@@ -532,12 +532,12 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                     <span className="font-mono-num text-[11px] font-bold">
                       {formatElapsed(elapsedSec)}
                     </span>
-                    <span className="text-[10px] font-semibold underline text-blue-800">
+                    <span className="text-[11px] font-semibold underline text-accent-text">
                       Timeline ({stepsDone}) →
                     </span>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-blue-900">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-accent-text">
                   {typeof prog.ready === 'number' && <span>Ready: <b>{prog.ready}</b></span>}
                   {typeof prog.packed === 'number' && <span>Packed: <b>{prog.packed}</b></span>}
                   {typeof prog.new === 'number' && <span>New: <b>{prog.new}</b></span>}
@@ -554,7 +554,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
               <button
                 type="button"
                 onClick={() => dismissOpsRuns(recentOpsRuns.map((r) => r.id))}
-                className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-white/80 hover:bg-white border border-slate-200 rounded-md px-2.5 py-0.5 cursor-pointer transition-colors"
+                className="text-[11px] font-semibold text-fg-2 hover:text-fg bg-card/90 hover:bg-card border border-line rounded-md px-2.5 py-0.5 cursor-pointer transition-colors"
               >
                 Dismiss all ({recentOpsRuns.length})
               </button>
@@ -579,26 +579,26 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                 }}
                 className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shadow-2xs cursor-pointer transition-colors ${
                   isOk
-                    ? 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100/70 text-emerald-950'
+                    ? 'border-success/35 bg-success-soft hover:bg-success-soft/80 text-success'
                     : isPartial
-                    ? 'border-amber-200 bg-amber-50 hover:bg-amber-100/70 text-amber-950'
-                    : 'border-rose-200 bg-rose-50 hover:bg-rose-100/70 text-rose-900'
+                    ? 'border-warning/35 bg-warning-soft hover:bg-warning-soft/80 text-warning'
+                    : 'border-danger/35 bg-danger-soft hover:bg-danger-soft/80 text-danger'
                 }`}
               >
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   {isOk ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
                   ) : (
-                    <AlertTriangle className={`w-4 h-4 shrink-0 ${isPartial ? 'text-amber-600' : 'text-rose-600'}`} />
+                    <AlertTriangle className={`w-4 h-4 shrink-0 ${isPartial ? 'text-warning' : 'text-danger'}`} />
                   )}
                   <span className="font-bold">{orun.channel || orun.job_type.toUpperCase()}</span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
                       isOk
-                        ? 'bg-emerald-100 text-emerald-800'
+                        ? 'bg-success-soft text-success'
                         : isPartial
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-rose-100 text-rose-800'
+                        ? 'bg-warning-soft text-warning'
+                        : 'bg-danger-soft text-danger'
                     }`}
                   >
                     {orun.current_step || orun.status} · {orun.runner_host || 'Office PC'} · {formatElapsed(durSec)}
@@ -613,7 +613,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                   )}
                 </div>
                 <div className="flex items-center gap-2.5 shrink-0">
-                  <span className="text-[10px] font-semibold underline">Inspect Run →</span>
+                  <span className="text-[11px] font-semibold underline">Inspect Run →</span>
                   <button
                     type="button"
                     onClick={(e) => {
@@ -631,23 +631,23 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
           })}
 
           {waitingForInitialGithubRow && activeTrigger && (
-            <div className="rounded-xl border border-blue-200 bg-blue-50/90 px-4 py-3 text-xs text-blue-950 shadow-2xs space-y-2">
+            <div className="rounded-xl border border-accent/35 bg-accent-soft px-4 py-3 text-xs text-accent-text shadow-2xs space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 font-bold">
-                  <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+                  <Loader2 className="w-4 h-4 text-accent-text animate-spin shrink-0" />
                   <span>{activeTrigger.label}</span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-accent-soft text-accent-text">
                     Dispatching to Office PC...
                   </span>
                 </div>
-                <span className="font-mono-num text-[11px] font-semibold text-blue-700">
+                <span className="font-mono-num text-[11px] font-semibold text-accent-text">
                   Elapsed: {formatElapsed((nowMs - activeTrigger.startedAt) / 1000)}
                 </span>
               </div>
-              <div className="w-full h-1.5 rounded-full bg-blue-100 overflow-hidden">
-                <div className="h-full w-1/3 bg-blue-500 rounded-full animate-pulse" />
+              <div className="w-full h-1.5 rounded-full bg-accent-soft overflow-hidden">
+                <div className="h-full w-1/3 bg-info rounded-full animate-pulse" />
               </div>
-              <div className="text-[11px] text-blue-800">
+              <div className="text-[11px] text-accent-text">
                 Signal sent to GitHub Actions — waiting ~2–5s for Office PC runner pickup...
               </div>
             </div>
@@ -701,23 +701,23 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                 }}
                 className={`rounded-xl border px-4 py-3 text-xs shadow-2xs space-y-2 cursor-pointer ${
                   isQueued
-                    ? 'border-amber-200 bg-amber-50/90 text-amber-950'
-                    : 'border-blue-200 bg-blue-50/90 text-blue-950'
+                    ? 'border-warning/35 bg-warning-soft text-warning'
+                    : 'border-accent/35 bg-accent-soft text-accent-text'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 font-bold">
                     <Loader2
                       className={`w-4 h-4 animate-spin shrink-0 ${
-                        isQueued ? 'text-amber-600' : 'text-blue-600'
+                        isQueued ? 'text-warning' : 'text-accent-text'
                       }`}
                     />
                     <span>{run.label}</span>
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
                         isQueued
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-blue-100 text-blue-800'
+                          ? 'bg-warning-soft text-warning'
+                          : 'bg-accent-soft text-accent-text'
                       }`}
                     >
                       {isQueued
@@ -725,7 +725,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                         : `Running on ${run.runner_name || 'Office PC'}`}
                     </span>
                     {!isQueued && run.total_steps > 0 && (
-                      <span className="font-mono-num text-[11px] font-semibold text-blue-700">
+                      <span className="font-mono-num text-[11px] font-semibold text-accent-text">
                         Step {Math.min(run.completed_steps + 1, run.total_steps)}/{run.total_steps}
                       </span>
                     )}
@@ -749,12 +749,12 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                 {/* Progress Bar */}
                 <div
                   className={`w-full h-1.5 rounded-full overflow-hidden ${
-                    isQueued ? 'bg-amber-100' : 'bg-blue-100'
+                    isQueued ? 'bg-warning-soft' : 'bg-accent-soft'
                   }`}
                 >
                   <div
                     className={`h-full rounded-full transition-all duration-500 ${
-                      isQueued ? 'bg-amber-500 animate-pulse' : 'bg-blue-600'
+                      isQueued ? 'bg-warning animate-pulse' : 'bg-accent'
                     }`}
                     style={{ width: `${pct}%` }}
                   />
@@ -762,7 +762,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
 
                 {/* Live Step Chips */}
                 {run.steps.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                     {run.steps.map((st, idx) => {
                       const done = st.status === 'completed';
                       const active = st.status === 'in_progress';
@@ -771,10 +771,10 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                           key={`${st.name}-${idx}`}
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium border ${
                             done
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              ? 'bg-success-soft text-success border-success/35'
                               : active
-                              ? 'bg-white text-blue-900 border-blue-400 font-bold shadow-2xs'
-                              : 'bg-white/60 text-slate-500 border-slate-200'
+                              ? 'bg-card text-accent-text border-blue-400 font-bold shadow-2xs'
+                              : 'bg-card/70 text-fg-muted border-line'
                           }`}
                         >
                           {done ? '✓' : active ? '⟳' : '○'} {st.name}
@@ -845,22 +845,22 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                 }}
                 className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shadow-2xs cursor-pointer ${
                   isOk
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                    : 'border-rose-200 bg-rose-50 text-rose-900'
+                    ? 'border-success/35 bg-success-soft text-success'
+                    : 'border-danger/35 bg-danger-soft text-danger'
                 }`}
               >
                 <div className="flex flex-wrap items-center gap-2">
                   {isOk ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
                   ) : (
-                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <AlertTriangle className="w-4 h-4 text-danger shrink-0" />
                   )}
                   <span className="font-bold">{recentCompletedRun.label}</span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
                       isOk
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-rose-100 text-rose-800'
+                        ? 'bg-success-soft text-success'
+                        : 'bg-danger-soft text-danger'
                     }`}
                   >
                     {isOk ? 'Completed' : `Finished (${recentCompletedRun.conclusion || 'error'})`} on{' '}
@@ -872,7 +872,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                     </span>
                   )}
                   {!isOk && recentCompletedRun.failure_excerpt && (
-                    <span className="text-[11px] font-mono bg-rose-100/80 text-rose-900 px-2 py-0.5 rounded border border-rose-200">
+                    <span className="text-[11px] font-mono bg-danger-soft text-danger px-2 py-0.5 rounded border border-danger/35">
                       {recentCompletedRun.failure_excerpt}
                     </span>
                   )}

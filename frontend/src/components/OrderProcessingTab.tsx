@@ -135,23 +135,23 @@ const CHANNEL_META: {
     title: 'Amazon Flex',
     short: 'Flex',
     topBorder: 'border-t-orange-500',
-    pillCls: 'bg-orange-50 text-orange-700',
-    btnCls: 'bg-orange-600 hover:bg-orange-700 text-white',
+    pillCls: 'bg-accent-soft text-accent-text',
+    btnCls: 'bg-accent hover:bg-orange-700 text-on-accent',
   },
   {
     key: 'df',
     title: 'Amazon DF',
     short: 'Amazon DF',
     topBorder: 'border-t-amber-500',
-    pillCls: 'bg-amber-50 text-amber-700',
-    btnCls: 'bg-amber-600 hover:bg-amber-700 text-white',
+    pillCls: 'bg-warning-soft text-warning',
+    btnCls: 'bg-warning hover:bg-amber-700 text-on-accent',
   },
   {
     key: 'fc',
     title: 'FirstCry (FC)',
     short: 'FirstCry',
     topBorder: 'border-t-pink-500',
-    pillCls: 'bg-pink-50 text-pink-700',
+    pillCls: 'bg-danger-soft text-danger',
     btnCls: 'bg-pink-600 hover:bg-pink-700 text-white',
   },
   {
@@ -159,8 +159,8 @@ const CHANNEL_META: {
     title: 'Flipkart',
     short: 'Flipkart',
     topBorder: 'border-t-blue-500',
-    pillCls: 'bg-blue-50 text-blue-700',
-    btnCls: 'bg-blue-600 hover:bg-blue-700 text-white',
+    pillCls: 'bg-accent-soft text-accent-text',
+    btnCls: 'bg-accent hover:bg-accent/90 text-on-accent',
   },
 ];
 
@@ -913,16 +913,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         return {
           label: 'Checking sync...',
           title: 'Loading per-channel sync timestamps',
-          cls: 'bg-slate-50 text-slate-700 border-slate-200',
-          dot: 'bg-slate-400',
+          cls: 'bg-subtle text-fg-2 border-line',
+          dot: 'bg-fg-muted',
         };
       }
       if (opsSnapshotStatus === 'error') {
         return {
           label: 'Sync check error',
           title: opsSnapshotError || 'Failed to read sync status',
-          cls: 'bg-amber-50 text-amber-800 border-amber-200',
-          dot: 'bg-amber-500',
+          cls: 'bg-warning-soft text-warning border-warning/35',
+          dot: 'bg-warning',
         };
       }
     }
@@ -944,8 +944,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       return {
         label: 'Never synced',
         title,
-        cls: 'bg-rose-50 text-rose-700 border-rose-200',
-        dot: 'bg-rose-500',
+        cls: 'bg-danger-soft text-danger border-danger/35',
+        dot: 'bg-danger',
       };
     }
     const isDayIst = istHour >= 8 && istHour < 22;
@@ -963,23 +963,23 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       return {
         label: missingAny && ages.length === 0 ? 'Never synced' : `Stale sync (${missingAny ? 'missing channel' : ageText})`,
         title,
-        cls: 'bg-rose-50 text-rose-800 border-rose-200',
-        dot: 'bg-rose-500',
+        cls: 'bg-danger-soft text-danger border-danger/35',
+        dot: 'bg-danger',
       };
     }
     if (worstRatio < 1.3) {
       return {
         label: `Synced ${ageText}`,
         title,
-        cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-        dot: 'bg-emerald-500',
+        cls: 'bg-success-soft text-success border-success/35',
+        dot: 'bg-success',
       };
     }
     return {
       label: `Synced ${ageText}`,
       title,
-      cls: 'bg-amber-50 text-amber-800 border-amber-200',
-      dot: 'bg-amber-500',
+      cls: 'bg-warning-soft text-warning border-warning/35',
+      dot: 'bg-warning',
     };
   }, [syncOkByChannel, lastOrderSyncAt, opsRuns, nowTickMs, istHour, opsSnapshotStatus, opsSnapshotError]);
 
@@ -1090,29 +1090,29 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       ) || null;
 
     let stateLabel = 'Idle';
-    let stateCls = 'bg-slate-100 text-slate-600 border-slate-200';
+    let stateCls = 'bg-subtle text-fg-2 border-line';
     let clickRun: OpsRun | null = lastFinishedRun;
 
     if (activeJob?.status === 'running' || activeRun?.status === 'running') {
       const stepTxt = activeRun?.current_step ? `: ${activeRun.current_step}` : '';
       stateLabel = `Running${stepTxt}`;
-      stateCls = 'bg-blue-50 text-blue-700 border-blue-200';
+      stateCls = 'bg-accent-soft text-accent-text border-accent/35';
       clickRun = activeRun || lastFinishedRun;
     } else if (activeJob?.status === 'queued') {
       const pos = queuedWaitingJobs.findIndex((q) => q.id === activeJob.id) + 1;
       stateLabel = pos > 0 ? `Queued #${pos}` : 'Queued';
-      stateCls = 'bg-amber-50 text-amber-800 border-amber-200';
+      stateCls = 'bg-warning-soft text-warning border-warning/35';
       clickRun = activeRun || lastFinishedRun;
     } else if (lastFinishedRun) {
       if (lastFinishedRun.status === 'ok') {
         stateLabel = 'Done';
-        stateCls = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+        stateCls = 'bg-success-soft text-success border-success/35';
       } else if (lastFinishedRun.status === 'partial') {
         stateLabel = 'Partial';
-        stateCls = 'bg-amber-50 text-amber-800 border-amber-200';
+        stateCls = 'bg-warning-soft text-warning border-warning/35';
       } else {
         stateLabel = 'Failed';
-        stateCls = 'bg-rose-50 text-rose-700 border-rose-200';
+        stateCls = 'bg-danger-soft text-danger border-danger/35';
       }
     }
 
@@ -1308,10 +1308,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       <section className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
           <div className="min-w-0">
-            <h2 className="text-[11px] font-bold text-slate-900 uppercase tracking-wide flex flex-wrap items-center gap-1.5">
-              <Package className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            <h2 className="text-[11px] font-bold text-fg uppercase tracking-wide flex flex-wrap items-center gap-1.5">
+              <Package className="w-3.5 h-3.5 text-accent-text shrink-0" />
               <span>Channel Orders &amp; CPT</span>
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num text-[10px] font-semibold normal-case">
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-subtle text-fg-2 font-mono-num text-[11px] font-semibold normal-case">
                 TO_PRINT/{' '}
                 {(() => {
                   const baseMs = nowTickMs + (istHour >= 16 ? 86400000 : 0);
@@ -1327,12 +1327,12 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             </h2>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex rounded-lg border border-slate-200 bg-white overflow-hidden text-[11px]">
+            <div className="inline-flex rounded-lg border border-line bg-card overflow-hidden text-[11px]">
               <button
                 type="button"
                 onClick={() => setCptDayView('today')}
                 className={`px-2 py-0.5 font-semibold cursor-pointer ${
-                  cptDayView === 'today' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+                  cptDayView === 'today' ? 'bg-accent text-on-accent' : 'text-fg-2 hover:bg-subtle'
                 }`}
               >
                 CPT Today
@@ -1341,14 +1341,14 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 type="button"
                 onClick={() => setCptDayView('tomorrow')}
                 className={`px-2 py-0.5 font-semibold cursor-pointer ${
-                  cptDayView === 'tomorrow' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+                  cptDayView === 'tomorrow' ? 'bg-accent text-on-accent' : 'text-fg-2 hover:bg-subtle'
                 }`}
               >
                 CPT Tmr
               </button>
             </div>
             {omsSnap && config.kpi_snapshot?.updated_at && (
-              <span className="text-[10.5px] font-mono-num text-slate-500">
+              <span className="text-[11px] font-mono-num text-fg-muted">
                 {formatIstTime(config.kpi_snapshot.updated_at)} ({formatRelativeAge(config.kpi_snapshot.updated_at, nowTickMs)})
               </span>
             )}
@@ -1374,16 +1374,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             return (
               <div
                 key={meta.key}
-                className={`rounded-xl border border-slate-200 border-t-4 ${meta.topBorder} bg-white p-2.5 shadow-2xs flex flex-col justify-between gap-2 min-w-0`}
+                className={`rounded-xl border border-line border-t-4 ${meta.topBorder} bg-card p-2.5 shadow-2xs flex flex-col justify-between gap-2 min-w-0`}
               >
                 <div className="space-y-1.5 min-w-0">
                   {/* Compact Card Header */}
                   <div className="flex items-start justify-between gap-1.5">
                     <div className="min-w-0">
-                      <div className="text-[13px] font-bold text-slate-900 truncate leading-tight">{meta.title}</div>
-                      <div className="text-[10.5px] font-mono-num text-slate-500 mt-0.5 truncate">
-                        New <b className="text-slate-900">{omsSnap ? (snap.total ?? 0) : '—'}</b> · Pkd{' '}
-                        <b className="text-emerald-700">{packedToday}</b>
+                      <div className="text-[13px] font-bold text-fg truncate leading-tight">{meta.title}</div>
+                      <div className="text-[11px] font-mono-num text-fg-muted mt-0.5 truncate">
+                        New <b className="text-fg">{omsSnap ? (snap.total ?? 0) : '—'}</b> · Pkd{' '}
+                        <b className="text-success">{packedToday}</b>
                       </div>
                     </div>
                     <button
@@ -1391,7 +1391,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                       disabled={!liveInfo.clickRun}
                       onClick={() => liveInfo.clickRun && setSelectedOpsRunId(liveInfo.clickRun.id)}
                       title={liveInfo.clickRun ? 'Open Live Run Panel' : 'No run recorded yet'}
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-bold max-w-[96px] shrink-0 truncate ${
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[11px] font-bold max-w-[96px] shrink-0 truncate ${
                         liveInfo.stateCls
                       } ${liveInfo.clickRun ? 'cursor-pointer hover:opacity-85' : 'cursor-default'}`}
                     >
@@ -1403,18 +1403,18 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   </div>
 
                   {/* Compact Today / Tomorrow / Future Pills */}
-                  <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono-num">
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-semibold">
+                  <div className="flex flex-wrap items-center gap-1 text-[11px] font-mono-num">
+                    <span className="px-1.5 py-0.5 rounded bg-success-soft text-success font-semibold">
                       T:{snap.today ?? 0}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 font-semibold">
+                    <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-text font-semibold">
                       Tmr:{snap.tomorrow ?? 0}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-semibold">
+                    <span className="px-1.5 py-0.5 rounded bg-info-soft text-info font-semibold">
                       F:{snap.future ?? 0}
                     </span>
                     {unknownCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-semibold">
+                      <span className="px-1.5 py-0.5 rounded bg-warning-soft text-warning font-semibold">
                         ?:{unknownCount}
                       </span>
                     )}
@@ -1422,20 +1422,20 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
 
                   {/* Compact Clickable CPT Table */}
                   {cptByChannel[meta.key].length > 0 && (
-                    <div className="rounded-lg border border-slate-200 overflow-hidden text-[10.5px] font-mono-num">
-                      <div className="grid grid-cols-[minmax(0,1.45fr)_repeat(4,minmax(0,0.7fr))] px-1.5 py-0.5 bg-slate-50 text-[9.5px] font-sans font-semibold text-slate-500 border-b border-slate-200">
+                    <div className="rounded-lg border border-line overflow-hidden text-[11px] font-mono-num">
+                      <div className="grid grid-cols-[minmax(0,1.45fr)_repeat(4,minmax(0,0.7fr))] px-1.5 py-0.5 bg-subtle text-[11px] font-sans font-semibold text-fg-muted border-b border-line">
                         <span>CPT</span>
                         <span className="text-right">N</span>
                         <span className="text-right">D</span>
                         <span className="text-right">C</span>
                         <span className="text-right">Tot</span>
                       </div>
-                      <div className="divide-y divide-slate-100">
+                      <div className="divide-y divide-line">
                         {cptByChannel[meta.key].map((r) => (
                           <div
                             key={r.key}
                             className={`grid grid-cols-[minmax(0,1.45fr)_repeat(4,minmax(0,0.7fr))] px-1.5 py-0.5 items-center ${
-                              r.alert ? 'bg-rose-50/80 text-rose-700 font-bold' : 'text-slate-700'
+                              r.alert ? 'bg-danger-soft text-danger font-bold' : 'text-fg-2'
                             }`}
                           >
                             <span className="font-sans truncate pr-1">{r.label.replace('Before 2 PM', '<2 PM').replace('After 6 PM', '>6 PM')}</span>
@@ -1451,7 +1451,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                               type="button"
                               disabled={r.doneCnt === 0}
                               onClick={() => r.doneCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'Done', orders: r.doneOrders })}
-                              className={`text-right text-slate-500 font-normal ${r.doneCnt > 0 ? 'hover:underline cursor-pointer' : 'cursor-default opacity-55'}`}
+                              className={`text-right text-fg-muted font-normal ${r.doneCnt > 0 ? 'hover:underline cursor-pointer' : 'cursor-default opacity-55'}`}
                             >
                               {r.doneCnt}
                             </button>
@@ -1459,7 +1459,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                               type="button"
                               disabled={r.cancelCnt === 0}
                               onClick={() => r.cancelCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'Cancelled', orders: r.cancelOrders })}
-                              className={`text-right text-amber-700 font-normal ${r.cancelCnt > 0 ? 'underline cursor-pointer hover:opacity-75' : 'cursor-default opacity-55'}`}
+                              className={`text-right text-warning font-normal ${r.cancelCnt > 0 ? 'underline cursor-pointer hover:opacity-75' : 'cursor-default opacity-55'}`}
                             >
                               {r.cancelCnt}
                             </button>
@@ -1482,7 +1482,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     const fl = portalAudit?.portals?.flex;
                     if (!fl || fl.status !== 'ok') {
                       return (
-                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-500 flex items-center justify-between gap-1.5">
+                        <div className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-fg-muted flex items-center justify-between gap-1.5">
                           <span className="truncate">Portal: pending</span>
                         </div>
                       );
@@ -1492,16 +1492,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     const isAlert = newCnt > 0 || asgCnt > 0;
                     return (
                       <div
-                        className={`rounded-lg border px-2 py-1 text-[10px] font-mono-num flex items-center justify-between gap-1.5 ${
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-mono-num flex items-center justify-between gap-1.5 ${
                           isAlert
-                            ? 'border-rose-300 bg-rose-50 text-rose-800 font-bold'
-                            : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                            ? 'border-danger/45 bg-danger-soft text-danger font-bold'
+                            : 'border-success/35 bg-success-soft text-success'
                         }`}
                       >
                         <span className="font-sans font-semibold truncate">
                           {isAlert ? `● New ${newCnt} · Asg ${asgCnt}` : '● Portal: 0 due'}
                         </span>
-                        <span className="text-[9.5px] opacity-75 shrink-0">
+                        <span className="text-[11px] opacity-75 shrink-0">
                           {formatIstTime(fl.updated_at || portalAudit?.updated_at || '')}
                         </span>
                       </div>
@@ -1512,7 +1512,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     const df = portalAudit?.portals?.df;
                     if (!df || df.status !== 'ok') {
                       return (
-                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-500 flex items-center justify-between gap-1.5">
+                        <div className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-fg-muted flex items-center justify-between gap-1.5">
                           <span className="truncate">Portal: paused &gt;4pm</span>
                         </div>
                       );
@@ -1522,16 +1522,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     const isAlert = dueToday > 0;
                     return (
                       <div
-                        className={`rounded-lg border px-2 py-1 text-[10px] font-mono-num flex items-center justify-between gap-1.5 ${
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-mono-num flex items-center justify-between gap-1.5 ${
                           isAlert
-                            ? 'border-rose-300 bg-rose-50 text-rose-800 font-bold'
-                            : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                            ? 'border-danger/45 bg-danger-soft text-danger font-bold'
+                            : 'border-success/35 bg-success-soft text-success'
                         }`}
                       >
                         <span className="font-sans font-semibold truncate">
                           ● Today: <b>{dueToday}</b> · All {totalUnship}
                         </span>
-                        <span className="text-[9.5px] opacity-75 shrink-0">
+                        <span className="text-[11px] opacity-75 shrink-0">
                           {formatIstTime(df.updated_at || portalAudit?.updated_at || '')}
                         </span>
                       </div>
@@ -1539,7 +1539,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   })()}
 
                   {meta.key === 'fc' && (
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-500 flex items-center justify-between gap-1.5">
+                    <div className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-fg-muted flex items-center justify-between gap-1.5">
                       <span className="truncate">OMS only</span>
                     </div>
                   )}
@@ -1548,7 +1548,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     const fk = portalAudit?.portals?.flipkart;
                     if (!fk || fk.status !== 'ok') {
                       return (
-                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-500 flex items-center justify-between gap-1.5">
+                        <div className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-fg-muted flex items-center justify-between gap-1.5">
                           <span className="truncate">Portal: pending</span>
                         </div>
                       );
@@ -1559,16 +1559,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     const isAlert = toAcc > 0 || toPack > 0;
                     return (
                       <div
-                        className={`rounded-lg border px-2 py-1 text-[10px] font-mono-num flex items-center justify-between gap-1.5 ${
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-mono-num flex items-center justify-between gap-1.5 ${
                           isAlert
-                            ? 'border-rose-300 bg-rose-50 text-rose-800 font-bold'
-                            : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                            ? 'border-danger/45 bg-danger-soft text-danger font-bold'
+                            : 'border-success/35 bg-success-soft text-success'
                         }`}
                       >
                         <span className="font-sans font-semibold truncate">
                           ● Acc <b>{toAcc}</b> · Pck <b>{toPack}</b> · <span className="font-normal opacity-75">D {toDisp}</span>
                         </span>
-                        <span className="text-[9.5px] opacity-75 shrink-0">
+                        <span className="text-[11px] opacity-75 shrink-0">
                           {formatIstTime(fk.updated_at || portalAudit?.updated_at || '')}
                         </span>
                       </div>
@@ -1576,24 +1576,24 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   })()}
 
                   {/* Tight Next / Last / Date Checkboxes */}
-                  <div className="pt-1.5 border-t border-slate-100 space-y-0.5 text-[10.5px]">
+                  <div className="pt-1.5 border-t border-line space-y-0.5 text-[11px]">
                     <div className="flex items-center gap-1 min-w-0">
-                      <Clock className="w-3 h-3 text-slate-400 shrink-0" />
-                      <span className={`truncate font-medium ${countdown.paused ? 'text-amber-700' : 'text-slate-700'}`}>
+                      <Clock className="w-3 h-3 text-fg-muted shrink-0" />
+                      <span className={`truncate font-medium ${countdown.paused ? 'text-warning' : 'text-fg-2'}`}>
                         {countdown.text}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1 text-slate-500 min-w-0">
-                      <CheckCircle2 className="w-3 h-3 text-slate-400 shrink-0" />
+                    <div className="flex items-center gap-1 text-fg-muted min-w-0">
+                      <CheckCircle2 className="w-3 h-3 text-fg-muted shrink-0" />
                       <span className="truncate font-mono-num" title={liveInfo.lastResultText}>
                         {liveInfo.lastResultText}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[10.5px]">
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
                       {(['today', 'tomorrow', 'future'] as const).map((dk) => (
                         <label
                           key={dk}
-                          className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-slate-700 touch-manipulation py-0.5"
+                          className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-fg-2 touch-manipulation py-0.5"
                         >
                           <input
                             type="checkbox"
@@ -1630,7 +1630,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                           };
                           persistConfig({ ...config, channels: nextChannels });
                         }}
-                        className="w-full text-base sm:text-[11px] font-mono-num rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700"
+                        className="w-full text-base sm:text-[11px] font-mono-num rounded border border-line bg-subtle px-2 py-0.5 text-fg-2"
                       />
                     )}
                   </div>
@@ -1639,7 +1639,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 {/* Side-by-side compact action buttons */}
                 <div className="space-y-1 pt-0.5">
                   {liveInfo.activeJob && (
-                    <div className="rounded-lg bg-blue-50/70 border border-blue-200 px-2 py-1 text-[10.5px] text-blue-900 flex items-center justify-between gap-1.5">
+                    <div className="rounded-lg bg-accent-soft border border-accent/35 px-2 py-1 text-[11px] text-accent-text flex items-center justify-between gap-1.5">
                       <span className="truncate">
                         {liveInfo.activeRun?.current_step || `${liveInfo.stateLabel}...`}
                       </span>
@@ -1680,7 +1680,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                         })
                       }
                       title={`Dry-Run (${meta.short})`}
-                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-50 text-[11px] font-semibold text-slate-600 cursor-pointer shrink-0 touch-manipulation"
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-line bg-subtle hover:bg-subtle disabled:opacity-50 text-[11px] font-semibold text-fg-2 cursor-pointer shrink-0 touch-manipulation"
                     >
                       Dry
                     </button>
@@ -1693,14 +1693,14 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
 
         {/* Option A: Wide 3-column Portal Verification Proofs Strip (readable without zooming; click to zoom) */}
         {(proofUrls.flex || proofUrls.df || proofUrls.flipkart) && (
-          <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs space-y-2">
+          <div className="rounded-xl border border-line bg-card p-2.5 shadow-2xs space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-              <span className="text-[11px] font-bold text-slate-900 uppercase tracking-wide">
+              <span className="text-[11px] font-bold text-fg uppercase tracking-wide">
                 Portal Verification Proofs{' '}
-                <span className="font-normal normal-case text-slate-500">· click any shot to zoom</span>
+                <span className="font-normal normal-case text-fg-muted">· click any shot to zoom</span>
               </span>
               {portalAudit?.updated_at && (
-                <span className="text-[10.5px] font-mono-num text-slate-500">
+                <span className="text-[11px] font-mono-num text-fg-muted">
                   Last audit {formatIstTime(portalAudit.updated_at)} IST
                 </span>
               )}
@@ -1744,19 +1744,19 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                       url: proofUrls[card.ch],
                     })
                   }
-                  className="rounded-lg border border-slate-200 bg-slate-50 overflow-hidden hover:opacity-95 transition-opacity cursor-pointer disabled:cursor-default text-left flex flex-col justify-between"
+                  className="rounded-lg border border-line bg-subtle overflow-hidden hover:opacity-95 transition-opacity cursor-pointer disabled:cursor-default text-left flex flex-col justify-between"
                 >
-                  <div className="flex items-center justify-between gap-1.5 px-2 py-1 border-b border-slate-200 bg-slate-50 text-[10.5px]">
-                    <span className="font-semibold text-slate-800 truncate">{card.title}</span>
+                  <div className="flex items-center justify-between gap-1.5 px-2 py-1 border-b border-line bg-subtle text-[11px]">
+                    <span className="font-semibold text-fg truncate">{card.title}</span>
                     <span
                       className={`font-mono-num font-bold shrink-0 ${
-                        card.alert ? 'text-rose-700' : 'text-emerald-700'
+                        card.alert ? 'text-danger' : 'text-success'
                       }`}
                     >
                       {card.badge}
                     </span>
                   </div>
-                  <div className="bg-white p-1 flex-1 flex items-center justify-center min-h-[96px]">
+                  <div className="bg-card p-1 flex-1 flex items-center justify-center min-h-[96px]">
                     {proofUrls[card.ch] ? (
                       <img
                         src={proofUrls[card.ch]}
@@ -1764,10 +1764,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                         className="w-full h-auto max-h-28 object-contain block"
                       />
                     ) : (
-                      <span className="text-[10.5px] text-slate-400">No screenshot yet</span>
+                      <span className="text-[11px] text-fg-muted">No screenshot yet</span>
                     )}
                   </div>
-                  <div className="px-2 py-0.5 text-[9.5px] font-mono-num text-slate-500 border-t border-slate-100 bg-slate-50/70 text-right">
+                  <div className="px-2 py-0.5 text-[11px] font-mono-num text-fg-muted border-t border-line bg-subtle/70 text-right">
                     {card.ts ? `${formatIstTime(card.ts)} IST` : '—'}
                   </div>
                 </button>
@@ -1779,27 +1779,27 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         </div>
         {/* RIGHT: ULTRA-COMPACT SYNC & WORKERS RAIL (responsive horizontal bar on mobile) */}
         <div className="space-y-2.5 min-w-0 xl:sticky xl:top-20">
-        <aside className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-2xs space-y-2 text-xs">
-          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
-            <span className="font-bold text-slate-900 text-[11.5px]">Sync &amp; Workers</span>
+        <aside className="bg-card rounded-xl border border-line p-2.5 shadow-2xs space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-line">
+            <span className="font-bold text-fg text-[11.5px]">Sync &amp; Workers</span>
             {opsSnapshotStatus === 'loading' && opsWorkers.length === 0 ? (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-slate-200 bg-slate-50 text-slate-700 text-[10px] font-semibold">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-line bg-subtle text-fg-2 text-[11px] font-semibold">
                 <Server className="w-2.5 h-2.5" /> Checking...
               </span>
             ) : opsSnapshotStatus === 'error' && opsWorkers.length === 0 ? (
               <span
                 title={opsSnapshotError || 'Snapshot error'}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-semibold"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-warning/35 bg-warning-soft text-warning text-[11px] font-semibold"
               >
                 <AlertTriangle className="w-2.5 h-2.5" /> Error
               </span>
             ) : onlineWorkers.length > 0 ? (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-800 text-[10px] font-semibold">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-success/35 bg-success-soft text-success text-[11px] font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
                 {onlineWorkers.some((w) => w.active_job_id !== null) ? 'Working' : 'Online'}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-rose-200 bg-rose-50 text-rose-800 text-[10px] font-semibold">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-danger/35 bg-danger-soft text-danger text-[11px] font-semibold">
                 Offline
               </span>
             )}
@@ -1808,18 +1808,18 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           <div className="space-y-1">
             <div
               title={syncAgeInfo.title}
-              className={`w-full inline-flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-[10.5px] font-semibold font-mono-num ${syncAgeInfo.cls}`}
+              className={`w-full inline-flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold font-mono-num ${syncAgeInfo.cls}`}
             >
               <span className="inline-flex items-center gap-1.5 truncate">
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${syncAgeInfo.dot}`} />
                 <span className="truncate">{syncAgeInfo.label}</span>
               </span>
-              <span className="text-[10px] opacity-85 shrink-0">
+              <span className="text-[11px] opacity-85 shrink-0">
                 {config.kpi_snapshot?.updated_at ? formatIstTime(config.kpi_snapshot.updated_at) : ''}
               </span>
             </div>
             {realtimeStatus !== 'SUBSCRIBED' && (
-              <div className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-0.5 font-semibold">
+              <div className="text-[11px] text-warning bg-warning-soft border border-warning/35 rounded-md px-2 py-0.5 font-semibold">
                 Realtime: {realtimeStatus}
               </div>
             )}
@@ -1839,26 +1839,26 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               return (
                 <div
                   key={chip.label}
-                  className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[10px] ${
+                  className={`flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[11px] ${
                     chip.bad
-                      ? 'bg-rose-50 text-rose-800 border-rose-200'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                      ? 'bg-danger-soft text-danger border-danger/35'
+                      : 'bg-subtle text-fg-2 border-line'
                   }`}
                 >
                   <span className="inline-flex items-center gap-1 font-semibold truncate">
                     {chip.bad ? (
-                      <ShieldAlert className="w-2.5 h-2.5 text-rose-600 shrink-0" />
+                      <ShieldAlert className="w-2.5 h-2.5 text-danger shrink-0" />
                     ) : (
-                      <ShieldCheck className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+                      <ShieldCheck className="w-2.5 h-2.5 text-success shrink-0" />
                     )}
                     <span className="truncate">{chip.label.replace(' (Local session)', '')}</span>
                   </span>
-                  <span className="text-[9.5px] font-mono-num opacity-85 whitespace-nowrap">
+                  <span className="text-[11px] font-mono-num opacity-85 whitespace-nowrap">
                     {chip.bad && chip.reloginTarget ? (
                       <button
                         type="button"
                         onClick={() => onOpenPhoneLogin(chip.reloginTarget!)}
-                        className="underline font-bold text-rose-700 cursor-pointer"
+                        className="underline font-bold text-danger cursor-pointer"
                       >
                         Fix
                       </button>
@@ -1873,12 +1873,12 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             })}
           </div>
 
-          <div className="pt-1.5 border-t border-slate-100 grid grid-cols-2 xl:grid-cols-1 gap-1">
+          <div className="pt-1.5 border-t border-line grid grid-cols-2 xl:grid-cols-1 gap-1">
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}
               onClick={() => callOrderApi('portal_audit', { action: 'portal_audit', channels: ['flex', 'df', 'flipkart'] })}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10.5px] font-semibold text-emerald-800 cursor-pointer disabled:opacity-50 touch-manipulation"
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-success-soft hover:bg-success-soft border border-success/35 text-[11px] font-semibold text-success cursor-pointer disabled:opacity-50 touch-manipulation"
             >
               <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'portal_audit' ? 'animate-spin' : ''}`} />
               <span className="truncate">{busyAction === 'portal_audit' ? 'Auditing' : 'Audit Portals'}</span>
@@ -1887,7 +1887,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               type="button"
               disabled={busyAction !== null || !canDispatch}
               onClick={() => callOrderApi('scan_oms', { action: 'scan_oms' })}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[10.5px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50 touch-manipulation"
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-subtle hover:bg-subtle border border-line text-[11px] font-semibold text-fg-2 cursor-pointer disabled:opacity-50 touch-manipulation"
             >
               <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'scan_oms' ? 'animate-spin' : ''}`} />
               <span className="truncate">{busyAction === 'scan_oms' ? 'Scanning' : 'OMS Cnts'}</span>
@@ -1896,7 +1896,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               type="button"
               disabled={busyAction !== null || !canDispatch}
               onClick={() => callOrderApi('oms_sync', { action: 'oms_sync' })}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[10.5px] font-semibold text-blue-700 cursor-pointer disabled:opacity-50 touch-manipulation"
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-accent-soft hover:bg-accent-soft border border-accent/35 text-[11px] font-semibold text-accent-text cursor-pointer disabled:opacity-50 touch-manipulation"
             >
               <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'oms_sync' ? 'animate-spin' : ''}`} />
               <span className="truncate">{busyAction === 'oms_sync' ? 'Syncing' : 'Sync All'}</span>
@@ -1904,7 +1904,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             <button
               type="button"
               onClick={() => onOpenPhoneLogin('amazon')}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 border border-orange-200 text-[10.5px] font-semibold text-orange-700 cursor-pointer touch-manipulation"
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-accent-soft hover:bg-accent-soft border border-accent/35 text-[11px] font-semibold text-accent-text cursor-pointer touch-manipulation"
             >
               <Smartphone className="w-3 h-3 shrink-0" />
               <span className="truncate">Re-Login</span>
@@ -1913,23 +1913,23 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         </aside>
 
         {/* 3. STEP 1 — SELLER FLEX PICKLIST CARD (moved under Sync & Workers) */}
-        <section className="bg-white rounded-xl border border-slate-200 border-l-4 border-l-orange-500 p-2.5 shadow-2xs space-y-2 min-w-0">
+        <section className="bg-card rounded-xl border border-line border-l-4 border-l-orange-500 p-2.5 shadow-2xs space-y-2 min-w-0">
           <div className="flex items-start justify-between gap-1.5">
             <div className="min-w-0">
-              <h2 className="text-[11px] font-bold text-slate-900 uppercase tracking-wide flex flex-wrap items-center gap-1">
-                <Truck className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+              <h2 className="text-[11px] font-bold text-fg uppercase tracking-wide flex flex-wrap items-center gap-1">
+                <Truck className="w-3.5 h-3.5 text-accent-text shrink-0" />
                 <span>Step 1 · Flex Picklist</span>
-                <span className="px-1.5 py-0.5 rounded-full bg-orange-50 text-orange-700 text-[9.5px] font-bold normal-case font-mono-num">
+                <span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent-text text-[11px] font-bold normal-case font-mono-num">
                   {sfTotal} ready
                 </span>
               </h2>
-              <p className="text-[10px] text-slate-500 mt-0.5 truncate">
+              <p className="text-[11px] text-fg-muted mt-0.5 truncate">
                 {formatRelativeAge(sfUpdatedIso, nowTickMs)}
                 {sfUpdatedIso ? ` (${formatIstTime(sfUpdatedIso)})` : ''}
               </p>
             </div>
             {activeSfJob && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[9.5px] font-semibold shrink-0">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-accent-soft text-accent-text border border-accent/35 text-[11px] font-semibold shrink-0">
                 <Loader2 className="w-2.5 h-2.5 animate-spin" />
                 {activeSfJob.status === 'running' ? 'Run' : 'Q'}
               </span>
@@ -1937,7 +1937,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <label className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer select-none text-[11px] font-semibold">
+            <label className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-line bg-subtle cursor-pointer select-none text-[11px] font-semibold">
               <span className="inline-flex items-center gap-1.5">
                 <input
                   type="checkbox"
@@ -1953,12 +1953,12 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 />
                 Today
               </span>
-              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-mono-num">
+              <span className="px-1.5 py-0.5 rounded bg-success-soft text-success text-[11px] font-mono-num">
                 {sfToday} ord
               </span>
             </label>
 
-            <label className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer select-none text-[11px] font-semibold">
+            <label className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-line bg-subtle cursor-pointer select-none text-[11px] font-semibold">
               <span className="inline-flex items-center gap-1.5">
                 <input
                   type="checkbox"
@@ -1974,12 +1974,12 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 />
                 Tomorrow
               </span>
-              <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[9.5px] font-mono-num">
+              <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-text text-[11px] font-mono-num">
                 {sfTomorrow} ord
               </span>
             </label>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 space-y-1">
+            <div className="rounded-lg border border-line bg-subtle px-2 py-1 space-y-1">
               <label className="flex items-center justify-between gap-1.5 cursor-pointer select-none text-[11px] font-semibold">
                 <span className="inline-flex items-center gap-1.5">
                   <input
@@ -1996,7 +1996,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   />
                   Future
                 </span>
-                <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[9.5px] font-mono-num">
+                <span className="px-1.5 py-0.5 rounded bg-info-soft text-info text-[11px] font-mono-num">
                   {sfFuture} ord
                 </span>
               </label>
@@ -2011,7 +2011,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   persistConfig(next, undefined, { datesOnly: true });
                 }}
                 title="Optional specific future date (leave blank for all ready future dates)"
-                className="w-full text-[10.5px] font-mono-num rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-700"
+                className="w-full text-[11px] font-mono-num rounded border border-line bg-card px-1.5 py-0.5 text-fg-2"
               />
             </div>
           </div>
@@ -2021,7 +2021,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               type="button"
               disabled={busyAction !== null || !canDispatch || activeSfJob !== null}
               onClick={triggerSyncFlexPanel}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg border border-orange-300 bg-orange-50 hover:bg-orange-100 disabled:opacity-50 text-orange-900 text-[10.5px] font-bold cursor-pointer transition-colors"
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg border border-accent/45 bg-accent-soft hover:bg-accent-soft disabled:opacity-50 text-accent-text text-[11px] font-bold cursor-pointer transition-colors"
             >
               <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'sellerflex_inspect' ? 'animate-spin' : ''}`} />
               <span className="truncate">{busyAction === 'sellerflex_inspect' ? 'Syncing Flex...' : 'Dry Run (Counts)'}</span>
@@ -2037,7 +2037,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   !config.sellerflex_dates.future)
               }
               onClick={() => setPendingConfirm({ kind: 'activate_sf' })}
-              className="w-full min-h-[36px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-[10.5px] font-bold shadow-xs cursor-pointer transition-colors"
+              className="w-full min-h-[36px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-accent hover:bg-accent/90 disabled:opacity-50 text-on-accent text-[11px] font-bold shadow-xs cursor-pointer transition-colors"
             >
               <Play className="w-3 h-3 shrink-0" />
               <span className="truncate">
@@ -2057,7 +2057,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   !config.sellerflex_dates.future)
               }
               onClick={() => setPendingConfirm({ kind: 'activate_chain' })}
-              className="w-full min-h-[36px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[10.5px] font-bold shadow-xs cursor-pointer transition-colors"
+              className="w-full min-h-[36px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-warning hover:bg-amber-700 disabled:opacity-50 text-on-accent text-[11px] font-bold shadow-xs cursor-pointer transition-colors"
               title="Runs Seller Flex Activate → waits for OMSGuru → processes & saves PDFs (auto-retries up to 90m)"
             >
               <Play className="w-3 h-3 shrink-0" />
@@ -2076,8 +2076,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         <div
           className={`rounded-xl border px-4 py-2.5 text-xs flex items-center justify-between gap-2 ${
             actionBanner.tone === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
+              ? 'bg-success-soft border-success/35 text-success'
+              : 'bg-danger-soft border-danger/35 text-danger'
           }`}
         >
           <span>{actionBanner.text}</span>
@@ -2154,7 +2154,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             ? 'Waiting for OMSGuru'
             : 'Processing in OMSGuru';
         return (
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2 text-xs text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+          <div className="rounded-xl border border-info/35 bg-info-soft px-3.5 py-2 text-xs text-info flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold">
               Activate &amp; Process #{chainedPick.id}{childFlex ? ` → #${childFlex.id}` : ''}:{' '}
               <span className="font-normal">{phaseLabel}</span>
@@ -2198,10 +2198,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       {/* CONFIRMATION SHEET / MODAL FOR LIVE PACK & PICKLIST ACTIVATION */}
       {pendingConfirm && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-xl p-4 sm:p-5 space-y-4">
+          <div className="w-full sm:max-w-md bg-card rounded-t-2xl sm:rounded-2xl border border-line shadow-xl p-4 sm:p-5 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-sm font-bold text-fg">
                   {pendingConfirm.kind === 'activate_sf'
                     ? 'Confirm Seller Flex Picklist Activation'
                     : pendingConfirm.kind === 'activate_chain'
@@ -2210,37 +2210,37 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                         CHANNEL_META.find((m) => m.key === pendingConfirm.channel)?.title
                       } Processing`}
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-fg-muted mt-0.5">
                   Review date tiles &amp; order counts before queueing a live run on the Office PC.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setPendingConfirm(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                className="p-1.5 rounded-lg text-fg-muted hover:text-fg-2 hover:bg-subtle cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {pendingConfirm.kind === 'activate_sf' || pendingConfirm.kind === 'activate_chain' ? (
-              <div className="rounded-xl bg-orange-50 border border-orange-200 p-3 space-y-2 text-xs">
-                <div className="font-bold text-orange-950">
+              <div className="rounded-xl bg-accent-soft border border-accent/35 p-3 space-y-2 text-xs">
+                <div className="font-bold text-accent-text">
                   Seller Flex Tiles Selected ({sfCheckedCount} orders):
                 </div>
                 <div className="flex flex-wrap gap-1.5 font-mono-num">
                   {config.sellerflex_dates.today && (
-                    <span className="px-2 py-0.5 rounded bg-white border border-orange-200 text-orange-900 font-semibold">
+                    <span className="px-2 py-0.5 rounded bg-card border border-accent/35 text-accent-text font-semibold">
                       Today: {sfToday} ord
                     </span>
                   )}
                   {config.sellerflex_dates.tomorrow && (
-                    <span className="px-2 py-0.5 rounded bg-white border border-orange-200 text-orange-900 font-semibold">
+                    <span className="px-2 py-0.5 rounded bg-card border border-accent/35 text-accent-text font-semibold">
                       Tomorrow: {sfTomorrow} ord
                     </span>
                   )}
                   {config.sellerflex_dates.future && (
-                    <span className="px-2 py-0.5 rounded bg-white border border-orange-200 text-orange-900 font-semibold">
+                    <span className="px-2 py-0.5 rounded bg-card border border-accent/35 text-accent-text font-semibold">
                       {config.sellerflex_dates.future_date
                         ? `Future (${config.sellerflex_dates.future_date})`
                         : 'Any Future'}
@@ -2248,7 +2248,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-orange-800">
+                <p className="text-[11px] text-accent-text">
                   Activates in Seller Flex now. OMSGuru can take 5–45+ min to show the batches. Processing waits briefly, then retries automatically for up to 90 min.
                 </p>
               </div>
@@ -2262,28 +2262,28 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   (chCfg.dates.tomorrow ? snap.tomorrow ?? 0 : 0) +
                   (chCfg.dates.future ? snap.future ?? 0 : 0);
                 return (
-                  <div className="rounded-xl bg-blue-50 border border-blue-200 p-3 space-y-2 text-xs">
-                    <div className="font-bold text-blue-950">
+                  <div className="rounded-xl bg-accent-soft border border-accent/35 p-3 space-y-2 text-xs">
+                    <div className="font-bold text-accent-text">
                       Matching OMSGuru SLA Buckets (~{selectedCount} new orders):
                     </div>
                     <div className="flex flex-wrap gap-1.5 font-mono-num">
                       {chCfg.dates.today && (
-                        <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-900 font-semibold">
+                        <span className="px-2 py-0.5 rounded bg-card border border-accent/35 text-accent-text font-semibold">
                           Today: {snap.today ?? 0}
                         </span>
                       )}
                       {chCfg.dates.tomorrow && (
-                        <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-900 font-semibold">
+                        <span className="px-2 py-0.5 rounded bg-card border border-accent/35 text-accent-text font-semibold">
                           Tomorrow: {snap.tomorrow ?? 0}
                         </span>
                       )}
                       {chCfg.dates.future && (
-                        <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-900 font-semibold">
+                        <span className="px-2 py-0.5 rounded bg-card border border-accent/35 text-accent-text font-semibold">
                           Future: {snap.future ?? 0}
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-blue-800">
+                    <p className="text-[11px] text-accent-text">
                       Selected Orders will be packed &amp; dispatched in OMSGuru and emitted to Drive{' '}
                       <span className="font-mono-num font-semibold">TO_PRINT/</span>.
                     </p>
@@ -2296,7 +2296,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               <button
                 type="button"
                 onClick={() => setPendingConfirm(null)}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-line bg-card hover:bg-subtle text-xs font-semibold text-fg-2 cursor-pointer"
               >
                 Cancel
               </button>
@@ -2328,7 +2328,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     onWorkflowDispatched?.();
                   }
                 }}
-                className="min-h-[42px] px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-accent hover:bg-accent/90 text-on-accent text-xs font-bold shadow-xs cursor-pointer"
               >
                 Confirm &amp; Run Now
               </button>
@@ -2343,22 +2343,22 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           onClick={() => setCptModal(null)}
         >
           <div
-            className="w-full max-w-xl max-h-[85vh] rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col"
+            className="w-full max-w-xl max-h-[85vh] rounded-2xl bg-card border border-line shadow-2xl overflow-hidden flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+            <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-sm font-bold text-fg">
                   {cptModal.channelTitle} · {cptModal.cptLabel} CPT · {cptModal.kind} ({cptModal.orders.length})
                 </h3>
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-fg-muted">
                   {cptDayView === 'today' ? 'Today' : 'Tomorrow'} orders · exact last sync time shown per order
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setCptModal(null)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+                className="p-1.5 rounded-lg hover:bg-subtle text-fg-muted cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2369,12 +2369,12 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 return (
                   <div
                     key={o.channel_sub_order_id}
-                    className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1"
+                    className="rounded-lg border border-line bg-subtle p-2.5 space-y-1"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono-num font-bold text-slate-900">{oid}</span>
+                      <span className="font-mono-num font-bold text-fg">{oid}</span>
                       <div className="flex items-center gap-1.5">
-                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-semibold">
+                        <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-text border border-accent/35 text-[11px] font-semibold">
                           {o.order_status}
                         </span>
                         <button
@@ -2384,17 +2384,17 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                             setCopiedOid(oid);
                             window.setTimeout(() => setCopiedOid(null), 1200);
                           }}
-                          className="px-2 py-0.5 rounded border border-slate-200 bg-white text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          className="px-2 py-0.5 rounded border border-line bg-card text-[11px] font-semibold text-fg-2 hover:bg-subtle cursor-pointer"
                         >
                           {copiedOid === oid ? 'Copied' : 'Copy ID'}
                         </button>
                       </div>
                     </div>
-                    <div className="text-[11px] text-slate-700">
+                    <div className="text-[11px] text-fg-2">
                       SKU: <b className="font-mono-num">{o.product_sku_code || o.listing_sku_code || '—'}</b> · Qty{' '}
                       <b>{o.qty}</b> · ₹{Number(o.total || 0).toLocaleString('en-IN')}
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-mono-num text-slate-500">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono-num text-fg-muted">
                       <span>Ordered: {o.order_date ? formatIstTime(o.order_date) : '—'}</span>
                       <span>· SLA: {o.sla_date ? formatIstTime(o.sla_date) : '—'}</span>
                       <span>· Synced: {o.synced_at ? formatIstTime(o.synced_at) : '—'}</span>
@@ -2415,14 +2415,14 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           onClick={() => setProofModal(null)}
         >
           <div
-            className="bg-white rounded-xl border border-slate-200 shadow-2xl max-w-5xl w-full overflow-hidden"
+            className="bg-card rounded-xl border border-line shadow-2xl max-w-5xl w-full overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200">
-              <div className="text-sm font-bold text-slate-900">
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-line">
+              <div className="text-sm font-bold text-fg">
                 {proofModal.title} — Portal Proof{' '}
                 {proofModal.ts && (
-                  <span className="ml-2 text-xs font-mono-num font-normal text-slate-500">
+                  <span className="ml-2 text-xs font-mono-num font-normal text-fg-muted">
                     {formatIstTime(proofModal.ts)} IST
                   </span>
                 )}
@@ -2430,16 +2430,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               <button
                 type="button"
                 onClick={() => setProofModal(null)}
-                className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="px-2.5 py-1 rounded-lg border border-line text-xs font-semibold text-fg-2 hover:bg-subtle cursor-pointer"
               >
                 Close
               </button>
             </div>
-            <div className="p-2 bg-slate-50 max-h-[80vh] overflow-auto">
+            <div className="p-2 bg-subtle max-h-[80vh] overflow-auto">
               <img
                 src={proofModal.url}
                 alt={`${proofModal.title} portal proof full view`}
-                className="w-full h-auto rounded border border-slate-200"
+                className="w-full h-auto rounded border border-line"
               />
             </div>
           </div>
