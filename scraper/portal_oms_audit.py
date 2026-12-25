@@ -2000,6 +2000,16 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 return out
             oids = sorted({m.upper() for m in _RE_FK_OID.findall(body_txt)})
             m_pend = re.search(r"Pending\s+Labels?\s*\n?\s*(\d+)|To\s+Pack\s*\n?\s*(\d+)", body_txt, re.I)
+            has_fk_orders_marker = bool(
+                m_pend
+                or oids
+                or re.search(r"\b(Forward\s+Orders|To\s+Dispatch|Upcoming\s+Orders|Active\s+Orders)\b", body_txt, re.I)
+            )
+            if not has_fk_orders_marker:
+                out["status"] = "session_expired"
+                out["unshipped_count"] = None
+                out["note"] = f"fk_missing_orders_markers len={len((body_txt or '').strip())} url={pg.url[:80]}"
+                return out
             cnt = int((m_pend.group(1) or m_pend.group(2)) if m_pend else 0)
             proof_ts = _upload_proof_screenshot(sb, "flipkart", pg, clip_mode="flipkart", force=force_proof)
             out["status"] = "ok"
