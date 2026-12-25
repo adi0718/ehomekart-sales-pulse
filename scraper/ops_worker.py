@@ -642,7 +642,12 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             scan_type = str(params_fast.get("scan_type") or "hero").strip().lower()
             if scan_type not in ("hero", "full"):
                 scan_type = "hero"
-            ah_res = run_asin_health_scan(scan_type=scan_type, dry_run=bool(params_fast.get("dry_run", False)))
+            cohort = str(params_fast.get("cohort") or "").strip().lower() or None
+            ah_res = run_asin_health_scan(
+                scan_type=scan_type,
+                dry_run=bool(params_fast.get("dry_run", False)),
+                cohort=cohort,
+            )
             final_st = "ok" if ah_res.get("ok") else "error"
             err_msg = str(ah_res.get("error_message") or "")[:400]
             with _LOG_LOCK:
@@ -1795,10 +1800,26 @@ def _planner_tick(client: Any, host: str) -> None:
         if "23505" not in str(exc):
             print(f"[planner:{host}] ads schedule check skipped ({exc})", flush=True)
 
-    # 9) Lowest-priority Amazon.in ASIN Health scan: Hero Top 100 alternate days 06:00 IST, Full Sundays 04:00 IST (NO ntfy)
-    if not active_dispatch_exists and (4 <= now_ist_dt.hour < 8):
+    # 9) Lowest-priority rotating Amazon.in ASIN Health scan at 02:00 IST (02:00-03:59 window, NO ntfy)
+    #    Mon/Wed/Fri: hero_1_50 (3 pins) | Tue/Thu/Sat: hero_51_100 (3 pins) | Sun: full (Pin-1 only)
+    if not active_dispatch_exists and (2 <= now_ist_dt.hour < 4):
         try:
             from asin_health_scan import should_enqueue_scheduled_asin_scan
+
+            # Dedupe against any queued/running manual or scheduled asin_health_scan job
+            existing_ah_jobs = (
+                client.table("ops_jobs")
+                .select("id")
+                .eq("type", "scan")
+                .eq("channel", "asin_health_scan")
+                .in_("status", ["queued", "running"])
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+            if existing_ah_jobs:
+                raise StopIteration("asin_health_scan already queued/running")
 
             last_hero_date: str | None = None
             last_full_date: str | None = None
@@ -1840,14 +1861,15 @@ def _planner_tick(client: Any, host: str) -> None:
             except Exception:
                 pass
 
-            due_type, due_slot = should_enqueue_scheduled_asin_scan(now_ist_dt, last_hero_date, last_full_date)
-            if due_type and due_slot:
+            due_cohort, due_slot = should_enqueue_scheduled_asin_scan(now_ist_dt, last_hero_date, last_full_date)
+            if due_cohort and due_slot:
+                due_type = "full" if due_cohort == "full" else "hero"
                 ins_ah = _try_insert_slot_job(
                     client,
                     {
                         "type": "scan",
                         "channel": "asin_health_scan",
-                        "params": {"scan_type": due_type},
+                        "params": {"scan_type": due_type, "cohort": due_cohort},
                         "source": "schedule",
                         "priority": 5,
                         "status": "queued",
@@ -1857,6 +1879,8 @@ def _planner_tick(client: Any, host: str) -> None:
                 )
                 if ins_ah:
                     print(f"[planner:{host}] Enqueued lowest-priority ASIN health scan {due_slot} (prio=5)", flush=True)
+        except StopIteration:
+            pass
         except Exception as exc:
             if "23505" not in str(exc):
                 print(f"[planner:{host}] asin_health_scan enqueue skipped ({exc})", flush=True)

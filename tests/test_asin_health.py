@@ -111,12 +111,44 @@ class TestAsinHealth(unittest.TestCase):
         self.assertFalse(ah.is_full_scan_due(datetime(2026, 12, 26, 4, 10, tzinfo=IST), last_full_run_date_ist="2026-12-20"))
 
         scan_type, slot_key = ah.should_enqueue_scheduled_asin_scan(sun_0410, "2026-12-25", "2026-12-20")
-        self.assertEqual(scan_type, "full")
-        self.assertEqual(slot_key, "asin_health|full|2026-12-27")
+        self.assertIsNone(scan_type)
+        self.assertIsNone(slot_key)
 
-        scan_type2, slot_key2 = ah.should_enqueue_scheduled_asin_scan(fri_0615, "2026-12-23", "2026-12-20")
-        self.assertEqual(scan_type2, "hero")
-        self.assertEqual(slot_key2, "asin_health|hero|2026-12-25")
+        # New rotating weekly 02:00 AM IST cohort schedule
+        # Mon(0)/Wed(2)/Fri(4) -> hero_1_50, Tue(1)/Thu(3)/Sat(5) -> hero_51_100, Sun(6) -> full
+        self.assertEqual(ah.get_weekly_cohort_for_date(datetime(2026, 12, 21, 2, 0, tzinfo=IST)), "hero_1_50")   # Mon
+        self.assertEqual(ah.get_weekly_cohort_for_date(datetime(2026, 12, 22, 2, 0, tzinfo=IST)), "hero_51_100") # Tue
+        self.assertEqual(ah.get_weekly_cohort_for_date(datetime(2026, 12, 23, 2, 0, tzinfo=IST)), "hero_1_50")   # Wed
+        self.assertEqual(ah.get_weekly_cohort_for_date(datetime(2026, 12, 24, 2, 0, tzinfo=IST)), "hero_51_100") # Thu
+        self.assertEqual(ah.get_weekly_cohort_for_date(datetime(2026, 12, 25, 2, 0, tzinfo=IST)), "hero_1_50")   # Fri
+        self.assertEqual(ah.get_weekly_cohort_for_date(datetime(2026, 12, 26, 2, 0, tzinfo=IST)), "hero_51_100") # Sat
+        self.assertEqual(ah.get_weekly_cohort_for_date(datetime(2026, 12, 27, 2, 0, tzinfo=IST)), "full")        # Sun
+
+        self.assertEqual(ah.get_cohort_slice("hero_1_50"), ("hero", 0, 50))
+        self.assertEqual(ah.get_cohort_slice("hero_51_100"), ("hero", 50, 50))
+        self.assertEqual(ah.get_cohort_slice("full"), ("full", 0, None))
+        self.assertEqual(ah.get_cohort_slice("hero"), ("hero", 0, None))
+
+        fri_0210 = datetime(2026, 12, 25, 2, 10, tzinfo=IST)
+        self.assertEqual(
+            ah.should_enqueue_scheduled_asin_scan(fri_0210, "2026-12-24", "2026-12-20"),
+            ("hero_1_50", "asin_health|hero_1_50|2026-12-25"),
+        )
+        # Same-day dedupe blocks duplicate run
+        self.assertEqual(
+            ah.should_enqueue_scheduled_asin_scan(fri_0210, "2026-12-25", "2026-12-20"),
+            (None, None),
+        )
+        sat_0215 = datetime(2026, 12, 26, 2, 15, tzinfo=IST)
+        self.assertEqual(
+            ah.should_enqueue_scheduled_asin_scan(sat_0215, "2026-12-25", "2026-12-20"),
+            ("hero_51_100", "asin_health|hero_51_100|2026-12-26"),
+        )
+        sun_0205 = datetime(2026, 12, 27, 2, 5, tzinfo=IST)
+        self.assertEqual(
+            ah.should_enqueue_scheduled_asin_scan(sun_0205, "2026-12-26", "2026-12-20"),
+            ("full", "asin_health|full|2026-12-27"),
+        )
 
     def test_delivery_date_to_days_parsing(self) -> None:
         ref = date(2026, 12, 25)

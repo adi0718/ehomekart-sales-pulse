@@ -653,7 +653,15 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
             <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
               {activeJob
                 ? `Job #${activeJob.id} (${activeJob.params?.scan_type || 'hero'}) ${activeJob.status}`
-                : 'Hero alt-days 06:00 IST • All Sun 04:00 IST'}
+                : (() => {
+                    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+                    const nextDt = new Date(istNow.getTime());
+                    if (istNow.getUTCHours() >= 2) nextDt.setUTCDate(nextDt.getUTCDate() + 1);
+                    const wd = nextDt.getUTCDay(); // 0=Sun,1=Mon..6=Sat
+                    const nextLbl =
+                      wd === 0 ? 'Sun Full (Pin 1)' : wd === 1 || wd === 3 || wd === 5 ? 'Hero 1–50' : 'Hero 51–100';
+                    return `02:00 IST: M/W/F 1–50 • T/T/S 51–100 • Sun Full • Next: ${nextLbl}`;
+                  })()}
             </div>
           </div>
           <div className="flex items-center gap-1.5">

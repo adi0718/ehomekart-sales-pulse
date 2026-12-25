@@ -417,18 +417,54 @@ def is_full_scan_due(
     return True
 
 
+def get_weekly_cohort_for_date(now_ist: datetime) -> str:
+    """Map IST weekday to weekly 02:00 AM rotation cohort:
+      - Mon(0), Wed(2), Fri(4): 'hero_1_50' (ranks 1-50, 3 pincodes)
+      - Tue(1), Thu(3), Sat(5): 'hero_51_100' (ranks 51-100, 3 pincodes)
+      - Sun(6): 'full' (all ASINs, Pin-1-only)
+    """
+    wd = now_ist.weekday()
+    if wd == 6:
+        return "full"
+    if wd in (0, 2, 4):
+        return "hero_1_50"
+    return "hero_51_100"
+
+
+def get_cohort_slice(cohort: str | None) -> tuple[str, int, int | None]:
+    """Return (scan_type, hero_offset, hero_limit) for a cohort key."""
+    c = str(cohort or "").strip().lower()
+    if c == "hero_1_50":
+        return "hero", 0, 50
+    if c == "hero_51_100":
+        return "hero", 50, 50
+    if c == "full":
+        return "full", 0, None
+    return "hero", 0, None
+
+
 def should_enqueue_scheduled_asin_scan(
     now_ist: datetime,
     last_hero_run_date_ist: str | None = None,
     last_full_run_date_ist: str | None = None,
+    *,
+    schedule_hour: int = 2,
 ) -> tuple[str | None, str | None]:
-    """Return (scan_type, slot_key) if an automated ASIN health scan is due right now."""
+    """Return (cohort, slot_key) if the daily 02:00 IST rotating ASIN health scan is due."""
+    if not (schedule_hour <= now_ist.hour < schedule_hour + 2):
+        return None, None
     day_s = now_ist.strftime("%Y-%m-%d")
-    if is_full_scan_due(now_ist, last_full_run_date_ist):
+    today = now_ist.date()
+    cohort = get_weekly_cohort_for_date(now_ist)
+    if cohort == "full":
+        last_dt = _parse_iso_date(last_full_run_date_ist)
+        if last_dt is not None and last_dt >= today:
+            return None, None
         return "full", f"asin_health|full|{day_s}"
-    if is_hero_scan_due(now_ist, last_hero_run_date_ist):
-        return "hero", f"asin_health|hero|{day_s}"
-    return None, None
+    last_dt = _parse_iso_date(last_hero_run_date_ist)
+    if last_dt is not None and last_dt >= today:
+        return None, None
+    return cohort, f"asin_health|{cohort}|{day_s}"
 
 
 def _get_supabase_client():
@@ -709,12 +745,22 @@ def run_asin_health_scan(
     scan_type: str = "hero",
     dry_run: bool = False,
     limit: int | None = None,
+    cohort: str | None = None,
+    hero_offset: int = 0,
+    hero_limit: int | None = None,
 ) -> dict[str, Any]:
     """Run an Amazon.in ASIN health scan using a single RAM-safe Playwright context."""
     from amazon_session_store import OBJECT_NAME, load_cloud_session, load_office_env
 
     load_office_env(ROOT_DIR / ".env")
-    scan_kind = "full" if str(scan_type).lower() == "full" else "hero"
+    eff_cohort = str(cohort or "").strip().lower()
+    if eff_cohort in ("hero_1_50", "hero_51_100", "full"):
+        scan_kind, slice_offset, slice_limit = get_cohort_slice(eff_cohort)
+    else:
+        scan_kind = "full" if str(scan_type).lower() == "full" else "hero"
+        eff_cohort = scan_kind
+        slice_offset = max(0, int(hero_offset or 0))
+        slice_limit = int(hero_limit) if (hero_limit is not None and int(hero_limit) > 0) else None
     client = _get_supabase_client()
     cfg = load_config(client)
     pincodes = normalize_pincodes(cfg["pincodes"])
@@ -783,6 +829,9 @@ def run_asin_health_scan(
             days=30,
         )
         targets = ranked[:hero_count] if scan_kind == "hero" else ranked
+        if slice_offset > 0 or slice_limit is not None:
+            end_i = (slice_offset + slice_limit) if slice_limit is not None else None
+            targets = targets[slice_offset:end_i]
         if limit:
             targets = targets[:limit]
         return {
@@ -790,8 +839,11 @@ def run_asin_health_scan(
             "dry_run": True,
             "run_id": run_id,
             "scan_type": scan_kind,
+            "cohort": eff_cohort,
+            "hero_offset": slice_offset,
+            "hero_limit": slice_limit,
             "total_asins": len(targets),
-            "pincodes": pincodes,
+            "pincodes": get_active_pincodes_for_scan(scan_kind, pincodes),
         }
 
     from playwright.sync_api import sync_playwright
@@ -826,6 +878,9 @@ def run_asin_health_scan(
                 days=30,
             )
             targets = [r for r in ranked if r["is_hero"]] if scan_kind == "hero" else ranked
+            if slice_offset > 0 or slice_limit is not None:
+                end_i = (slice_offset + slice_limit) if slice_limit is not None else None
+                targets = targets[slice_offset:end_i]
             if limit and limit > 0:
                 targets = targets[:limit]
 
@@ -959,6 +1014,9 @@ def run_asin_health_scan(
         "ok": final_status in ("ok", "partial"),
         "run_id": run_id,
         "scan_type": scan_kind,
+        "cohort": eff_cohort,
+        "hero_offset": slice_offset,
+        "hero_limit": slice_limit,
         "status": final_status,
         "total_asins": len(all_recs),
         "suppressed_count": suppressed_count,
@@ -971,6 +1029,9 @@ def run_asin_health_scan(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Amazon.in ASIN Health, Buy Box & 3-Pincode Delivery Scanner")
     parser.add_argument("--scan-type", choices=("hero", "full"), default="hero")
+    parser.add_argument("--cohort", choices=("hero_1_50", "hero_51_100", "full"), default="")
+    parser.add_argument("--hero-offset", type=int, default=0)
+    parser.add_argument("--hero-limit", type=int, default=0)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--limit", type=int, default=0)
     args = parser.parse_args()
@@ -978,6 +1039,9 @@ def main() -> None:
         scan_type=args.scan_type,
         dry_run=args.dry_run,
         limit=(args.limit if args.limit > 0 else None),
+        cohort=(args.cohort or None),
+        hero_offset=args.hero_offset,
+        hero_limit=(args.hero_limit if args.hero_limit > 0 else None),
     )
     print(json.dumps(res, indent=2), flush=True)
     sys.exit(0 if res.get("ok") else 1)
