@@ -1218,37 +1218,69 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                             </span>
                           )}
 
-                          {/* Lane 2 (middle): Green Yesterday Car */}
+                          {/* Lane 2 (middle): Green Yesterday Car + time label */}
                           {prevPct !== null && (
                             <span
                               title={`Prev: ${m.prevLabel}`}
                               style={{ left: `${prevPct}%`, top: '50%' }}
                               className="absolute -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-auto"
                             >
-                              <RaceCarIcon
-                                idKey={`prev-${m.value}`}
-                                bodyTop="#4ADE80"
-                                bodyBottom="#15803D"
-                                helmet="#DCFCE7"
-                                className="w-8 h-[15px] drop-shadow-xs"
-                              />
+                              <span className="relative inline-flex items-center">
+                                <RaceCarIcon
+                                  idKey={`prev-${m.value}`}
+                                  bodyTop="#4ADE80"
+                                  bodyBottom="#15803D"
+                                  helmet="#DCFCE7"
+                                  className="w-8 h-[15px] drop-shadow-xs"
+                                />
+                                {m.prevLabel && (
+                                  <span
+                                    style={{
+                                      backgroundColor: 'var(--success-soft, rgba(220,252,231,0.92))',
+                                      color: 'var(--success, #166534)',
+                                      borderColor: 'color-mix(in srgb, var(--success, #16A34A) 35%, transparent)',
+                                    }}
+                                    className={`absolute ${
+                                      prevPct > 72 ? 'right-full mr-1' : 'left-full ml-1'
+                                    } px-1 py-0.5 rounded border text-[8px] leading-none font-mono-num font-bold whitespace-nowrap pointer-events-none`}
+                                  >
+                                    {m.prevLabel}
+                                  </span>
+                                )}
+                              </span>
                             </span>
                           )}
 
-                          {/* Lane 3 (bottom): Blue Current Car */}
+                          {/* Lane 3 (bottom): Blue Current Car + time label */}
                           {curPct !== null && (
                             <span
                               title={`Current: ${m.currentLabel}`}
                               style={{ left: `${curPct}%`, top: '83.3%' }}
                               className="absolute -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-auto"
                             >
-                              <RaceCarIcon
-                                idKey={`cur-${m.value}`}
-                                bodyTop="#60A5FA"
-                                bodyBottom="#1D4ED8"
-                                helmet="#DBEAFE"
-                                className="w-8 h-[15px] drop-shadow-sm"
-                              />
+                              <span className="relative inline-flex items-center">
+                                <RaceCarIcon
+                                  idKey={`cur-${m.value}`}
+                                  bodyTop="#60A5FA"
+                                  bodyBottom="#1D4ED8"
+                                  helmet="#DBEAFE"
+                                  className="w-8 h-[15px] drop-shadow-sm"
+                                />
+                                {m.currentLabel && (
+                                  <span
+                                    style={{
+                                      backgroundColor: 'rgba(219,234,254,0.95)',
+                                      color: '#1D4ED8',
+                                      borderColor: 'rgba(37,99,235,0.35)',
+                                    }}
+                                    className={`absolute ${
+                                      curPct > 72 ? 'right-full mr-1' : 'left-full ml-1'
+                                    } px-1 py-0.5 rounded border text-[8px] leading-none font-mono-num font-bold whitespace-nowrap pointer-events-none`}
+                                  >
+                                    {m.currentLabel}
+                                  </span>
+                                )}
+                              </span>
                             </span>
                           )}
                         </div>
