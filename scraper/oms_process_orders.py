@@ -1973,9 +1973,32 @@ def _process_channel_orders_impl(
                     if oid:
                         oid_counts[oid] = oid_counts.get(oid, 0) + 1
 
+                def _load_fc_split_decisions() -> dict[str, str]:
+                    try:
+                        sb_url = os.getenv("SUPABASE_URL", "").strip()
+                        sb_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+                        if not sb_url or not sb_key:
+                            return {}
+                        from supabase import create_client
+                        raw = create_client(sb_url, sb_key).storage.from_("bot-sessions").download("fc_split_decisions.json")
+                        parsed = json.loads(raw.decode("utf-8")) if raw else {}
+                        if not isinstance(parsed, dict):
+                            return {}
+                        out: dict[str, str] = {}
+                        for k, v in parsed.items():
+                            dec = str(v.get("decision") if isinstance(v, dict) else v or "").strip().lower()
+                            if dec in ("skip", "process"):
+                                out[str(k).strip().upper()] = dec
+                        return out
+                    except Exception:
+                        return {}
+
+                fc_decisions = _load_fc_split_decisions()
+                confirmed_skip_rows: list[dict[str, str]] = []
                 single_ok_rows: list[dict[str, str]] = []
                 for r in matched_rows:
                     oid = _fc_oid(r)
+                    oid_up = oid.upper()
                     try:
                         sc = int(r.get("skuCount") or 0)
                     except Exception:
@@ -1985,10 +2008,18 @@ def _process_channel_orders_impl(
                     is_multi_sku = sc > 1 or (bool(oid) and oid_counts.get(oid, 0) > 1)
                     qty_val = _extract_oms_row_qty(r)
                     is_multi_qty = qty_val > 1
-                    if is_multi_sku:
-                        skipped_multi_sku.append(r)
-                    elif is_multi_qty:
-                        skipped_multi_qty.append(r)
+                    if is_multi_sku or is_multi_qty:
+                        dec = fc_decisions.get(oid_up, "")
+                        if dec == "process":
+                            print(f"[FC_OVERRIDE_PROCESS] Processing order {oid} per panel decision")
+                            single_ok_rows.append(r)
+                        elif dec == "skip":
+                            print(f"[FC_CONFIRMED_SKIP] Skipping order {oid} per panel decision (no alert)")
+                            confirmed_skip_rows.append(r)
+                        elif is_multi_sku:
+                            skipped_multi_sku.append(r)
+                        else:
+                            skipped_multi_qty.append(r)
                     else:
                         single_ok_rows.append(r)
 

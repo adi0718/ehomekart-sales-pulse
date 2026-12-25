@@ -803,6 +803,35 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     onWorkflowDispatched?.();
   };
 
+  const handleFcDecision = async (item: OpsAttentionItem, decision: 'skip' | 'process') => {
+    if (isDemoMode || !session?.access_token) return;
+    setBusyAttentionId(item.id);
+    try {
+      const detIds = Array.isArray(item.details_json?.order_ids)
+        ? item.details_json.order_ids.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const orderIds = detIds.length > 0 ? detIds : item.order_id ? [item.order_id] : [];
+      const resp = await fetch('/api/order-actions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'fc_split_decision',
+          attention_id: item.id,
+          order_ids: orderIds,
+          decision,
+        }),
+      });
+      if (resp.ok) {
+        setAttentionItems((prev) => prev.filter((x) => x.id !== item.id));
+      }
+    } finally {
+      setBusyAttentionId(null);
+    }
+  };
+
   const handleAttentionAction = async (
     attentionId: number,
     operation: 'mark_handled' | 'retry'
@@ -2097,6 +2126,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         busyId={busyAttentionId}
         onAction={handleAttentionAction}
         onRelogin={(target) => onOpenPhoneLogin(target)}
+        onFcDecision={handleFcDecision}
       />
 
       {/* 5. COLLAPSED-BY-DEFAULT SCHEDULE EDITOR */}

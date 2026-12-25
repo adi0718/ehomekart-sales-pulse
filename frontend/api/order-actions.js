@@ -789,6 +789,74 @@ export default async function handler(req, res) {
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
   const action = String(body.action || '').trim();
 
+  if (action === 'fc_split_decision') {
+    if (!auth.hasFullOpsAccess) {
+      return res.status(403).json({ error: 'Restricted to owner and office ops.' });
+    }
+    const decision = String(body.decision || '').trim().toLowerCase();
+    if (decision !== 'skip' && decision !== 'process') {
+      return res.status(400).json({ error: "decision must be 'skip' or 'process'." });
+    }
+    const rawIds = Array.isArray(body.order_ids)
+      ? body.order_ids
+      : body.order_id
+      ? [body.order_id]
+      : [];
+    const orderIds = Array.from(
+      new Set(rawIds.map((x) => String(x || '').trim().toUpperCase()).filter(Boolean))
+    );
+    if (orderIds.length === 0) {
+      return res.status(400).json({ error: 'At least one order_id is required.' });
+    }
+    const existing = (await readBucketJson(supabaseUrl, serviceKey, 'fc_split_decisions.json')) || {};
+    const nowIso = new Date().toISOString();
+    const updatedMap = typeof existing === 'object' && existing !== null ? { ...existing } : {};
+    for (const oid of orderIds) {
+      updatedMap[oid] = {
+        decision,
+        updated_by: auth.email || 'panel',
+        updated_at: nowIso,
+      };
+    }
+    await writeBucketJson(supabaseUrl, serviceKey, 'fc_split_decisions.json', updatedMap);
+
+    // Mark the matching attention card handled
+    const attentionId = Number(body.attention_id || 0);
+    if (attentionId > 0) {
+      await fetch(`${supabaseUrl}/rest/v1/ops_attention?id=eq.${attentionId}`, {
+        method: 'PATCH',
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          status: 'handled',
+          handled_by: decision === 'process' ? 'fc_process_approved' : 'fc_skip_confirmed',
+          handled_at: nowIso,
+        }),
+      });
+    }
+
+    // If approved to process, enqueue FirstCry process immediately at high priority
+    let enqueuedJob = null;
+    if (decision === 'process') {
+      enqueuedJob = await enqueueOpsJob(supabaseUrl, serviceKey, {
+        type: 'process',
+        channel: 'fc',
+        params: { dates: 'today,tomorrow,future', fc_override_order_ids: orderIds },
+        priority: 100,
+        requested_by: auth.email || 'panel',
+      });
+    }
+    return res.status(200).json({
+      ok: true,
+      decision,
+      order_ids: orderIds,
+      enqueued_job: enqueuedJob,
+    });
+  }
+
   if (action === 'save_ads_config') {
     if (!auth.hasFullOpsAccess) {
       return res.status(403).json({ error: 'Restricted to owner and office ops.' });

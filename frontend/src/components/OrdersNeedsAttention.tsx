@@ -16,6 +16,7 @@ interface OrdersNeedsAttentionProps {
   busyId: number | null;
   onAction: (id: number, operation: 'mark_handled' | 'retry') => void;
   onRelogin: (target: PortalReloginTarget) => void;
+  onFcDecision?: (item: OpsAttentionItem, decision: 'skip' | 'process') => void;
 }
 
 const KIND_META: Record<string, { label: string; cls: string }> = {
@@ -78,6 +79,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
   busyId,
   onAction,
   onRelogin,
+  onFcDecision,
 }) => {
   const nowMs = Date.now();
   // Persistent DO NOT PACK warnings never auto-hide until manually marked handled
@@ -302,6 +304,10 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
           const isBusy = busyId === item.id;
           const omsUrl = getOmsUrl(item);
           const isSession = item.kind === 'session_expired';
+          const isFcSplit =
+            String(item.channel || '').toLowerCase() === 'fc' &&
+            (String(item.details_json?.reason || '').includes('multi_sku') ||
+              String(item.summary || '').toLowerCase().includes('split required'));
 
           return (
             <div
@@ -357,6 +363,28 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                 >
                   Copy
                 </button>
+                {isFcSplit && onFcDecision && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onFcDecision(item, 'skip')}
+                      className="min-h-[30px] px-2.5 py-1 rounded-md border border-warning/40 bg-warning-soft text-warning text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      title="Confirm skipping this FirstCry multi-qty/SKU order (stops error alerts)"
+                    >
+                      Skip
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onFcDecision(item, 'process')}
+                      className="min-h-[30px] px-2.5 py-1 rounded-md border border-success/40 bg-success-soft text-success text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      title="Approve processing this FirstCry order in OMSGuru and run now"
+                    >
+                      Process
+                    </button>
+                  </>
+                )}
                 {isSession ? (
                   <button
                     type="button"

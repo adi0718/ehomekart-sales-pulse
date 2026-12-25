@@ -1089,6 +1089,36 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 with _LOG_LOCK:
                     print(f"[ops_worker:{host}] Auto-print skipped for job #{job_id}: {ap_exc}", flush=True)
 
+        # Refresh audit proof screenshot for THAT channel only after live order processing finishes
+        if jtype == "process" and not params.get("dry_run") and final_job_status in ("ok", "partial"):
+            ch_low = str(jch or "").strip().lower()
+            post_audit_ch = (
+                "flex" if ch_low in ("flex", "sellerflex", "flex_pick")
+                else ("flipkart" if ch_low in ("flipkart", "fk")
+                else ("df" if ch_low in ("df", "amazon_df") else ""))
+            )
+            if post_audit_ch:
+                try:
+                    ins_pa = _try_insert_slot_job(
+                        client,
+                        {
+                            "type": "scan",
+                            "channel": "portal_audit",
+                            "params": {"channels": [post_audit_ch], "force_proof": True, "no_notify": True},
+                            "source": "post_process",
+                            "priority": 40,
+                            "status": "queued",
+                            "slot_key": f"post_audit|{post_audit_ch}|{job_id}",
+                            "requested_by": f"post_process:{host}",
+                        },
+                    )
+                    if ins_pa:
+                        with _LOG_LOCK:
+                            print(f"[ops_worker:{host}] Enqueued single-channel audit screenshot for {post_audit_ch} (after job #{job_id})", flush=True)
+                except Exception as pa_exc:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] post_process audit enqueue skipped ({pa_exc})", flush=True)
+
         if jtype == "pick" and params.get("chain_process") and not params.get("dry_run") and final_job_status in ("ok", "partial", "error"):
             try:
                 rr_chain = _read_run_row(client, run_id) or {}
