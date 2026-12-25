@@ -1019,7 +1019,20 @@ def print_items_on_pc(
         except Exception:
             copies = 1
 
-        if sumatra is not None:
+        from tsc_tspl import print_pdf_small_mrp_tspl, should_use_raw_tspl
+
+        if should_use_raw_tspl(kind, target_printer):
+            try:
+                tspl_res = print_pdf_small_mrp_tspl(sp, target_printer, copies=copies, doc_name="eHomeKart MRP")
+                print(
+                    f"[print_queue] RAW TSPL printed {sp.name} -> {target_printer!r} "
+                    f"pages={tspl_res['pages']} bytes={tspl_res['bytes']} dpi={tspl_res['dpi']} job={tspl_res['job_id']}",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(f"[print_queue] RAW TSPL FAILED for {sp.name} -> {target_printer!r}: {exc}", flush=True)
+                raise RuntimeError(f"Raw TSPL print failed for {sp.name} on {target_printer!r}: {exc}") from exc
+        elif sumatra is not None:
             psettings = _build_sumatra_settings(opts)
             proc = subprocess.run(
                 [
@@ -1750,7 +1763,26 @@ def reprint_order(
             if target_clean not in valid:
                 print(f"[reprint_order] SKIP {key}: printer {target_clean!r} not in installed printers", flush=True)
                 continue
-            if sumatra is not None:
+            from tsc_tspl import print_pdf_small_mrp_tspl, should_use_raw_tspl
+
+            if should_use_raw_tspl(key, target_clean):
+                try:
+                    tspl_res = print_pdf_small_mrp_tspl(
+                        pdf_file,
+                        target_clean,
+                        copies=int(opts.get("copies") or 1),
+                        doc_name="eHomeKart MRP",
+                    )
+                    print(
+                        f"[reprint_order] RAW TSPL {key} -> printer={target_clean!r} "
+                        f"pages={tspl_res['pages']} bytes={tspl_res['bytes']} job={tspl_res['job_id']}",
+                        flush=True,
+                    )
+                    printed_files.append(Path(pdf_file).name)
+                except Exception as exc:
+                    print(f"[reprint_order] RAW TSPL FAILED {key} -> {target_clean!r}: {exc}", flush=True)
+                    raise
+            elif sumatra is not None:
                 psettings = _build_sumatra_settings(opts)
                 print(f"[reprint_order] PRINT {key} -> printer={target_clean!r} settings={psettings!r} file={pdf_file}", flush=True)
                 proc = subprocess.run(

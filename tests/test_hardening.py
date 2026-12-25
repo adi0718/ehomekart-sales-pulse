@@ -1778,5 +1778,89 @@ class TestMrpLabels(unittest.TestCase):
             self.assertEqual(batch["large_mrp_count"], 14)
 
 
+class TestRawTsplSmallMrp(unittest.TestCase):
+    def test_tspl_header_and_bitmap_polarity(self):
+        import tsc_tspl as tt
+
+        # 10 dots wide x 2 rows: row 0 = all white (255), row 1 = 8 black (0) + 2 white (255)
+        # Note: width_bytes = ceil(10 / 8) = 2; padding bits in last byte stay 1 (white).
+        gray = bytes([255] * 10 + [0] * 8 + [255] * 2)
+        w_bytes, raw = tt.grayscale_to_tspl_bitmap(gray, 10, 2, threshold=180)
+        self.assertEqual(w_bytes, 2)
+        self.assertEqual(raw, bytes([0xFF, 0xFF, 0x00, 0xFF]))
+
+        payload = tt.build_tspl_for_page(
+            10, 2, w_bytes, raw,
+            width_mm=50.0, height_mm=25.0, gap_mm=2.0, direction=1, density=8, copies=1,
+        )
+        self.assertTrue(payload.startswith(b"SIZE 50 mm, 25 mm\r\nGAP 2 mm, 0 mm\r\nDIRECTION 1\r\nDENSITY 8\r\nCLS\r\nBITMAP 0,0,2,2,0,"))
+        self.assertIn(raw, payload)
+        self.assertTrue(payload.endswith(b"\r\nPRINT 1,1\r\n"))
+
+    def test_tspl_routing_strictly_small_mrp_on_tsc_da310(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        import print_queue as pq
+        import tsc_tspl as tt
+
+        # Routing matrix
+        self.assertTrue(tt.should_use_raw_tspl("mrp_small", "TSC DA310 (Copy 1)"))
+        self.assertTrue(tt.should_use_raw_tspl("small_mrp", "TSC DA310 (Copy 2)"))
+        self.assertTrue(tt.should_use_raw_tspl("mrp_small", "TSC DA310"))
+        self.assertFalse(tt.should_use_raw_tspl("labels", "TSC DA310"))
+        self.assertFalse(tt.should_use_raw_tspl("shipping_label", "TSC DA310"))
+        self.assertFalse(tt.should_use_raw_tspl("mrp_a5", "TSC DA310 (Copy 1)"))
+        self.assertFalse(tt.should_use_raw_tspl("invoices", "HP LaserJet Pro MFP M126 plus series"))
+        self.assertFalse(tt.should_use_raw_tspl("mrp_small", "HP LaserJet Pro MFP M126 plus series"))
+
+        # Verify execute_print_queue_action passes exact selected printer name to raw TSPL
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tp = root / "2026-12-25" / "TO_PRINT"
+            tp.mkdir(parents=True)
+            (tp / "DF_1305_MRP1_B12.pdf").write_bytes(b"%PDF-1.4")
+            fake_printers = [
+                {"name": "TSC DA310", "is_default": True},
+                {"name": "TSC DA310 (Copy 1)", "is_default": False},
+                {"name": "TSC DA310 (Copy 2)", "is_default": False},
+            ]
+            mock_tspl = MagicMock(return_value={"ok": True, "pages": 1, "bytes": 100, "dpi": 300, "job_id": 1})
+            with (
+                patch.object(pq, "DAILY_SLIPS_ROOT", root),
+                patch.object(pq, "_list_windows_printers", return_value=fake_printers),
+                patch.object(pq, "_find_sumatra_pdf", return_value=Path(r"C:\fake\SumatraPDF.exe")),
+                patch.object(pq.subprocess, "run") as mock_subproc,
+                patch.object(tt, "print_pdf_small_mrp_tspl", mock_tspl),
+            ):
+                pq.execute_print_queue_action(
+                    {
+                        "print_action": "print",
+                        "date": "2026-12-25",
+                        "files": ["DF_1305_MRP1_B12.pdf"],
+                        "df_small_label_printer": "TSC DA310 (Copy 1)",
+                        "auto_move_printed": False,
+                    }
+                )
+            mock_tspl.assert_called_once()
+            self.assertEqual(mock_tspl.call_args.args[1], "TSC DA310 (Copy 1)")
+            mock_subproc.assert_not_called()
+
+    def test_tspl_refuses_non_50x25_page(self):
+        import tempfile
+        from pathlib import Path
+        import pymupdf as fitz
+        import tsc_tspl as tt
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "a4.pdf"
+            doc = fitz.open()
+            doc.new_page(width=595, height=842)
+            doc.save(str(p))
+            doc.close()
+            with self.assertRaises(ValueError):
+                tt.render_pdf_to_tspl_bytes(p)
+
+
 if __name__ == "__main__":
     unittest.main()
