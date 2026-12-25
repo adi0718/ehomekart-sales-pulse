@@ -1658,6 +1658,40 @@ def _try_fk_excel_download_ids(pg: Any) -> tuple[set[str], str]:
         return set(), f"dl_err:{type(exc).__name__}"
 
 
+def _is_fk_marketing_page(body_text: str) -> bool:
+    low = (body_text or "").lower()
+    return ("why do sellers love selling on flipkart" in low) or ("14 lakh+" in low)
+
+
+def _dismiss_fk_popups(pg: Any) -> None:
+    """Dismiss Flipkart in-page notification/promo overlays ('Don't Allow', 'Not Now', 'Later')."""
+    try:
+        for label in ("Don't Allow", "Not Now", "Later"):
+            btn = pg.locator(
+                f"button:has-text(\"{label}\"), [role='button']:has-text(\"{label}\"), a:has-text(\"{label}\")"
+            ).first
+            if btn.count() > 0 and btn.is_visible():
+                btn.click(force=True, timeout=2000)
+                pg.wait_for_timeout(400)
+    except Exception:
+        pass
+    try:
+        pg.evaluate(
+            """() => {
+              const modals = Array.from(document.querySelectorAll('[role="dialog"], .modal, [class*="notification" i]'));
+              for (const m of modals) {
+                const txt = (m.innerText || '').toLowerCase();
+                if (!/notification|allow|subscribe|browser alert|turn on/i.test(txt)) continue;
+                const btns = Array.from(m.querySelectorAll('button, [role="button"], a'));
+                const dismiss = btns.find(b => /don'?t\\s*allow|not\\s*now|later|dismiss|close|no\\s*thanks/i.test((b.innerText || b.getAttribute('aria-label') || '').trim()));
+                if (dismiss) dismiss.click();
+              }
+            }"""
+        )
+    except Exception:
+        pass
+
+
 def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
@@ -1678,6 +1712,19 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
         ephemeral=(os.name != "nt"),
     )
     try:
+        try:
+            c.add_init_script(
+                """() => {
+                  try {
+                    if (typeof Notification !== 'undefined') {
+                      Object.defineProperty(Notification, 'permission', { get: () => 'denied', configurable: true });
+                      Notification.requestPermission = () => Promise.resolve('denied');
+                    }
+                  } catch (e) {}
+                }"""
+            )
+        except Exception:
+            pass
         pg = c.pages[0] if c.pages else c.new_page()
         pg.set_viewport_size({"width": 1366, "height": 1100})
 
@@ -1705,18 +1752,36 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
         pg.on("response", _on_fk_response)
         pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
         pg.wait_for_timeout(4500)
+        _dismiss_fk_popups(pg)
         _fk_body = pg.evaluate("() => (document.body?.innerText || '')")
-        _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or ("why do sellers love selling on flipkart" in _fk_body.lower())
+        _fk_is_mkt = _is_fk_marketing_page(_fk_body)
+        _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or _fk_is_mkt
         if _fk_logged_out:
-            relogin_ok, relogin_reason = ((pg.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=35000), pg.wait_for_timeout(2500)) and None) or try_auto_relogin(pg, "flipkart")
-            if relogin_ok:
-                pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
-                pg.wait_for_timeout(4500)
-                _fk_body = pg.evaluate("() => (document.body?.innerText || '')")
-                _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or ("why do sellers love selling on flipkart" in _fk_body.lower())
+            pg.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=35000)
+            pg.wait_for_timeout(2500)
+            _dismiss_fk_popups(pg)
+            relogin_ok, relogin_reason = try_auto_relogin(pg, "flipkart")
+            if not relogin_ok:
+                out["status"] = "login_required"
+                out["note"] = (
+                    f"fk_marketing_page relogin={relogin_reason}"
+                    if _fk_is_mkt
+                    else f"url={pg.url[:100]} relogin={relogin_reason}"
+                ).strip()
+                return out
+            pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
+            pg.wait_for_timeout(4500)
+            _dismiss_fk_popups(pg)
+            _fk_body = pg.evaluate("() => (document.body?.innerText || '')")
+            _fk_is_mkt = _is_fk_marketing_page(_fk_body)
+            _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or _fk_is_mkt
             if _fk_logged_out:
                 out["status"] = "session_expired"
-                out["note"] = f"url={pg.url[:100]} relogin={relogin_reason}".strip()
+                out["note"] = (
+                    f"fk_marketing_page relogin={relogin_reason}"
+                    if _fk_is_mkt
+                    else f"url={pg.url[:100]} relogin={relogin_reason}"
+                ).strip()
                 return out
         body_txt = pg.evaluate("() => (document.body?.innerText || '')")
         # Flipkart Forward Orders displays count ABOVE label: "0\nTo Accept", "0\nTo Pack", "24\nTo Dispatch"
@@ -1730,18 +1795,21 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             to_disp = int(m_disp.group(1)) if m_disp else 0
             m_up = re.search(r"(\d+)\s*\n+\s*Upcoming\s+Orders\b", body_txt, re.I)
             upcoming = int(m_up.group(1)) if m_up else 0
-            _fk_b2 = (pg.evaluate("() => (document.body?.innerText || '')") or "").lower()
-            if "why do sellers love selling on flipkart" in _fk_b2 or "14 lakh+" in _fk_b2:
-                _ok, _rsn = ((pg.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=35000), pg.wait_for_timeout(2500)) and None) or try_auto_relogin(pg, "flipkart")
-        if not _ok:
-            out["status"] = "login_required"
-            out["note"] = f"fk_marketing_page relogin={_rsn}"
-            return out
-        if _ok:
-                    pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
-                    pg.wait_for_timeout(6000)
-                    _fk_b2 = (pg.evaluate("() => (document.body?.innerText || '')") or "").lower()
-                if "why do sellers love selling on flipkart" in _fk_b2 or "14 lakh+" in _fk_b2:
+            _fk_b2 = pg.evaluate("() => (document.body?.innerText || '')") or ""
+            if _is_fk_marketing_page(_fk_b2):
+                pg.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=35000)
+                pg.wait_for_timeout(2500)
+                _dismiss_fk_popups(pg)
+                _ok, _rsn = try_auto_relogin(pg, "flipkart")
+                if not _ok:
+                    out["status"] = "login_required"
+                    out["note"] = f"fk_marketing_page relogin={_rsn}"
+                    return out
+                pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
+                pg.wait_for_timeout(6000)
+                _dismiss_fk_popups(pg)
+                _fk_b2 = pg.evaluate("() => (document.body?.innerText || '')") or ""
+                if _is_fk_marketing_page(_fk_b2):
                     out["status"] = "session_expired"
                     out["note"] = f"fk_marketing_page relogin={_rsn}"
                     return out
@@ -1926,6 +1994,10 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 f"Mapped={len(fk_status_map)}" + (f" ({detail_str})" if detail_str else "")
             )
         else:
+            if _is_fk_marketing_page(body_txt) or _is_signin_url(pg.url):
+                out["status"] = "session_expired"
+                out["note"] = f"fk_marketing_page url={pg.url[:100]}"
+                return out
             oids = sorted({m.upper() for m in _RE_FK_OID.findall(body_txt)})
             m_pend = re.search(r"Pending\s+Labels?\s*\n?\s*(\d+)|To\s+Pack\s*\n?\s*(\d+)", body_txt, re.I)
             cnt = int((m_pend.group(1) or m_pend.group(2)) if m_pend else 0)
