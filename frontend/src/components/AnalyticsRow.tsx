@@ -468,24 +468,47 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               <button
                 type="button"
                 onClick={() => setShowMilestones((v) => !v)}
-                className={`min-h-[28px] px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                style={
                   showMilestones
-                    ? 'bg-[#F8EAE3] border-[#D99B83] text-[#8F3F28]'
-                    : 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900'
-                }`}
+                    ? {
+                        backgroundColor: 'var(--accent-soft)',
+                        borderColor: 'var(--accent)',
+                        color: 'var(--accent)',
+                      }
+                    : {
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-card)',
+                        color: 'var(--text-secondary)',
+                      }
+                }
+                className="min-h-[28px] px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer"
               >
                 Milestones
               </button>
-              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[10.5px] font-semibold">
+              <div
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-card)',
+                }}
+                className="inline-flex rounded-lg p-0.5 border text-[10.5px] font-semibold"
+              >
                 {([7, 14] as AvgWindow[]).map((w) => (
                   <button
                     key={w}
                     type="button"
                     onClick={() => setAvgWindow(w)}
-                    className={`min-h-[26px] px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                    style={
                       avgWindow === w
-                        ? 'bg-white text-[#8F3F28] shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? {
+                            backgroundColor: 'var(--bg-card)',
+                            color: 'var(--text-primary)',
+                          }
+                        : {
+                            color: 'var(--text-secondary)',
+                          }
+                    }
+                    className={`min-h-[26px] px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                      avgWindow === w ? 'shadow-xs' : ''
                     }`}
                   >
                     {w}d Avg
@@ -697,13 +720,13 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     key={`ms-${m.value}`}
                     y={m.value}
                     stroke="#C26347"
-                    strokeOpacity={0.35}
+                    strokeOpacity={0.45}
                     strokeDasharray="3 4"
                     label={{
                       value: m.label,
                       position: 'insideTopRight',
                       fontSize: 10,
-                      fill: '#8F3F28',
+                      fill: 'var(--accent)',
                       fontWeight: 700,
                     }}
                   />
@@ -859,26 +882,44 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
 
       {/* Option B: Timeline Race Track (Dot Plot) docked directly underneath */}
       {chartMode === 'equity' && milestonePace.milestones.length > 0 && (
-        <div className="mt-3 pt-3 border-t border-stone-200/80 space-y-2.5">
+        <div
+          style={{ borderColor: 'var(--border-card)' }}
+          className="mt-3 pt-3 border-t space-y-2.5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <h3 className="text-[11px] font-bold uppercase tracking-wide text-stone-700">
+              <h3
+                style={{ color: 'var(--text-primary)' }}
+                className="text-[11px] font-bold uppercase tracking-wide"
+              >
                 Milestone Race Track
               </h3>
-              <span className="text-[10.5px] text-stone-500">
+              <span
+                style={{ color: 'var(--text-secondary)' }}
+                className="text-[10.5px]"
+              >
                 vs {avgLegendLabel}
                 {milestonePace.avgDaysUsed > 0 && milestonePace.avgDaysUsed < avgWindow
                   ? ` (${milestonePace.avgDaysUsed}d avail.)`
                   : ''}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-[10.5px] text-stone-600">
+            <div
+              style={{ color: 'var(--text-secondary)' }}
+              className="flex flex-wrap items-center gap-3 text-[10.5px]"
+            >
               <span className="inline-flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#C26347] inline-block" />
                 Current
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full border-2 border-slate-500 bg-white inline-block" />
+                <span
+                  style={{
+                    borderColor: 'var(--text-secondary)',
+                    backgroundColor: 'var(--bg-card)',
+                  }}
+                  className="w-2.5 h-2.5 rounded-full border-2 inline-block"
+                />
                 {prevLegendLabel}
               </span>
               <span className="inline-flex items-center gap-1">
@@ -898,6 +939,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               const curPct = pctOf(m.currentMin);
               const prevPct = pctOf(m.prevMin);
               const avgPct = pctOf(m.avgMin);
+              const fillPct = curPct !== null ? curPct : m.progressPct > 0 ? Math.min(100, m.progressPct) : 0;
               const tooltipText = [
                 `${m.label} milestone`,
                 `Current: ${m.currentLabel || `${m.progressPct}% reached`}`,
@@ -912,7 +954,15 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   ? 'bg-rose-50 text-rose-700 border-rose-200'
                   : m.deltaKind === 'progress'
                   ? 'bg-amber-50 text-amber-800 border-amber-200'
-                  : 'bg-stone-100 text-stone-700 border-stone-200';
+                  : '';
+              const deltaBadgeStyle =
+                m.deltaKind === 'even'
+                  ? {
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-card)',
+                      color: 'var(--text-secondary)',
+                    }
+                  : undefined;
 
               return (
                 <div
@@ -921,17 +971,34 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   className="grid grid-cols-[54px_1fr_64px] sm:grid-cols-[62px_1fr_72px] items-center gap-2 sm:gap-3"
                 >
                   {/* Left milestone pill */}
-                  <span className="px-1.5 py-0.5 rounded-md bg-[#FBF4F0] border border-[#E5C9BC] text-[10.5px] font-bold font-mono-num text-[#8F3F28] text-center truncate">
+                  <span
+                    style={{
+                      backgroundColor: 'var(--accent-soft)',
+                      borderColor: 'var(--border-card)',
+                      color: 'var(--text-primary)',
+                    }}
+                    className="px-1.5 py-0.5 rounded-md border text-[10.5px] font-bold font-mono-num text-center truncate"
+                  >
                     {m.label}
                   </span>
 
                   {/* Horizontal race track */}
                   <div className="relative h-6 flex items-center">
-                    <div className="w-full h-1.5 rounded-full bg-stone-100 border border-stone-200/70 overflow-hidden">
-                      {m.currentMin === null && m.progressPct > 0 && (
+                    <div
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-card)',
+                      }}
+                      className="w-full h-1.5 rounded-full border overflow-hidden"
+                    >
+                      {fillPct > 0 && (
                         <div
-                          className="h-full bg-[#C26347]/25 rounded-full transition-all"
-                          style={{ width: `${Math.min(100, m.progressPct)}%` }}
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: `${fillPct}%`,
+                            backgroundColor: '#C26347',
+                            opacity: curPct !== null ? 0.32 : 0.22,
+                          }}
                         />
                       )}
                     </div>
@@ -940,8 +1007,11 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     {avgPct !== null && (
                       <span
                         title={`${avgLegendLabel}: ${m.avgLabel}`}
-                        className="absolute -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-emerald-600 border border-white shadow-xs z-10"
-                        style={{ left: `${avgPct}%` }}
+                        style={{
+                          left: `${avgPct}%`,
+                          borderColor: 'var(--bg-card)',
+                        }}
+                        className="absolute -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-emerald-600 border shadow-xs z-10"
                       />
                     )}
 
@@ -949,8 +1019,12 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     {prevPct !== null && (
                       <span
                         title={`Prev: ${m.prevLabel}`}
-                        className="absolute -translate-x-1/2 w-3 h-3 rounded-full border-2 border-slate-500 bg-white shadow-xs z-20"
-                        style={{ left: `${prevPct}%` }}
+                        style={{
+                          left: `${prevPct}%`,
+                          borderColor: 'var(--text-secondary)',
+                          backgroundColor: 'var(--bg-card)',
+                        }}
+                        className="absolute -translate-x-1/2 w-3 h-3 rounded-full border-2 shadow-xs z-20"
                       />
                     )}
 
@@ -958,14 +1032,18 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     {curPct !== null && (
                       <span
                         title={`Current: ${m.currentLabel}`}
-                        className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#C26347] border-2 border-white shadow-sm z-30"
-                        style={{ left: `${curPct}%` }}
+                        style={{
+                          left: `${curPct}%`,
+                          borderColor: 'var(--bg-card)',
+                        }}
+                        className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#C26347] border-2 shadow-sm z-30"
                       />
                     )}
                   </div>
 
                   {/* Right delta / progress pill */}
                   <span
+                    style={deltaBadgeStyle}
                     className={`px-1.5 py-0.5 rounded-full border text-[10px] font-bold font-mono-num text-center whitespace-nowrap ${deltaBadgeCls}`}
                   >
                     {m.deltaText}
@@ -977,7 +1055,10 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
             {/* Shared horizontal time axis */}
             <div className="grid grid-cols-[54px_1fr_64px] sm:grid-cols-[62px_1fr_72px] gap-2 sm:gap-3 pt-0.5">
               <div />
-              <div className="relative h-4 text-[9.5px] sm:text-[10px] font-mono-num text-stone-400">
+              <div
+                style={{ color: 'var(--text-secondary)' }}
+                className="relative h-4 text-[10px] sm:text-[11px] font-medium font-mono-num"
+              >
                 {milestonePace.axisTicks.map((tk, idx) => {
                   const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);
                   const pct = Math.max(0, Math.min(100, ((tk.min - milestonePace.axisMin) / span) * 100));
