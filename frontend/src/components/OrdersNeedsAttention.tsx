@@ -456,7 +456,7 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                                   <div className="space-y-0.5">
                                     {row.sku_lines.map((ln, idx) => (
                                       <div key={`${row.order_id}-q-${idx}`}>
-                                        {ln.qty !== null ? ln.qty : row.qty !== null ? row.qty : '—'}
+                                        {ln.qty !== null ? ln.qty : '—'}
                                       </div>
                                     ))}
                                   </div>
