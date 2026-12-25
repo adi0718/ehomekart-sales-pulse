@@ -31,6 +31,47 @@ const KIND_META: Record<string, { label: string; cls: string }> = {
   worker_error: { label: 'Worker Timeout / Error', cls: 'bg-danger-soft text-danger border-danger/35' },
 };
 
+interface FcSplitRow {
+  order_id: string;
+  skus: string[];
+  qty: number | null;
+  reason: string;
+}
+
+function getFcSplitRows(item: OpsAttentionItem): FcSplitRow[] {
+  const d = item.details_json || {};
+  if (Array.isArray(d.items) && d.items.length > 0) {
+    return d.items.map((it: any) => ({
+      order_id: String(it?.order_id || '—'),
+      skus: Array.isArray(it?.skus) ? it.skus.map((s: any) => String(s || '').trim()).filter(Boolean) : [],
+      qty: typeof it?.qty === 'number' ? it.qty : null,
+      reason: String(it?.reason || ''),
+    }));
+  }
+  const oids: string[] = Array.isArray(d.order_ids)
+    ? d.order_ids.map((x: any) => String(x || '').trim()).filter(Boolean)
+    : item.order_id
+    ? [String(item.order_id).trim()]
+    : [];
+  const skus: string[] = Array.isArray(d.skus)
+    ? d.skus.map((s: any) => String(s || '').trim()).filter(Boolean)
+    : [];
+  const totalQty = typeof d.total_qty === 'number' ? d.total_qty : null;
+  const multiSkuSet = new Set(Array.isArray(d.multi_sku_order_ids) ? d.multi_sku_order_ids.map(String) : []);
+  const multiQtySet = new Set(Array.isArray(d.multi_qty_order_ids) ? d.multi_qty_order_ids.map(String) : []);
+  return oids.map((oid) => {
+    const rs: string[] = [];
+    if (multiSkuSet.has(oid) || skus.length > 1) rs.push('multi-SKU');
+    if (multiQtySet.has(oid) || (typeof totalQty === 'number' && totalQty > 1)) rs.push('multi-qty');
+    return {
+      order_id: oid,
+      skus: oids.length === 1 ? skus : [],
+      qty: oids.length === 1 ? totalQty : null,
+      reason: rs.join(' & ') || 'check split',
+    };
+  });
+}
+
 function getDoNotShipIds(item: OpsAttentionItem): string[] {
   const raw = item.details_json?.do_not_ship_order_ids;
   if (!Array.isArray(raw)) return [];
@@ -343,9 +384,66 @@ export const OrdersNeedsAttention: React.FC<OrdersNeedsAttentionProps> = ({
                     {formatIstTime(item.created_at)}
                   </span>
                 </div>
-                <p className="text-[11.5px] text-fg whitespace-pre-line break-words leading-snug">
-                  {item.summary}
-                </p>
+                {isFcSplit ? (
+                  <div className="mt-1.5 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-fg-2">
+                      Decide <span className="text-warning">Skip</span> (manual on FC portal) or{' '}
+                      <span className="text-success">Process</span> (run in OMSGuru):
+                    </div>
+                    <div
+                      className="rounded-md border overflow-hidden"
+                      style={{ borderColor: 'var(--border-card)', backgroundColor: 'var(--bg-subtle)' }}
+                    >
+                      <table className="w-full text-[11px] text-left">
+                        <thead>
+                          <tr
+                            className="text-[10px] uppercase tracking-wide"
+                            style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-card)' }}
+                          >
+                            <th className="px-2 py-1 font-semibold">Order ID</th>
+                            <th className="px-2 py-1 font-semibold">SKU(s)</th>
+                            <th className="px-2 py-1 font-semibold text-center">Qty</th>
+                            <th className="px-2 py-1 font-semibold text-right">Flag</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {getFcSplitRows(item).map((row) => (
+                            <tr
+                              key={row.order_id}
+                              style={{ borderTop: '1px solid var(--border-card)' }}
+                            >
+                              <td className="px-2 py-1 font-mono-num font-bold text-fg whitespace-nowrap">
+                                {row.order_id}
+                              </td>
+                              <td className="px-2 py-1 font-mono text-fg-2 break-all">
+                                {row.skus.length > 0 ? row.skus.join(', ') : '—'}
+                              </td>
+                              <td className="px-2 py-1 text-center font-mono-num font-bold text-fg whitespace-nowrap">
+                                {row.qty !== null ? row.qty : '—'}
+                              </td>
+                              <td className="px-2 py-1 text-right whitespace-nowrap">
+                                <span
+                                  className="px-1.5 py-0.5 rounded border text-[10px] font-semibold"
+                                  style={{
+                                    backgroundColor: 'var(--warning-soft, rgba(245,158,11,0.18))',
+                                    color: 'var(--warning, #fbbf24)',
+                                    borderColor: 'color-mix(in srgb, var(--warning, #fbbf24) 38%, transparent)',
+                                  }}
+                                >
+                                  {row.reason || 'split'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11.5px] text-fg whitespace-pre-line break-words leading-snug">
+                    {item.summary}
+                  </p>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">

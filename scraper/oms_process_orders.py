@@ -2044,15 +2044,50 @@ def _process_channel_orders_impl(
                             reasons.append("multi-SKU")
                         if multi_qty_oids:
                             reasons.append("multi-qty")
+                        fc_item_map: dict[str, dict[str, object]] = {}
+                        for r_sk in skipped_manual_fc:
+                            oid_sk = (_fc_oid(r_sk) or r_sk.get("cb") or "unknown").strip()
+                            sku_cell = str(r_sk.get("skuCell") or "")
+                            found_skus = [
+                                s.strip()
+                                for s in re.findall(r"SkuCode\s*[: ]?\s*([A-Za-z0-9_|./-]+)", sku_cell, re.I)
+                                if s.strip()
+                            ]
+                            if not found_skus and sku_cell.strip():
+                                found_skus = [sku_cell.strip().splitlines()[0][:40]]
+                            qty_sk = _extract_oms_row_qty(r_sk)
+                            ent = fc_item_map.setdefault(oid_sk, {"order_id": oid_sk, "skus": [], "qty": 0, "reasons": set()})
+                            for fs in found_skus:
+                                if fs not in ent["skus"]:
+                                    ent["skus"].append(fs)
+                            ent["qty"] = int(ent["qty"]) + max(1, int(qty_sk or 1))
+                            if r_sk in skipped_multi_sku:
+                                ent["reasons"].add("multi-SKU")
+                            if r_sk in skipped_multi_qty:
+                                ent["reasons"].add("multi-qty")
+                        fc_items_payload = [
+                            {
+                                "order_id": v["order_id"],
+                                "skus": list(v["skus"])[:5],
+                                "qty": int(v["qty"]),
+                                "reason": " & ".join(sorted(v["reasons"])),
+                            }
+                            for v in list(fc_item_map.values())[:50]
+                        ]
+                        summary_lines = [
+                            f"{it['order_id']} — {', '.join(it['skus']) or 'SKU'} × {it['qty']} ({it['reason']})"
+                            for it in fc_items_payload[:6]
+                        ]
                         record_attention(
                             "pack_failed",
                             channel="fc",
-                            summary=f"FirstCry manual portal split required ({' & '.join(reasons)}): {', '.join(all_skipped_oids[:5])}",
+                            summary=f"FirstCry split decision needed ({len(fc_items_payload)} order(s)):\n" + "\n".join(summary_lines),
                             details={
                                 "reason": "multi_sku_or_qty_manual_fc",
                                 "order_ids": all_skipped_oids[:50],
                                 "multi_sku_order_ids": multi_sku_oids[:50],
                                 "multi_qty_order_ids": multi_qty_oids[:50],
+                                "items": fc_items_payload,
                             },
                             run_id=jr.run_id if jr else None,
                         )
