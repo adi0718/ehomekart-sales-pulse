@@ -1020,8 +1020,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     {/* Avg car (yellow) + tiny data label */}
                     {avgPct !== null && (
                       <span
-                        title={${avgLegendLabel}: }
-                        style={{ left: ${avgPct}% }}
+                        title={`${avgLegendLabel}: ${m.avgLabel}`}
+                        style={{ left: `${avgPct}%` }}
                         className="absolute -translate-x-1/2 -translate-y-1 z-10 drop-shadow-xs flex flex-col items-center"
                       >
                         <RaceCarIcon color="#EAB308" className="w-5 h-3.5" />
@@ -1039,8 +1039,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     {/* Yesterday car (green) */}
                     {prevPct !== null && (
                       <span
-                        title={Prev: }
-                        style={{ left: ${prevPct}% }}
+                        title={`Prev: ${m.prevLabel}`}
+                        style={{ left: `${prevPct}%` }}
                         className="absolute -translate-x-1/2 -translate-y-1 z-20 drop-shadow-xs"
                       >
                         <RaceCarIcon color="#16A34A" className="w-5 h-3.5" />
@@ -1050,8 +1050,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     {/* Current car (blue) */}
                     {curPct !== null && (
                       <span
-                        title={Current: }
-                        style={{ left: ${curPct}% }}
+                        title={`Current: ${m.currentLabel}`}
+                        style={{ left: `${curPct}%` }}
                         className="absolute -translate-x-1/2 -translate-y-1 z-30 drop-shadow-sm"
                       >
                         <RaceCarIcon color="#2563EB" className="w-5 h-3.5" />
