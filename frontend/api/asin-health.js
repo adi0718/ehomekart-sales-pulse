@@ -10,14 +10,24 @@ const STORAGE_BUCKET = 'bot-sessions';
 const PREV_SNAPSHOTS_OBJECT = 'asin_health_prev_snapshots.json';
 const ADS_CONFIG_OBJECT = 'ads_bot_config.json';
 
+const STORAGE_CACHE_TTL_MS = 5 * 60 * 1000;
+const AVG30D_CACHE_TTL_MS = 15 * 60 * 1000;
+const _storageCache = new Map();
+let _avg30dCache = { ts: 0, url: '', map: new Map() };
+
 async function readStorageJson(supabaseUrl, serviceKey, objectName) {
+  const key = `${supabaseUrl}|${objectName}`;
+  const hit = _storageCache.get(key);
+  if (hit && Date.now() - hit.ts < STORAGE_CACHE_TTL_MS) return hit.data;
   try {
     const r = await fetch(
       `${supabaseUrl}/storage/v1/object/${STORAGE_BUCKET}/${encodeURIComponent(objectName)}`,
       { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` }, cache: 'no-store' }
     );
     if (!r.ok) return null;
-    return await r.json();
+    const data = await r.json();
+    _storageCache.set(key, { ts: Date.now(), data });
+    return data;
   } catch {
     return null;
   }
@@ -123,6 +133,25 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'GET') {
+      const wantBadge = req.query?.badge === '1' || String(req.url || '').includes('badge=1');
+      if (wantBadge) {
+        const bResp = await fetch(
+          `${supabaseUrl}/rest/v1/asin_health_snapshots?select=asin&is_hero=eq.true&status=in.(suppressed,inactive)&limit=500`,
+          { headers: sbHeaders(serviceKey), cache: 'no-store' }
+        );
+        if (!bResp.ok) {
+          const txt = await bResp.text().catch(() => '');
+          if (isMissingTableError(bResp.status, txt)) {
+            return res.status(200).json({ ok: true, hero_suppressed_count: 0, migration_required: true });
+          }
+          return res.status(502).json({ ok: false, error: txt || 'Badge query failed.' });
+        }
+        const rows = await bResp.json().catch(() => []);
+        return res.status(200).json({
+          ok: true,
+          hero_suppressed_count: Array.isArray(rows) ? rows.length : 0,
+        });
+      }
       const [cfgResp, snapResp, runResp, jobResp, prevSnapMapRaw, adsCfgRaw] = await Promise.all([
         fetch(`${supabaseUrl}/rest/v1/asin_health_config?id=eq.1&select=*&limit=1`, {
           headers: sbHeaders(serviceKey),
@@ -165,39 +194,45 @@ export default async function handler(req, res) {
       const prevMap = prevSnapMapRaw && typeof prevSnapMapRaw === 'object' ? prevSnapMapRaw : {};
       const adsTokens = buildAdsMatchTokens(adsCfgRaw);
 
-      // Compute 30-day average selling price per ASIN/SKU from oms_orders (best-effort)
-      const avg30dMap = new Map();
-      try {
-        const sinceIso = new Date(Date.now() - 30 * 86400 * 1000).toISOString();
-        const oResp = await fetch(
-          `${supabaseUrl}/rest/v1/oms_orders?select=listing_sku_code,product_sku_code,selling_price_per_item,total,qty,channel_name,order_status&order_date=gte.${encodeURIComponent(sinceIso)}&limit=5000`,
-          { headers: sbHeaders(serviceKey), cache: 'no-store' }
-        );
-        if (oResp.ok) {
-          const oRows = await oResp.json().catch(() => []);
-          const sums = new Map();
-          for (const o of Array.isArray(oRows) ? oRows : []) {
-            const ch = String(o?.channel_name || '').toLowerCase();
-            if (!ch.includes('amazon') && !ch.includes('amz') && !ch.includes('sellerflex')) continue;
-            const st = String(o?.order_status || '').toLowerCase();
-            if (st.includes('cancel') || st.includes('return')) continue;
-            const unitP = Number(o?.selling_price_per_item) || ((Number(o?.total) || 0) / Math.max(1, Number(o?.qty) || 1));
-            if (!(unitP > 0)) continue;
-            for (const keyRaw of [o?.listing_sku_code, o?.product_sku_code]) {
-              const k = String(keyRaw || '').trim().toUpperCase();
-              if (!k) continue;
-              const cur = sums.get(k) || { sum: 0, count: 0 };
-              cur.sum += unitP;
-              cur.count += 1;
-              sums.set(k, cur);
+      // Compute 30-day average selling price per ASIN/SKU from oms_orders (15m cached to cut egress)
+      let avg30dMap = _avg30dCache.url === supabaseUrl && Date.now() - _avg30dCache.ts < AVG30D_CACHE_TTL_MS
+        ? _avg30dCache.map
+        : null;
+      if (!avg30dMap) {
+        avg30dMap = new Map();
+        try {
+          const sinceIso = new Date(Date.now() - 30 * 86400 * 1000).toISOString();
+          const oResp = await fetch(
+            `${supabaseUrl}/rest/v1/oms_orders?select=listing_sku_code,product_sku_code,selling_price_per_item,total,qty,channel_name,order_status&order_date=gte.${encodeURIComponent(sinceIso)}&limit=5000`,
+            { headers: sbHeaders(serviceKey), cache: 'no-store' }
+          );
+          if (oResp.ok) {
+            const oRows = await oResp.json().catch(() => []);
+            const sums = new Map();
+            for (const o of Array.isArray(oRows) ? oRows : []) {
+              const ch = String(o?.channel_name || '').toLowerCase();
+              if (!ch.includes('amazon') && !ch.includes('amz') && !ch.includes('sellerflex')) continue;
+              const st = String(o?.order_status || '').toLowerCase();
+              if (st.includes('cancel') || st.includes('return')) continue;
+              const unitP = Number(o?.selling_price_per_item) || ((Number(o?.total) || 0) / Math.max(1, Number(o?.qty) || 1));
+              if (!(unitP > 0)) continue;
+              for (const keyRaw of [o?.listing_sku_code, o?.product_sku_code]) {
+                const k = String(keyRaw || '').trim().toUpperCase();
+                if (!k) continue;
+                const cur = sums.get(k) || { sum: 0, count: 0 };
+                cur.sum += unitP;
+                cur.count += 1;
+                sums.set(k, cur);
+              }
             }
+            for (const [k, v] of sums.entries()) {
+              if (v.count > 0) avg30dMap.set(k, Math.round(v.sum / v.count));
+            }
+            _avg30dCache = { ts: Date.now(), url: supabaseUrl, map: avg30dMap };
           }
-          for (const [k, v] of sums.entries()) {
-            if (v.count > 0) avg30dMap.set(k, Math.round(v.sum / v.count));
-          }
+        } catch {
+          // non-fatal
         }
-      } catch {
-        // non-fatal
       }
 
       const cfgRow = Array.isArray(cfgRows) && cfgRows[0] ? cfgRows[0] : null;

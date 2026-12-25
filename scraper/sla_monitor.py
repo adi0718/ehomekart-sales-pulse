@@ -25,6 +25,7 @@ from notify_ntfy import send_ntfy_card
 
 IST = timezone(timedelta(hours=5, minutes=30))
 CPT_FEED_OBJECT = "all_orders_cpt.json"
+CPT_SUMMARY_OBJECT = "all_orders_cpt_summary.json"
 PRINT_SCHED_OBJECT = "print_schedule.json"
 
 
@@ -527,6 +528,23 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
         sb.storage.from_(BUCKET_NAME).upload(
             CPT_FEED_OBJECT,
             raw_bytes,
+            {"content-type": "application/json", "upsert": "true"},
+        )
+        urgent_ids = [
+            str(o.get("order_id") or "")
+            for o in items
+            if o.get("urgent") and o.get("order_id")
+        ][:15]
+        summary_payload = {
+            "updated_at": payload["updated_at"],
+            "total": payload["total"],
+            "urgent_count": len(urgent_ids),
+            "warning_count": payload["warning_count"],
+            "urgent_order_ids": urgent_ids,
+        }
+        sb.storage.from_(BUCKET_NAME).upload(
+            CPT_SUMMARY_OBJECT,
+            json.dumps(summary_payload, separators=(",", ":")).encode("utf-8"),
             {"content-type": "application/json", "upsert": "true"},
         )
     except Exception:

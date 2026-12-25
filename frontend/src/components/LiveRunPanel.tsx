@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { OmsOrder, OpsRun } from '../types';
+import { fetchOpsRunLogTail } from '../lib/supabase';
 
 export interface LiveRunFallbackInfo {
   id: number;
@@ -140,7 +141,37 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
   const finishedAt = run ? run.finished_at : fallbackRun!.status === 'completed' ? fallbackRun!.updated_at : null;
   const heartbeatAt = run ? run.heartbeat_at : fallbackRun!.updated_at;
   const errorText = run ? run.error_summary : fallbackRun!.failure_excerpt || '';
-  const logTail = run ? run.log_tail : '';
+  const [fetchedLogTail, setFetchedLogTail] = useState<string>('');
+  useEffect(() => {
+    const rid = run?.id;
+    if (!rid) {
+      setFetchedLogTail('');
+      return;
+    }
+    if (run.log_tail) {
+      setFetchedLogTail(run.log_tail);
+      return;
+    }
+    let alive = true;
+    const loadTail = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchOpsRunLogTail(rid).then((txt) => {
+        if (alive && txt) setFetchedLogTail(txt);
+      });
+    };
+    loadTail();
+    if (run.status === 'running' || run.status === 'queued') {
+      const iv = window.setInterval(loadTail, 6000);
+      return () => {
+        alive = false;
+        window.clearInterval(iv);
+      };
+    }
+    return () => {
+      alive = false;
+    };
+  }, [run?.id, run?.status, run?.log_tail]);
+  const logTail = run ? (run.log_tail || fetchedLogTail) : '';
 
   const prog = run?.progress_json || {};
   const recordedSteps = Array.isArray(prog.steps) ? prog.steps : [];
@@ -210,6 +241,22 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
   if (typeof prog.label_pages === 'number') metricChips.push({ label: 'Label Pages', value: String(prog.label_pages) });
   if (typeof prog.invoice_pages === 'number') metricChips.push({ label: 'Invoice Pages', value: String(prog.invoice_pages) });
   if (typeof prog.campaigns === 'number') metricChips.push({ label: 'Campaigns', value: String(prog.campaigns) });
+  if (typeof prog.asins_done === 'number' && typeof prog.asins_total === 'number' && prog.asins_total > 0) {
+    metricChips.push({ label: 'ASINs Done', value: `${prog.asins_done} / ${prog.asins_total}` });
+  }
+  if (typeof prog.checks_done === 'number' && typeof prog.checks_total === 'number' && prog.checks_total > 0) {
+    metricChips.push({ label: 'Pin Checks', value: `${prog.checks_done} / ${prog.checks_total}` });
+  }
+  if (typeof prog.pin_idx === 'number' && typeof prog.total_passes === 'number' && prog.total_passes > 0) {
+    const lbl = typeof prog.pin_label === 'string' && prog.pin_label ? ` (${prog.pin_label})` : '';
+    metricChips.push({ label: 'Pass', value: `${prog.pin_idx} / ${prog.total_passes}${lbl}` });
+  }
+  if (typeof prog.suppressed_so_far === 'number') {
+    metricChips.push({ label: 'Suppressed', value: String(prog.suppressed_so_far) });
+  }
+  if (typeof prog.lost_bb_so_far === 'number') {
+    metricChips.push({ label: 'Lost BB', value: String(prog.lost_bb_so_far) });
+  }
   if (typeof prog.batch_name === 'string' && prog.batch_name) {
     metricChips.push({ label: 'Batch', value: prog.batch_name });
   }

@@ -288,9 +288,13 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
 
   useEffect(() => {
     loadData();
-    const timer = window.setInterval(loadData, 45000);
+    const intervalMs = activeJob ? 45000 : 120000;
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadData();
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [loadData]);
+  }, [loadData, activeJob]);
 
   const handleSaveConfig = async () => {
     if (!session?.access_token) return;

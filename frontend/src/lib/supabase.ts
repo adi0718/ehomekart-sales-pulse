@@ -109,11 +109,25 @@ export async function fetchAdsBudgetLogsFromSupabase(limit = 500): Promise<AdsBu
   return (data as AdsBudgetLog[]) || [];
 }
 
+const OPS_RUN_LIST_COLS =
+  'id,job_id,job_type,channel,status,started_at,finished_at,heartbeat_at,runner_host,current_step,error_summary,progress_json';
+
+export async function fetchOpsRunLogTail(runId: number): Promise<string> {
+  if (!supabase || !runId) return '';
+  const { data, error } = await supabase
+    .from('ops_runs')
+    .select('log_tail')
+    .eq('id', runId)
+    .limit(1);
+  if (error || !data || !data[0]) return '';
+  return String((data[0] as { log_tail?: string }).log_tail || '');
+}
+
 export async function fetchOpsRunsFromSupabase(limit = 40): Promise<OpsRun[]> {
   if (!supabase) return [];
   const { data, error } = await supabase
     .from('ops_runs')
-    .select('*')
+    .select(OPS_RUN_LIST_COLS)
     .order('started_at', { ascending: false })
     .limit(limit);
 
@@ -121,7 +135,10 @@ export async function fetchOpsRunsFromSupabase(limit = 40): Promise<OpsRun[]> {
     console.warn('Could not load ops_runs:', error.message);
     return [];
   }
-  return (data as OpsRun[]) || [];
+  return (((data as unknown as Partial<OpsRun>[]) || [])).map((r) => ({
+    ...r,
+    log_tail: typeof r.log_tail === 'string' ? r.log_tail : '',
+  })) as OpsRun[];
 }
 
 export async function fetchOpsJobsFromSupabase(limit = 25): Promise<OpsJob[]> {
@@ -144,13 +161,13 @@ export async function fetchOpsRunsForOrdersTab(orderLimit = 30, syncLimit = 20):
   const [orderRes, syncRes] = await Promise.all([
     supabase
       .from('ops_runs')
-      .select('*')
+      .select(OPS_RUN_LIST_COLS)
       .in('job_type', ['pick', 'process'])
       .order('started_at', { ascending: false })
       .limit(orderLimit),
     supabase
       .from('ops_runs')
-      .select('*')
+      .select(OPS_RUN_LIST_COLS)
       .in('job_type', ['sync', 'scan'])
       .order('started_at', { ascending: false })
       .limit(syncLimit),
@@ -158,7 +175,11 @@ export async function fetchOpsRunsForOrdersTab(orderLimit = 30, syncLimit = 20):
   if (orderRes.error) console.warn('Could not load order ops_runs:', orderRes.error.message);
   if (syncRes.error) console.warn('Could not load sync ops_runs:', syncRes.error.message);
   const merged = new Map<number, OpsRun>();
-  for (const r of [...((orderRes.data as OpsRun[]) || []), ...((syncRes.data as OpsRun[]) || [])]) {
+  for (const raw of [
+    ...((orderRes.data as unknown as Partial<OpsRun>[]) || []),
+    ...((syncRes.data as unknown as Partial<OpsRun>[]) || []),
+  ]) {
+    const r = { ...raw, log_tail: typeof raw?.log_tail === 'string' ? raw.log_tail : '' } as OpsRun;
     if (r?.id) merged.set(r.id, r);
   }
   return Array.from(merged.values()).sort(

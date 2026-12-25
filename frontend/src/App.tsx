@@ -592,6 +592,7 @@ export function App() {
     if (demoMode || !session?.access_token) return;
     let cancelled = false;
     const fetchPrintCount = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const todayStr = getIstDateString(new Date());
         const resp = await fetch(
@@ -608,7 +609,7 @@ export function App() {
       }
     };
     fetchPrintCount();
-    const timer = window.setInterval(fetchPrintCount, 60000);
+    const timer = window.setInterval(fetchPrintCount, 120000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -619,19 +620,18 @@ export function App() {
     if (demoMode || !session?.access_token) return;
     let cancelled = false;
     const fetchCptUrgent = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
-        const resp = await fetch('/api/order-actions?cpt_feed=1', {
+        const resp = await fetch('/api/order-actions?cpt_badge=1', {
           headers: { Authorization: `Bearer ${session.access_token}` },
           cache: 'no-store',
         });
         if (!resp.ok || cancelled) return;
         const data = await resp.json();
-        const feed = data?.feed;
-        const ordersList: Array<{ urgent?: boolean; order_id?: string }> = Array.isArray(feed?.orders)
-          ? feed.orders
+        const urgentIds: string[] = Array.isArray(data?.urgent_order_ids)
+          ? data.urgent_order_ids.map(String).filter(Boolean)
           : [];
-        const urgentIds = ordersList.filter((o) => o?.urgent && o?.order_id).map((o) => String(o.order_id));
-        const cnt = urgentIds.length;
+        const cnt = typeof data?.urgent_count === 'number' ? data.urgent_count : urgentIds.length;
         if (!cancelled) {
           setCptUrgentCount(cnt);
           if (cnt > 0) {
@@ -647,7 +647,7 @@ export function App() {
       }
     };
     fetchCptUrgent();
-    const timer = window.setInterval(fetchCptUrgent, 30000);
+    const timer = window.setInterval(fetchCptUrgent, 60000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -658,8 +658,9 @@ export function App() {
     if (demoMode || !session?.access_token) return;
     let cancelled = false;
     const fetchHeroSuppressed = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
-        const resp = await fetch('/api/asin-health', {
+        const resp = await fetch('/api/asin-health?badge=1', {
           headers: { Authorization: `Bearer ${session.access_token}` },
           cache: 'no-store',
         });
@@ -673,7 +674,7 @@ export function App() {
       }
     };
     fetchHeroSuppressed();
-    const timer = window.setInterval(fetchHeroSuppressed, 120000);
+    const timer = window.setInterval(fetchHeroSuppressed, 180000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

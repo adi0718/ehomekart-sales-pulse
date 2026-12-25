@@ -29,38 +29,35 @@ export const ChannelLogo: React.FC<ChannelLogoProps> = ({
   const textCls = size === 'sm' ? 'text-[11px]' : 'text-[10.5px]';
 
   if (key === 'flex') {
+    const padCls = size === 'sm' ? 'px-1.5 py-0.5 text-[10.5px]' : 'px-1.5 py-[1px] text-[9.5px]';
     return (
       <span
-        className={`inline-flex items-center gap-1 font-bold tracking-tight whitespace-nowrap ${textCls} ${className}`}
+        className={`inline-flex items-center justify-center rounded-[5px] font-extrabold lowercase tracking-tight leading-none whitespace-nowrap shrink-0 border ${padCls} ${className}`}
+        style={{
+          backgroundColor: '#FFFFFF',
+          color: '#000000',
+          borderColor: '#CBD5E1',
+        }}
         title="Amazon Flex"
       >
-        <svg viewBox="0 0 24 24" className={`${iconCls} shrink-0`} aria-hidden="true">
-          <rect width="24" height="24" rx="5.5" fill="#131921" />
-          <text x="12" y="13.2" textAnchor="middle" fill="#FFFFFF" fontSize="9.5" fontWeight="800" fontFamily="system-ui,sans-serif">
-            a
-          </text>
-          <path d="M5.5 16.5C8.8 19.2 14.8 19.4 18.2 16.8" stroke="#FF9900" strokeWidth="1.9" strokeLinecap="round" fill="none" />
-          <path d="M16.9 16.1L18.8 16.7L18.1 18.6" stroke="#FF9900" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-        </svg>
-        {showLabel && <span style={{ color: '#FF9900' }}>FLEX</span>}
+        flex
       </span>
     );
   }
 
   if (key === 'df') {
+    const padCls = size === 'sm' ? 'px-1.5 py-0.5 text-[10.5px]' : 'px-1.5 py-[1px] text-[9.5px]';
     return (
       <span
-        className={`inline-flex items-center gap-1 font-bold tracking-tight whitespace-nowrap ${textCls} ${className}`}
+        className={`inline-flex items-center justify-center rounded-[5px] font-extrabold uppercase tracking-tight leading-none whitespace-nowrap shrink-0 border ${padCls} ${className}`}
+        style={{
+          backgroundColor: '#000000',
+          color: '#FFFFFF',
+          borderColor: '#374151',
+        }}
         title="Amazon Direct Fulfillment (DF)"
       >
-        <svg viewBox="0 0 24 24" className={`${iconCls} shrink-0`} aria-hidden="true">
-          <rect width="24" height="24" rx="5.5" fill="#232F3E" />
-          <text x="12" y="12.8" textAnchor="middle" fill="#FFFFFF" fontSize="8.2" fontWeight="800" fontFamily="system-ui,sans-serif">
-            DF
-          </text>
-          <path d="M5.5 16.6C8.8 19.1 14.8 19.2 18.2 16.8" stroke="#FF9900" strokeWidth="1.8" strokeLinecap="round" fill="none" />
-        </svg>
-        {showLabel && <span style={{ color: 'var(--text-primary)' }}>DF</span>}
+        DF
       </span>
     );
   }

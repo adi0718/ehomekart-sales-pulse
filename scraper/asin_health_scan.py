@@ -748,6 +748,7 @@ def run_asin_health_scan(
     cohort: str | None = None,
     hero_offset: int = 0,
     hero_limit: int | None = None,
+    progress_cb: Any = None,
 ) -> dict[str, Any]:
     """Run an Amazon.in ASIN health scan using a single RAM-safe Playwright context."""
     from amazon_session_store import OBJECT_NAME, load_cloud_session, load_office_env
@@ -917,17 +918,54 @@ def run_asin_health_scan(
             # Step 2: 3 passes for hero, Pin 1 only for full catalog (~3x faster)
             active_pincodes = get_active_pincodes_for_scan(scan_kind, pincodes)
             total_passes = len(active_pincodes)
+            total_targets = len(targets)
+            checks_total = total_targets * total_passes
+            checks_done = 0
+
+            def _emit_progress(stage: str, pin_i: int = 0, pin_lbl: str = "", pin_done: int = 0, last_asin: str = "", force: bool = False) -> None:
+                if not callable(progress_cb):
+                    return
+                try:
+                    sup_now = sum(1 for r in results_by_asin.values() if r.get("status") in ("suppressed", "inactive", "out_of_stock"))
+                    lbb_now = sum(1 for r in results_by_asin.values() if r.get("buy_box_ours") is False)
+                    progress_cb({
+                        "stage": stage,
+                        "pin_idx": pin_i,
+                        "total_passes": total_passes,
+                        "pin_label": pin_lbl,
+                        "asins_done": pin_done,
+                        "asins_total": total_targets,
+                        "checks_done": checks_done,
+                        "checks_total": checks_total,
+                        "last_asin": last_asin,
+                        "suppressed_so_far": sup_now,
+                        "lost_bb_so_far": lbb_now,
+                        "force": force,
+                    })
+                except Exception:
+                    pass
+
+            _emit_progress(f"loaded {total_targets} ASINs ({total_passes} pin pass{'es' if total_passes != 1 else ''})", force=True)
+
             for pin_idx, pin_entry in enumerate(active_pincodes, start=1):
                 pin_code = pin_entry["pin"]
+                pin_label = str(pin_entry.get("label") or pin_code)
                 mode_tag = " (full scan pin-1 only)" if scan_kind == "full" else ""
                 print(
                     f"[asin_health] Pass {pin_idx}/{total_passes}{mode_tag}: "
-                    f"pincode={pin_code} ({pin_entry['label']}), targets={len(targets)}",
+                    f"pincode={pin_code} ({pin_label}), targets={total_targets}",
                     flush=True,
+                )
+                _emit_progress(
+                    f"pass {pin_idx}/{total_passes} ({pin_label}): setting pincode",
+                    pin_i=pin_idx,
+                    pin_lbl=pin_label,
+                    pin_done=0,
+                    force=True,
                 )
                 _set_amazon_pincode(context, pin_code)
 
-                for t in targets:
+                for asin_idx, t in enumerate(targets, start=1):
                     asin = t["asin"]
                     rec = results_by_asin[asin]
                     page = None
@@ -974,6 +1012,15 @@ def run_asin_health_scan(
                                 page.close()
                             except Exception:
                                 pass
+                        checks_done += 1
+                        _emit_progress(
+                            f"pass {pin_idx}/{total_passes} ({pin_label}): {asin_idx}/{total_targets} ASINs done",
+                            pin_i=pin_idx,
+                            pin_lbl=pin_label,
+                            pin_done=asin_idx,
+                            last_asin=asin,
+                            force=(asin_idx == 1 or asin_idx == total_targets),
+                        )
         except Exception as fatal_exc:
             error_msg = str(fatal_exc)[:400]
             print(f"[asin_health] fatal error: {error_msg}", flush=True)

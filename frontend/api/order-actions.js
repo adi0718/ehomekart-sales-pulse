@@ -7,6 +7,18 @@ const KPI_SELLERFLEX_OBJECT_NAME = 'kpi_sellerflex.json';
 const KPI_OMS_OBJECT_NAME = 'kpi_oms_new.json';
 const LAST_RAN_OBJECT_NAME = 'last_ran_slots.json';
 
+// Lightweight warm-instance TTL caches to slash Supabase Storage egress.
+const _bucketCache = new Map();
+async function readBucketJsonCached(supabaseUrl, serviceKey, objectName, ttlMs = 20000) {
+  const now = Date.now();
+  const key = `${supabaseUrl}|${objectName}`;
+  const hit = _bucketCache.get(key);
+  if (hit && now - hit.ts < ttlMs) return hit.data;
+  const data = await readBucketJson(supabaseUrl, serviceKey, objectName);
+  _bucketCache.set(key, { ts: now, data });
+  return data;
+}
+
 function makeDefaultConfig() {
   return {
     sellerflex_dates: { today: true, tomorrow: false, future: false, future_date: '' },
@@ -693,9 +705,41 @@ export default async function handler(req, res) {
       };
       return res.status(200).json({ ok: true, isOwner: auth.isOwner, adsConfig });
     }
+    const wantCptBadge = req.query?.cpt_badge === '1' || reqUrl.includes('cpt_badge=1');
+    if (wantCptBadge) {
+      const summary = await readBucketJsonCached(supabaseUrl, serviceKey, 'all_orders_cpt_summary.json', 25000);
+      if (summary && typeof summary === 'object') {
+        return res.status(200).json({
+          ok: true,
+          updated_at: summary.updated_at || null,
+          total: Number(summary.total || 0),
+          urgent_count: Number(summary.urgent_count || 0),
+          warning_count: Number(summary.warning_count || 0),
+          urgent_order_ids: Array.isArray(summary.urgent_order_ids) ? summary.urgent_order_ids : [],
+        });
+      }
+      const feed = await readBucketJsonCached(supabaseUrl, serviceKey, 'all_orders_cpt.json', 45000);
+      const ordersList = Array.isArray(feed?.orders) ? feed.orders : [];
+      const urgentIds = ordersList.filter((o) => o?.urgent && o?.order_id).map((o) => String(o.order_id));
+      return res.status(200).json({
+        ok: true,
+        updated_at: feed?.updated_at || null,
+        total: Number(feed?.total || ordersList.length || 0),
+        urgent_count: urgentIds.length,
+        warning_count: Number(feed?.warning_count || 0),
+        urgent_order_ids: urgentIds.slice(0, 15),
+      });
+    }
     const wantCptFeed = req.query?.cpt_feed === '1' || reqUrl.includes('cpt_feed=1');
     if (wantCptFeed) {
-      const feed = (await readBucketJson(supabaseUrl, serviceKey, 'all_orders_cpt.json')) || {
+      const sinceTs = String(req.query?.since || '').trim();
+      if (sinceTs) {
+        const summary = await readBucketJsonCached(supabaseUrl, serviceKey, 'all_orders_cpt_summary.json', 20000);
+        if (summary && summary.updated_at && summary.updated_at === sinceTs) {
+          return res.status(200).json({ ok: true, unchanged: true, updated_at: summary.updated_at });
+        }
+      }
+      const feed = (await readBucketJsonCached(supabaseUrl, serviceKey, 'all_orders_cpt.json', 25000)) || {
         updated_at: null,
         total: 0,
         urgent_count: 0,
@@ -733,10 +777,13 @@ export default async function handler(req, res) {
       const objName = dateStr ? `print_queue_${dateStr}.json` : 'print_queue_latest.json';
       const nowIstMs = Date.now() + 5.5 * 3600 * 1000;
       const tmrIstStr = new Date(nowIstMs + 86400000).toISOString().slice(0, 10);
+      const tmrObjName = `print_queue_${tmrIstStr}.json`;
       const [primaryManifest, printConfig, tmrManifest, attnResp] = await Promise.all([
-        readBucketJson(supabaseUrl, serviceKey, objName),
-        readBucketJson(supabaseUrl, serviceKey, 'print_queue_config.json'),
-        readBucketJson(supabaseUrl, serviceKey, `print_queue_${tmrIstStr}.json`),
+        readBucketJsonCached(supabaseUrl, serviceKey, objName, 15000),
+        readBucketJsonCached(supabaseUrl, serviceKey, 'print_queue_config.json', 60000),
+        tmrObjName === objName
+          ? Promise.resolve(null)
+          : readBucketJsonCached(supabaseUrl, serviceKey, tmrObjName, 30000),
         fetch(
           `${supabaseUrl}/rest/v1/ops_attention?select=id,kind,channel,batch_id,order_id,shipment_id,summary,details_json,created_at,status&status=in.(open,retrying)&order=created_at.desc&limit=40`,
           { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
@@ -744,7 +791,7 @@ export default async function handler(req, res) {
       ]);
       let manifest = primaryManifest;
       if (!manifest && dateStr) {
-        const latest = await readBucketJson(supabaseUrl, serviceKey, 'print_queue_latest.json');
+        const latest = await readBucketJsonCached(supabaseUrl, serviceKey, 'print_queue_latest.json', 15000);
         if (latest && latest.date === dateStr) manifest = latest;
       }
       const normCh = (raw) => {

@@ -637,16 +637,63 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         final_st = "error"
         err_msg = ""
         ah_res: dict[str, Any] = {}
+        ah_steps: list[dict[str, str]] = [{"step": "claimed by worker", "ts": _now_iso()}]
         try:
             from asin_health_scan import run_asin_health_scan
             scan_type = str(params_fast.get("scan_type") or "hero").strip().lower()
             if scan_type not in ("hero", "full"):
                 scan_type = "hero"
             cohort = str(params_fast.get("cohort") or "").strip().lower() or None
+            ah_last_push = {"ts": 0.0, "hb_ts": 0.0, "step_idx": -1}
+
+            def _on_ah_progress(evt: dict[str, Any]) -> None:
+                now_m = time.monotonic()
+                force = bool(evt.get("force", False))
+                if not force and (now_m - ah_last_push["ts"]) < 10.0:
+                    return
+                ah_last_push["ts"] = now_m
+                stage = str(evt.get("stage") or "").strip()
+                pin_i = int(evt.get("pin_idx") or 0)
+                pin_done = int(evt.get("asins_done") or 0)
+                ts_now = _now_iso()
+                if stage:
+                    if pin_i > 0 and pin_done > 0 and 0 <= ah_last_push["step_idx"] < len(ah_steps):
+                        ah_steps[ah_last_push["step_idx"]] = {"step": stage, "ts": ts_now}
+                    else:
+                        ah_steps.append({"step": stage, "ts": ts_now})
+                        ah_last_push["step_idx"] = len(ah_steps) - 1 if (pin_i > 0 and pin_done > 0) else -1
+                if force or (now_m - ah_last_push["hb_ts"]) >= 20.0:
+                    ah_last_push["hb_ts"] = now_m
+                    _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+                if run_id is not None:
+                    prog_payload = {
+                        "steps": list(ah_steps[-20:]),
+                        "asins_done": pin_done,
+                        "asins_total": int(evt.get("asins_total") or 0),
+                        "checks_done": int(evt.get("checks_done") or 0),
+                        "checks_total": int(evt.get("checks_total") or 0),
+                        "pin_idx": pin_i,
+                        "total_passes": int(evt.get("total_passes") or 0),
+                        "pin_label": str(evt.get("pin_label") or ""),
+                        "last_asin": str(evt.get("last_asin") or ""),
+                        "suppressed_so_far": int(evt.get("suppressed_so_far") or 0),
+                        "lost_bb_so_far": int(evt.get("lost_bb_so_far") or 0),
+                    }
+                    _update_run_row(
+                        client,
+                        run_id,
+                        {
+                            "current_step": stage or "scanning ASINs",
+                            "progress_json": prog_payload,
+                            "heartbeat_at": ts_now,
+                        },
+                    )
+
             ah_res = run_asin_health_scan(
                 scan_type=scan_type,
                 dry_run=bool(params_fast.get("dry_run", False)),
                 cohort=cohort,
+                progress_cb=_on_ah_progress,
             )
             final_st = "ok" if ah_res.get("ok") else "error"
             err_msg = str(ah_res.get("error_message") or "")[:400]
@@ -669,7 +716,12 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                     "status": final_st,
                     "current_step": f"asin_health_scan ({ah_res.get('total_asins', 0)} ASINs)",
                     "error_summary": err_msg,
-                    "progress_json": ah_res,
+                    "progress_json": {
+                        **(ah_res if isinstance(ah_res, dict) else {}),
+                        "steps": (ah_steps + [{"step": f"completed ({ah_res.get('total_asins', 0)} ASINs)", "ts": now_done}])[-20:],
+                        "asins_done": int(ah_res.get("total_asins") or 0),
+                        "asins_total": int(ah_res.get("total_asins") or 0),
+                    },
                     "finished_at": now_done,
                     "heartbeat_at": now_done,
                 },

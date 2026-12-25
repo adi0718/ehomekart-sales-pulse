@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { ChannelLogo } from './ChannelLogo';
 import {
@@ -211,17 +211,27 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   const [sortCol, setSortCol] = useState<SortCol>('cpt_at');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
 
-  const load = useCallback(async () => {
+  const lastUpdatedAtRef = useRef<string>('');
+  const load = useCallback(async (force = false) => {
     if (!session?.access_token) return;
+    if (!force && typeof document !== 'undefined' && document.hidden) return;
     setLoading(true);
     try {
-      const resp = await fetch('/api/order-actions?cpt_feed=1', {
+      const sinceQs =
+        !force && lastUpdatedAtRef.current
+          ? `&since=${encodeURIComponent(lastUpdatedAtRef.current)}`
+          : '';
+      const resp = await fetch(`/api/order-actions?cpt_feed=1${sinceQs}`, {
         headers: { Authorization: `Bearer ${session.access_token}` },
         cache: 'no-store',
       });
       if (!resp.ok) return;
       const data = await resp.json();
-      if (data?.feed) setFeed(data.feed);
+      if (data?.unchanged) return;
+      if (data?.feed) {
+        if (data.feed.updated_at) lastUpdatedAtRef.current = String(data.feed.updated_at);
+        setFeed(data.feed);
+      }
     } catch {
       // ignore transient error
     } finally {
@@ -230,8 +240,8 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   }, [session?.access_token]);
 
   useEffect(() => {
-    load();
-    const t = window.setInterval(load, 30000);
+    load(true);
+    const t = window.setInterval(() => load(false), 60000);
     return () => window.clearInterval(t);
   }, [load]);
 
@@ -1025,7 +1035,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
             </button>
             <button
               type="button"
-              onClick={load}
+              onClick={() => load(true)}
               disabled={loading}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line text-xs text-fg-2 hover:bg-subtle cursor-pointer"
             >
