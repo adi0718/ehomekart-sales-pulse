@@ -1911,15 +1911,14 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
         active_tab_label = [""]
 
         def _extract_fk_sla(sh: dict[str, Any]) -> str:
+            # Check dispatch-DEADLINE fields only (never dispatchAfterDate or deliveryDate).
             for k in (
-                "dispatchAfterDate",
                 "dispatchByDate",
                 "dispatchBy",
-                "slaDate",
                 "rtdBy",
+                "slaDate",
                 "expectedDispatchDate",
                 "handoverDate",
-                "deliveryDate",
                 "pickUpDate",
             ):
                 d_s = _parse_to_ist_date(sh.get(k))
@@ -1927,8 +1926,8 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                     return d_s
             sla_obj = sh.get("sla") or sh.get("dispatchSla") or sh.get("orderSla")
             if isinstance(sla_obj, dict):
-                for v in sla_obj.values():
-                    d_s = _parse_to_ist_date(v)
+                for k in ("dispatchByDate", "dispatchBy", "rtdBy", "slaDate", "deadline", "end", "max"):
+                    d_s = _parse_to_ist_date(sla_obj.get(k))
                     if d_s:
                         return d_s
             return ""
