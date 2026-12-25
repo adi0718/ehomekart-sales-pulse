@@ -14,6 +14,18 @@ import {
 } from 'lucide-react';
 import { formatIstTime, getIstDateStr } from '../lib/logFilters';
 
+export interface PrintQueueFailedOrder {
+  id: number;
+  kind: string;
+  channel: string;
+  batch_id: string;
+  picklist_id: string;
+  order_ids: string[];
+  summary: string;
+  status: string;
+  created_at?: string | null;
+}
+
 export interface PrintQueueItem {
   id: string;
   channel: string;
@@ -186,6 +198,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
   const [daytimeOnly, setDaytimeOnly] = useState<boolean>(true);
   const [savingAutoCfg, setSavingAutoCfg] = useState<boolean>(false);
   const [manifest, setManifest] = useState<PrintQueueManifest | null>(null);
+  const [failedOrders, setFailedOrders] = useState<PrintQueueFailedOrder[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -234,6 +247,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
       if (!resp.ok) return;
       const data = await resp.json();
       const m = (data?.manifest || null) as PrintQueueManifest | null;
+      if (Array.isArray(data?.failedOrders)) setFailedOrders(data.failedOrders);
       setManifest(m);
       if (typeof data?.tomorrowItemCount === 'number') {
         setTomorrowCount(data.tomorrowItemCount);
@@ -1119,9 +1133,44 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                     </button>
                   </div>
                 </div>
-              </div>
+                      </div>
+                      {matched.length > 0 && (
+                        <div className="space-y-1 pl-6">
+                          {matched.map((fo) => (
+                            <div
+                              key={`mfo-${item.id}-${fo.id}`}
+                              className="rounded-md border px-2.5 py-1.5 text-[11px] flex flex-wrap items-center gap-x-2 gap-y-0.5"
+                              style={{
+                                backgroundColor: 'var(--danger-soft, rgba(244,63,94,0.14))',
+                                borderColor: 'color-mix(in srgb, var(--danger, #f43f5e) 35%, transparent)',
+                                color: 'var(--danger, #be123c)',
+                              }}
+                            >
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span className="font-bold">Manage on portal:</span>
+                              {(fo.picklist_id || fo.batch_id) && (
+                                <span className="font-mono font-semibold">
+                                  Picklist/Batch {fo.picklist_id || fo.batch_id}
+                                </span>
+                              )}
+                              {fo.order_ids.length > 0 && (
+                                <span className="font-mono font-bold">
+                                  Order ID: {fo.order_ids.slice(0, 6).join(', ')}
+                                </span>
+                              )}
+                              <span style={{ color: 'var(--text-secondary)' }}>
+                                {fo.summary.split('\n')[0].slice(0, 120)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </>
             );
-          })}
+          })()}
         </div>
       )}
 
@@ -1189,17 +1238,86 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
         </div>
       ) : (
         <div className="divide-y divide-line border border-line rounded-lg overflow-hidden">
-          {items.map((item) => {
-            const checked = selectedIds.includes(item.id);
-            const badgeCls = CHANNEL_BADGE[item.channel] || CHANNEL_BADGE.OTHER;
-            const rowFiles = filesForItem(item);
+          {(() => {
+            const matchFailed = (it: PrintQueueItem, fo: PrintQueueFailedOrder) => {
+              const code = String(it.code || '').trim().toUpperCase();
+              if (!code) return false;
+              const bid = String(fo.batch_id || '').trim().toUpperCase();
+              const pid = String(fo.picklist_id || '').trim().toUpperCase();
+              const hitBatch = bid && (code === bid || code.includes(bid) || bid.includes(code));
+              const hitPick = pid && (code === pid || pid.split(/[,\s]+/).some((x) => x && (code === x || code.includes(x))));
+              return Boolean((hitBatch || hitPick) && (!fo.channel || fo.channel === 'OTHER' || fo.channel === it.channel));
+            };
+            const matchedFoIds = new Set<number>();
+            const rowsWithFailures = items.map((item) => {
+              const matched = failedOrders.filter((fo) => matchFailed(item, fo));
+              matched.forEach((fo) => matchedFoIds.add(fo.id));
+              return { item, matched };
+            });
+            const unmatchedFailed = failedOrders.filter((fo) => !matchedFoIds.has(fo.id));
             return (
-              <div
-                key={item.id}
-                className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
-                  checked ? 'bg-info-soft' : 'bg-card hover:bg-subtle/70'
-                }`}
-              >
+              <>
+                {unmatchedFailed.length > 0 && (
+                  <div
+                    className="px-3 py-2.5 text-xs space-y-1.5 border-b"
+                    style={{
+                      backgroundColor: 'var(--warning-soft, rgba(245,158,11,0.16))',
+                      borderColor: 'color-mix(in srgb, var(--warning, #f59e0b) 35%, transparent)',
+                    }}
+                  >
+                    <div
+                      className="font-bold flex items-center gap-1.5"
+                      style={{ color: 'var(--warning, #b45309)' }}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {unmatchedFailed.length} Failed Order(s) — Manage on Portal
+                      </span>
+                    </div>
+                    {unmatchedFailed.map((fo) => (
+                      <div
+                        key={`unfo-${fo.id}`}
+                        className="rounded-md border px-2.5 py-1.5 space-y-0.5 text-[11px]"
+                        style={{
+                          backgroundColor: 'var(--bg-card)',
+                          borderColor: 'var(--border-card)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                          <span className="px-1.5 py-0.5 rounded border text-[10px]" style={{ borderColor: 'var(--border-card)' }}>
+                            {fo.channel}
+                          </span>
+                          {(fo.picklist_id || fo.batch_id) && (
+                            <span className="font-mono">
+                              Picklist/Batch: {fo.picklist_id || fo.batch_id}
+                            </span>
+                          )}
+                          {fo.order_ids.length > 0 && (
+                            <span className="font-mono" style={{ color: 'var(--danger, #dc2626)' }}>
+                              Order ID: {fo.order_ids.slice(0, 6).join(', ')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+                          Manage on portal — {fo.summary.split('\n')[0].slice(0, 140)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {rowsWithFailures.map(({ item, matched }) => {
+                  const checked = selectedIds.includes(item.id);
+                  const badgeCls = CHANNEL_BADGE[item.channel] || CHANNEL_BADGE.OTHER;
+                  const rowFiles = filesForItem(item);
+                  return (
+                    <div
+                      key={item.id}
+                      className={`px-3 py-2 text-xs transition-colors space-y-1.5 ${
+                        checked ? 'bg-info-soft' : 'bg-card hover:bg-subtle/70'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
                   <input
                     type="checkbox"

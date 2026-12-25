@@ -733,21 +733,67 @@ export default async function handler(req, res) {
       const objName = dateStr ? `print_queue_${dateStr}.json` : 'print_queue_latest.json';
       const nowIstMs = Date.now() + 5.5 * 3600 * 1000;
       const tmrIstStr = new Date(nowIstMs + 86400000).toISOString().slice(0, 10);
-      const [primaryManifest, printConfig, tmrManifest] = await Promise.all([
+      const [primaryManifest, printConfig, tmrManifest, attnResp] = await Promise.all([
         readBucketJson(supabaseUrl, serviceKey, objName),
         readBucketJson(supabaseUrl, serviceKey, 'print_queue_config.json'),
         readBucketJson(supabaseUrl, serviceKey, `print_queue_${tmrIstStr}.json`),
+        fetch(
+          `${supabaseUrl}/rest/v1/ops_attention?select=id,kind,channel,batch_id,order_id,shipment_id,summary,details_json,created_at,status&status=in.(open,retrying)&order=created_at.desc&limit=40`,
+          { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
+        ).catch(() => null),
       ]);
       let manifest = primaryManifest;
       if (!manifest && dateStr) {
         const latest = await readBucketJson(supabaseUrl, serviceKey, 'print_queue_latest.json');
         if (latest && latest.date === dateStr) manifest = latest;
       }
+      const normCh = (raw) => {
+        const s = String(raw || '').trim().toLowerCase();
+        if (s.includes('flex')) return 'FLEX';
+        if (s === 'df' || s.includes('direct')) return 'DF';
+        if (s.includes('flipkart') || s === 'fk') return 'FK';
+        if (s.includes('firstcry') || s === 'fc') return 'FC';
+        return s ? s.toUpperCase() : 'OTHER';
+      };
+      let failedOrders = [];
+      if (attnResp && attnResp.ok) {
+        const rows = await attnResp.json().catch(() => []);
+        if (Array.isArray(rows)) {
+          failedOrders = rows.map((r) => {
+            const d = r?.details_json && typeof r.details_json === 'object' ? r.details_json : {};
+            const oids = Array.from(
+              new Set([
+                ...(Array.isArray(d.missing_order_ids) ? d.missing_order_ids : []),
+                ...(Array.isArray(d.order_ids) ? d.order_ids : []),
+                ...(Array.isArray(d.do_not_ship_order_ids) ? d.do_not_ship_order_ids : []),
+                ...(r?.order_id ? [r.order_id] : []),
+              ].map((x) => String(x || '').trim()).filter(Boolean))
+            );
+            const picklists = Array.isArray(d.picklist_ids)
+              ? d.picklist_ids.map((x) => String(x || '').trim()).filter(Boolean)
+              : d.picklist_id
+              ? [String(d.picklist_id).trim()]
+              : [];
+            return {
+              id: r.id,
+              kind: String(r.kind || ''),
+              channel: normCh(r.channel),
+              batch_id: String(r.batch_id || d.oms_batch_id || '').trim(),
+              picklist_id: picklists.join(', '),
+              order_ids: oids,
+              summary: String(r.summary || ''),
+              status: String(r.status || 'open'),
+              created_at: r.created_at || null,
+            };
+          });
+        }
+      }
       return res.status(200).json({
         ok: true,
         isOwner: auth.isOwner,
         manifest: manifest || null,
         printConfig: printConfig || null,
+        failedOrders,
         tomorrowDate: tmrIstStr,
         tomorrowItemCount: Number(tmrManifest?.summary?.item_count ?? 0),
         serverTime: new Date().toISOString(),
