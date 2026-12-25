@@ -10,15 +10,76 @@ import {
   Save,
   X,
 } from 'lucide-react';
-import type { OpsScheduleDateFilter } from '../types';
+import type { OpsScheduleDateFilter, OpsSlotScope, OpsTimeSlot } from '../types';
 import { formatIstDateShort, formatIstTime, getIstDateStr } from '../lib/logFilters';
 
 export type ScheduleChannelKey = 'flex' | 'fc' | 'df' | 'flipkart';
 
 export interface ScheduleChannelCfg {
   enabled: boolean;
-  times: string[];
+  times: OpsTimeSlot[];
   dates: OpsScheduleDateFilter;
+}
+
+export function getSlotTime(slot: OpsTimeSlot): string {
+  if (slot && typeof slot === 'object') return String(slot.time || '').trim();
+  return String(slot || '').trim();
+}
+
+export function getSlotScope(slot: OpsTimeSlot): OpsSlotScope {
+  if (!slot || typeof slot !== 'object') return 'default';
+  const raw = String(slot.scope || '').trim().toLowerCase();
+  if (raw === 'today') return 'today';
+  if (
+    raw === 'today_tomorrow' ||
+    raw === 'today+tomorrow' ||
+    raw === 'today+tmr' ||
+    raw === 'today_tmr' ||
+    raw === 'today,tomorrow'
+  ) {
+    return 'today_tomorrow';
+  }
+  if (
+    raw === 'all' ||
+    raw === 'today_tomorrow_future' ||
+    raw === 'today+tomorrow+future' ||
+    raw === 'today,tomorrow,future'
+  ) {
+    return 'all';
+  }
+  const hasFlags = 'today' in slot || 'tomorrow' in slot || 'future' in slot;
+  if (hasFlags) {
+    if (slot.today && !slot.tomorrow && !slot.future) return 'today';
+    if (slot.today && slot.tomorrow && !slot.future) return 'today_tomorrow';
+    if (slot.today && slot.tomorrow && slot.future) return 'all';
+  }
+  return 'default';
+}
+
+export function buildSlotEntry(time: string, scope: OpsSlotScope): OpsTimeSlot {
+  const t = time.trim();
+  if (scope === 'default') return t;
+  return { time: t, scope };
+}
+
+function scopeBadgeLabel(scope: OpsSlotScope): string {
+  if (scope === 'today') return 'Today';
+  if (scope === 'today_tomorrow') return 'Today+Tmr';
+  if (scope === 'all') return 'All';
+  return 'Def';
+}
+
+function scopeSelectClass(scope: OpsSlotScope): string {
+  if (scope === 'today') {
+    return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+  }
+  if (scope === 'today_tomorrow') {
+    return 'bg-blue-50 text-blue-800 border-blue-200';
+  }
+  if (scope === 'all') {
+    return 'bg-violet-50 text-violet-800 border-violet-200';
+  }
+  return 'bg-white text-slate-600 border-slate-200';
 }
 
 interface ChannelMetaItem {
@@ -71,6 +132,12 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
     df: '15:30',
     flipkart: '15:30',
   });
+  const [newScopeInputs, setNewScopeInputs] = useState<Record<ScheduleChannelKey, OpsSlotScope>>({
+    flex: 'default',
+    fc: 'default',
+    df: 'default',
+    flipkart: 'default',
+  });
 
   const enabledCount = useMemo(
     () => channelMeta.filter((m) => channels[m.key]?.enabled).length,
@@ -83,7 +150,9 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
     for (const m of channelMeta) {
       const cfg = channels[m.key];
       if (!cfg?.enabled) continue;
-      for (const t of cfg.times || []) {
+      for (const slot of cfg.times || []) {
+        const t = getSlotTime(slot);
+        if (!t) continue;
         const list = byTime.get(t) || [];
         list.push(m.short);
         byTime.set(t, list);
@@ -102,11 +171,15 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
     for (const m of channelMeta) {
       const cfg = channels[m.key];
       if (!cfg?.enabled) continue;
-      for (const t of cfg.times || []) {
+      for (const slot of cfg.times || []) {
+        const t = getSlotTime(slot);
+        if (!t) continue;
+        const sc = getSlotScope(slot);
+        const scopeTag = sc === 'default' ? '' : ` [${scopeBadgeLabel(sc)}]`;
         const isTomorrow = t <= nowHm;
         events.push({
           sortKey: `${isTomorrow ? '1' : '0'}_${t}_${m.key}`,
-          label: `${m.short} @ ${format12h(t)}${isTomorrow ? ' (Tmr)' : ''}`,
+          label: `${m.short} @ ${format12h(t)}${scopeTag}${isTomorrow ? ' (Tmr)' : ''}`,
           isTomorrow,
         });
       }
@@ -288,32 +361,61 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                     />
                   )}
 
-                  {/* Time chips */}
-                  <div className="flex flex-wrap gap-1 pt-0.5">
-                    {chCfg.times.map((t) => (
-                      <span
-                        key={t}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-mono-num text-slate-800"
-                      >
-                        {format12h(t)}
-                        <button
-                          type="button"
-                          title={`Remove ${format12h(t)}`}
-                          onClick={() =>
-                            onUpdateChannels({
-                              ...channels,
-                              [meta.key]: { ...chCfg, times: chCfg.times.filter((x) => x !== t) },
-                            })
-                          }
-                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                  {/* Time chips with per-slot scope selector */}
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {chCfg.times.map((slot) => {
+                      const t = getSlotTime(slot);
+                      const sc = getSlotScope(slot);
+                      return (
+                        <span
+                          key={t}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-50 border border-slate-200 text-[11px] font-mono-num text-slate-800"
                         >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </span>
-                    ))}
+                          <span>{format12h(t)}</span>
+                          <select
+                            aria-label={`Scope for ${meta.short} ${format12h(t)}`}
+                            title="Order scope for this slot (Def = channel default checkboxes above)"
+                            value={sc}
+                            disabled={busy}
+                            onChange={(e) => {
+                              const nextScope = e.target.value as OpsSlotScope;
+                              const nextTimes = chCfg.times
+                                .map((x) => (getSlotTime(x) === t ? buildSlotEntry(t, nextScope) : x))
+                                .sort((a, b) => getSlotTime(a).localeCompare(getSlotTime(b)));
+                              onUpdateChannels({
+                                ...channels,
+                                [meta.key]: { ...chCfg, times: nextTimes },
+                              });
+                            }}
+                            className={`text-[10px] font-sans font-semibold rounded border px-1 py-0.25 cursor-pointer focus:outline-none focus:ring-1 focus:ring-blue-400 ${scopeSelectClass(sc)}`}
+                          >
+                            <option value="default">Def</option>
+                            <option value="today">Today</option>
+                            <option value="today_tomorrow">Today+Tmr</option>
+                            <option value="all">All</option>
+                          </select>
+                          <button
+                            type="button"
+                            title={`Remove ${format12h(t)}`}
+                            onClick={() =>
+                              onUpdateChannels({
+                                ...channels,
+                                [meta.key]: {
+                                  ...chCfg,
+                                  times: chCfg.times.filter((x) => getSlotTime(x) !== t),
+                                },
+                              })
+                            }
+                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
                   </div>
 
-                  {/* Add time */}
+                  {/* Add time + optional scope */}
                   <div className="flex items-center gap-1 pt-0.5">
                     <input
                       type="time"
@@ -323,18 +425,38 @@ export const OrdersScheduleEditor: React.FC<OrdersScheduleEditorProps> = ({
                       }
                       className="flex-1 min-w-0 px-2 py-1 rounded border border-slate-200 bg-slate-50 text-[11px] font-mono-num text-slate-800"
                     />
+                    <select
+                      aria-label={`Scope for new ${meta.short} slot`}
+                      value={newScopeInputs[meta.key]}
+                      onChange={(e) =>
+                        setNewScopeInputs((prev) => ({
+                          ...prev,
+                          [meta.key]: e.target.value as OpsSlotScope,
+                        }))
+                      }
+                      className="px-1.5 py-1 rounded border border-slate-200 bg-slate-50 text-[10.5px] font-semibold text-slate-700 cursor-pointer"
+                    >
+                      <option value="default">Def</option>
+                      <option value="today">Today</option>
+                      <option value="today_tomorrow">Today+Tmr</option>
+                      <option value="all">All</option>
+                    </select>
                     <button
                       type="button"
                       onClick={() => {
                         const val = (newTimeInputs[meta.key] || '').trim();
                         if (!val) return;
-                        const nextTimes = Array.from(new Set([...chCfg.times, val])).sort();
+                        const entry = buildSlotEntry(val, newScopeInputs[meta.key] || 'default');
+                        const nextTimes = [
+                          ...chCfg.times.filter((x) => getSlotTime(x) !== val),
+                          entry,
+                        ].sort((a, b) => getSlotTime(a).localeCompare(getSlotTime(b)));
                         onUpdateChannels({
                           ...channels,
                           [meta.key]: { ...chCfg, times: nextTimes },
                         });
                       }}
-                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer shrink-0"
                     >
                       <Plus className="w-3 h-3" /> Add
                     </button>

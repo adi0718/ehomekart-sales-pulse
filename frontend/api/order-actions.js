@@ -39,6 +39,61 @@ function makeDefaultConfig() {
   };
 }
 
+function extractSlotTime(entry) {
+  if (entry && typeof entry === 'object') return String(entry.time || '').trim();
+  return String(entry || '').trim();
+}
+
+function normalizeScheduleSlots(arr) {
+  if (!Array.isArray(arr)) return [];
+  const byTime = new Map();
+  for (const raw of arr) {
+    const isObj = raw && typeof raw === 'object';
+    const t = extractSlotTime(raw);
+    if (!t) continue;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) {
+      const err = new Error(`Invalid time slot "${t}" (expected HH:MM 24h format).`);
+      err.http = 400;
+      throw err;
+    }
+    if (!isObj) {
+      byTime.set(t, t);
+      continue;
+    }
+    const rawScope = String(raw.scope || '').trim().toLowerCase();
+    const hasFlags = 'today' in raw || 'tomorrow' in raw || 'future' in raw;
+    if (rawScope === 'today') {
+      byTime.set(t, { time: t, scope: 'today' });
+    } else if (['today_tomorrow', 'today+tomorrow', 'today+tmr', 'today_tmr', 'today,tomorrow'].includes(rawScope)) {
+      byTime.set(t, { time: t, scope: 'today_tomorrow' });
+    } else if (['all', 'today_tomorrow_future', 'today+tomorrow+future', 'today,tomorrow,future'].includes(rawScope)) {
+      byTime.set(t, { time: t, scope: 'all' });
+    } else if (hasFlags) {
+      const td = Boolean(raw.today);
+      const tm = Boolean(raw.tomorrow);
+      const fu = Boolean(raw.future);
+      if (td && !tm && !fu) byTime.set(t, { time: t, scope: 'today' });
+      else if (td && tm && !fu) byTime.set(t, { time: t, scope: 'today_tomorrow' });
+      else if (td && tm && fu) byTime.set(t, { time: t, scope: 'all' });
+      else if (!td && !tm && !fu) byTime.set(t, t);
+      else byTime.set(t, { time: t, today: td, tomorrow: tm, future: fu });
+    } else {
+      // 'default' or empty scope -> plain string for backward compatibility
+      byTime.set(t, t);
+    }
+  }
+  return Array.from(byTime.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([, v]) => v);
+}
+
+function sortScheduleSlotsSafe(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter((entry) => Boolean(extractSlotTime(entry)))
+    .sort((a, b) => extractSlotTime(a).localeCompare(extractSlotTime(b)));
+}
+
 function mergeConfig(stored, split = {}) {
   const base = makeDefaultConfig();
   if (stored && typeof stored === 'object') {
@@ -51,7 +106,7 @@ function mergeConfig(stored, split = {}) {
         if (c && typeof c === 'object') {
           base.channels[k] = {
             enabled: c.enabled !== undefined ? Boolean(c.enabled) : base.channels[k].enabled,
-            times: Array.isArray(c.times) ? c.times.filter(Boolean).sort() : base.channels[k].times,
+            times: Array.isArray(c.times) ? sortScheduleSlotsSafe(c.times) : base.channels[k].times,
             dates: c.dates && typeof c.dates === 'object' ? { ...base.channels[k].dates, ...c.dates } : base.channels[k].dates,
           };
         }
@@ -78,7 +133,7 @@ function mergeConfig(stored, split = {}) {
         if (c && typeof c === 'object') {
           base.channels[k] = {
             enabled: c.enabled !== undefined ? Boolean(c.enabled) : base.channels[k].enabled,
-            times: Array.isArray(c.times) ? c.times.filter(Boolean).sort() : base.channels[k].times,
+            times: Array.isArray(c.times) ? sortScheduleSlotsSafe(c.times) : base.channels[k].times,
             dates: c.dates && typeof c.dates === 'object' ? { ...base.channels[k].dates, ...c.dates } : base.channels[k].dates,
           };
         }
@@ -173,7 +228,7 @@ async function loadSplitConfig(supabaseUrl, serviceKey) {
       if (!k || !merged.channels[k]) continue;
       merged.channels[k] = {
         enabled: Boolean(row.enabled),
-        times: Array.isArray(row.time_slots) ? row.time_slots.filter(Boolean).sort() : merged.channels[k].times,
+        times: Array.isArray(row.time_slots) ? sortScheduleSlotsSafe(row.time_slots) : merged.channels[k].times,
         dates:
           row.date_filter && typeof row.date_filter === 'object'
             ? { ...merged.channels[k].dates, ...row.date_filter }
@@ -1020,7 +1075,7 @@ export default async function handler(req, res) {
           merged.channels[k] = {
             enabled: inc.enabled !== undefined ? Boolean(inc.enabled) : merged.channels[k].enabled,
             times: Array.isArray(inc.times)
-              ? validateTimes(inc.times)
+              ? normalizeScheduleSlots(inc.times)
               : merged.channels[k].times,
             dates: nextDates,
           };

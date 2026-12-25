@@ -142,6 +142,19 @@ export interface OpsWorker {
   meta_json?: Record<string, unknown>;
 }
 
+export type OpsSlotScope = 'default' | 'today' | 'today_tomorrow' | 'all';
+
+export interface OpsTimeSlotObj {
+  time: string;
+  scope?: Exclude<OpsSlotScope, 'default'> | string;
+  today?: boolean;
+  tomorrow?: boolean;
+  future?: boolean;
+  future_date?: string;
+}
+
+export type OpsTimeSlot = string | OpsTimeSlotObj;
+
 export interface OpsScheduleDateFilter {
   today: boolean;
   tomorrow: boolean;
@@ -152,7 +165,7 @@ export interface OpsScheduleDateFilter {
 export interface OpsScheduleRow {
   channel: 'flex' | 'df' | 'fc' | 'flipkart' | string;
   enabled: boolean;
-  time_slots: string[];
+  time_slots: OpsTimeSlot[];
   date_filter: OpsScheduleDateFilter;
   updated_by: string;
   updated_at: string;

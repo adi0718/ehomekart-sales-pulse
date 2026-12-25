@@ -1106,6 +1106,72 @@ def _dates_dict_to_arg(dates_dict: dict[str, Any] | None) -> tuple[str, str]:
     return ",".join(parts), str(d.get("future_date") or "").strip()
 
 
+def _parse_time_slot_entry(
+    raw_slot: Any,
+    default_date_filter: dict[str, Any] | None,
+) -> tuple[str, str, str] | None:
+    """Parse a schedule slot entry into (slot_hhmm, dates_arg, future_date).
+
+    Supports:
+      - Legacy plain string: "14:00" (falls back to default_date_filter)
+      - Dict with scope string: {"time": "14:00", "scope": "today"|"today_tomorrow"|"all"|"default"}
+      - Dict with explicit boolean flags: {"time": "14:00", "today": True, "tomorrow": False, "future": False}
+    Returns None if the slot time is missing or invalid.
+    """
+    default_dates_arg, default_future_date = _dates_dict_to_arg(default_date_filter)
+
+    if isinstance(raw_slot, dict):
+        hhmm = str(raw_slot.get("time") or "").strip()
+    else:
+        hhmm = str(raw_slot or "").strip()
+
+    try:
+        hh, mm = [int(x) for x in hhmm.split(":")]
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            return None
+        slot_norm = f"{hh:02d}:{mm:02d}"
+    except Exception:
+        return None
+
+    if not isinstance(raw_slot, dict):
+        return slot_norm, default_dates_arg, default_future_date
+
+    # Check explicit scope string first
+    raw_scope = str(raw_slot.get("scope") or "").strip().lower()
+    slot_future_date = (
+        str(raw_slot.get("future_date")).strip()
+        if raw_slot.get("future_date") is not None and str(raw_slot.get("future_date")).strip()
+        else default_future_date
+    )
+
+    if raw_scope and raw_scope != "default":
+        if raw_scope == "today":
+            return slot_norm, "today", ""
+        if raw_scope in ("today_tomorrow", "today+tomorrow", "today+tmr", "today_tmr", "today,tomorrow"):
+            return slot_norm, "today,tomorrow", ""
+        if raw_scope in ("all", "today_tomorrow_future", "today+tomorrow+future", "today,tomorrow,future"):
+            return slot_norm, "today,tomorrow,future", slot_future_date
+        if raw_scope == "future":
+            return slot_norm, "future", slot_future_date
+        if raw_scope == "tomorrow":
+            return slot_norm, "tomorrow", ""
+        # Comma-separated fallback (e.g. "today,future")
+        parts = [p.strip() for p in raw_scope.replace("+", ",").split(",") if p.strip() in ("today", "tomorrow", "future")]
+        if parts:
+            ordered = [k for k in ("today", "tomorrow", "future") if k in parts]
+            return slot_norm, ",".join(ordered), (slot_future_date if "future" in ordered else "")
+
+    # Check explicit boolean flags if provided on the dict
+    has_bool_flags = any(k in raw_slot for k in ("today", "tomorrow", "future"))
+    if has_bool_flags:
+        parts = [k for k in ("today", "tomorrow", "future") if bool(raw_slot.get(k))]
+        if not parts:
+            return slot_norm, default_dates_arg, default_future_date
+        return slot_norm, ",".join(parts), (slot_future_date if "future" in parts else "")
+
+    return slot_norm, default_dates_arg, default_future_date
+
+
 def _try_insert_slot_job(client: Any, payload: dict[str, Any]) -> bool:
     """Insert a scheduled/missed job cleanly, caching seen slot_keys to avoid 23505 WAL churn."""
     slot_key = str(payload.get("slot_key") or "").strip()
@@ -1176,16 +1242,15 @@ def _planner_tick(client: Any, host: str) -> None:
             except Exception:
                 upd_ist = None
         times = row.get("time_slots") or []
-        dates_arg, future_date = _dates_dict_to_arg(row.get("date_filter"))
+        channel_date_filter = row.get("date_filter")
 
-        for raw_hhmm in times:
-            hhmm = str(raw_hhmm or "").strip()
-            try:
-                hh, mm = [int(x) for x in hhmm.split(":")]
-                slot_norm = f"{hh:02d}:{mm:02d}"
-                slot_dt = now_ist_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
-            except Exception:
+        for raw_slot in times:
+            parsed_slot = _parse_time_slot_entry(raw_slot, channel_date_filter)
+            if parsed_slot is None:
                 continue
+            slot_norm, dates_arg, future_date = parsed_slot
+            hh, mm = [int(x) for x in slot_norm.split(":")]
+            slot_dt = now_ist_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
 
             diff_min = (now_ist_dt - slot_dt).total_seconds() / 60.0
             slot_key = f"{today_str}|{ch_key}|{slot_norm}"
@@ -1216,7 +1281,7 @@ def _planner_tick(client: Any, host: str) -> None:
                             },
                         )
                         if inserted:
-                            print(f"[planner:{host}] Enqueued scheduled Flex pick+chain slot {pick_slot_key} (offset={diff_min:.1f}m)", flush=True)
+                            print(f"[planner:{host}] Enqueued scheduled Flex pick+chain slot {pick_slot_key} (dates={dates_arg}, offset={diff_min:.1f}m)", flush=True)
                     except Exception as exc:
                         print(f"[planner:{host}] flex pick slot enqueue note ({pick_slot_key}): {exc}", flush=True)
                     continue
@@ -1241,7 +1306,7 @@ def _planner_tick(client: Any, host: str) -> None:
                         },
                     )
                     if inserted:
-                        print(f"[planner:{host}] Enqueued scheduled {ch_key} slot {slot_key} (offset={diff_min:.1f}m)", flush=True)
+                        print(f"[planner:{host}] Enqueued scheduled {ch_key} slot {slot_key} (dates={dates_arg}, offset={diff_min:.1f}m)", flush=True)
                 except Exception as exc:
                     print(f"[planner:{host}] slot enqueue note ({slot_key}): {exc}", flush=True)
 

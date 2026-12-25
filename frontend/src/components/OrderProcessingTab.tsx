@@ -38,7 +38,8 @@ import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
 import { LiveRunPanel } from './LiveRunPanel';
 import type { PortalReloginTarget } from './AmazonSessionModal';
 import { OrdersNeedsAttention } from './OrdersNeedsAttention';
-import { OrdersScheduleEditor } from './OrdersScheduleEditor';
+import { OrdersScheduleEditor, getSlotTime } from './OrdersScheduleEditor';
+import type { OpsTimeSlot } from '../types';
 import { OrdersJobHistory } from './OrdersJobHistory';
 import { formatIstTime, getIstDateStr, getIstHourMinute } from '../lib/logFilters';
 
@@ -77,7 +78,7 @@ interface DateSelection {
 
 interface ChannelScheduleCfg {
   enabled: boolean;
-  times: string[];
+  times: OpsTimeSlot[];
   dates: DateSelection;
 }
 
@@ -216,14 +217,15 @@ function formatRelativeAge(iso: string | null | undefined, nowMs: number): strin
 }
 
 function getNextSlotCountdown(
-  times: string[],
+  times: OpsTimeSlot[],
   enabled: boolean,
   istHour: number,
   istMin: number
 ): { text: string; paused: boolean } {
   if (!enabled) return { text: 'Schedule paused', paused: true };
   if (!times || times.length === 0) return { text: 'No slots set', paused: false };
-  const sorted = [...times].sort();
+  const sorted = times.map((slot) => getSlotTime(slot)).filter(Boolean).sort();
+  if (sorted.length === 0) return { text: 'No slots set', paused: false };
   const nowMin = istHour * 60 + istMin;
   const nowHm = `${String(istHour).padStart(2, '0')}:${String(istMin).padStart(2, '0')}`;
   const upcoming = sorted.find((t) => t > nowHm);

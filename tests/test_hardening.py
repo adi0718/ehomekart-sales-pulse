@@ -1862,5 +1862,154 @@ class TestRawTsplSmallMrp(unittest.TestCase):
                 tt.render_pdf_to_tspl_bytes(p)
 
 
+class TestPerSlotOrderScope(unittest.TestCase):
+    def test_legacy_plain_string_slot_falls_back_to_channel_default(self) -> None:
+        import ops_worker
+
+        default_df = {"today": True, "tomorrow": True, "future": False, "future_date": ""}
+        self.assertEqual(
+            ops_worker._parse_time_slot_entry("10:00", default_df),
+            ("10:00", "today,tomorrow", ""),
+        )
+        default_today = {"today": True, "tomorrow": False, "future": False, "future_date": ""}
+        self.assertEqual(
+            ops_worker._parse_time_slot_entry("10:55", default_today),
+            ("10:55", "today", ""),
+        )
+        default_fut = {"today": True, "tomorrow": False, "future": True, "future_date": "2026-12-30"}
+        self.assertEqual(
+            ops_worker._parse_time_slot_entry("11:30", default_fut),
+            ("11:30", "today,future", "2026-12-30"),
+        )
+
+    def test_per_slot_scope_overrides_channel_default(self) -> None:
+        import ops_worker
+
+        default_tmr = {"today": True, "tomorrow": True, "future": False, "future_date": "2026-12-30"}
+        self.assertEqual(
+            ops_worker._parse_time_slot_entry({"time": "14:00", "scope": "today"}, default_tmr),
+            ("14:00", "today", ""),
+        )
+        self.assertEqual(
+            ops_worker._parse_time_slot_entry({"time": "16:00", "scope": "today_tomorrow"}, {"today": True, "tomorrow": False, "future": False}),
+            ("16:00", "today,tomorrow", ""),
+        )
+        self.assertEqual(
+            ops_worker._parse_time_slot_entry({"time": "16:30", "scope": "today+tomorrow"}, {"today": True, "tomorrow": False, "future": False}),
+            ("16:30", "today,tomorrow", ""),
+        )
+        self.assertEqual(
+            ops_worker._parse_time_slot_entry({"time": "17:00", "scope": "all"}, default_tmr),
+            ("17:00", "today,tomorrow,future", "2026-12-30"),
+        )
+        self.assertEqual(
+            ops_worker._parse_time_slot_entry({"time": "18:00", "scope": "default"}, default_tmr),
+            ("18:00", "today,tomorrow", "2026-12-30"),
+        )
+        # Explicit boolean flags
+        self.assertEqual(
+            ops_worker._parse_time_slot_entry(
+                {"time": "14:15", "today": True, "tomorrow": False, "future": False},
+                default_tmr,
+            ),
+            ("14:15", "today", ""),
+        )
+        self.assertEqual(
+            ops_worker._parse_time_slot_entry(
+                {"time": "16:15", "today": True, "tomorrow": True, "future": False},
+                {"today": True, "tomorrow": False, "future": False},
+            ),
+            ("16:15", "today,tomorrow", ""),
+        )
+        # Invalid time returns None
+        self.assertIsNone(ops_worker._parse_time_slot_entry("25:99", default_tmr))
+        self.assertIsNone(ops_worker._parse_time_slot_entry({"time": "invalid", "scope": "today"}, default_tmr))
+
+    def test_planner_tick_propagates_per_slot_scope_to_queued_job_payload(self) -> None:
+        from datetime import datetime
+        from unittest.mock import MagicMock, patch
+        import ops_worker
+
+        inserted_payloads: list[dict] = []
+
+        def fake_insert(_client, payload: dict) -> bool:
+            inserted_payloads.append(payload)
+            return True
+
+        fake_sched_rows = [
+            {
+                "channel": "flex",
+                "enabled": True,
+                "date_filter": {"today": True, "tomorrow": True, "future": False, "future_date": ""},
+                "time_slots": [
+                    {"time": "14:00", "scope": "today"},
+                    {"time": "16:00", "scope": "today_tomorrow"},
+                    "16:05",  # legacy plain string -> falls back to channel default (today,tomorrow)
+                ],
+                "updated_at": "2026-12-25T08:00:00+00:00",
+            },
+            {
+                "channel": "df",
+                "enabled": True,
+                "date_filter": {"today": True, "tomorrow": False, "future": False, "future_date": ""},
+                "time_slots": [
+                    {"time": "16:02", "scope": "today_tomorrow"},
+                ],
+                "updated_at": "2026-12-25T08:00:00+00:00",
+            },
+        ]
+
+        mock_client = MagicMock()
+        mock_res = MagicMock()
+        mock_res.data = fake_sched_rows
+        mock_client.table.return_value.select.return_value.execute.return_value = mock_res
+
+        class FakeDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 12, 25, 16, 10, 0, tzinfo=tz)
+
+        # Test at 14:10 IST for Flex 14:00 (today only)
+        class FakeDateTime14(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 12, 25, 14, 10, 0, tzinfo=tz)
+
+        with (
+            patch.object(ops_worker, "datetime", FakeDateTime14),
+            patch.object(ops_worker, "_try_insert_slot_job", side_effect=fake_insert),
+            patch.object(ops_worker, "_sync_schedule_tick", return_value=None, create=True),
+        ):
+            ops_worker._planner_tick(mock_client, "test-host")
+
+        flex_14 = [p for p in inserted_payloads if p.get("slot_key", "").endswith("|flex_pick|14:00")]
+        self.assertEqual(len(flex_14), 1)
+        self.assertEqual(flex_14[0]["type"], "pick")
+        self.assertEqual(flex_14[0]["params"]["dates"], "today")
+        self.assertTrue(flex_14[0]["params"]["chain_process"])
+
+        # Test at 16:10 IST for Flex 16:00 (today_tomorrow), Flex 16:05 (legacy fallback), DF 16:02 (today_tomorrow)
+        inserted_payloads.clear()
+        with (
+            patch.object(ops_worker, "datetime", FakeDateTime),
+            patch.object(ops_worker, "_try_insert_slot_job", side_effect=fake_insert),
+            patch.object(ops_worker, "_sync_schedule_tick", return_value=None, create=True),
+        ):
+            ops_worker._planner_tick(mock_client, "test-host")
+
+        flex_16 = [p for p in inserted_payloads if p.get("slot_key", "").endswith("|flex_pick|16:00")]
+        self.assertEqual(len(flex_16), 1)
+        self.assertEqual(flex_16[0]["params"]["dates"], "today,tomorrow")
+
+        flex_legacy = [p for p in inserted_payloads if p.get("slot_key", "").endswith("|flex_pick|16:05")]
+        self.assertEqual(len(flex_legacy), 1)
+        self.assertEqual(flex_legacy[0]["params"]["dates"], "today,tomorrow")
+
+        df_1602 = [p for p in inserted_payloads if p.get("slot_key", "").endswith("|df|16:02")]
+        self.assertEqual(len(df_1602), 1)
+        self.assertEqual(df_1602[0]["type"], "process")
+        self.assertEqual(df_1602[0]["params"]["dates"], "today,tomorrow")
+
+
 if __name__ == "__main__":
     unittest.main()
