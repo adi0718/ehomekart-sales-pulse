@@ -1287,6 +1287,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               });
             })()}
           </div>
+        </div>
       )}
     </section>
   );
