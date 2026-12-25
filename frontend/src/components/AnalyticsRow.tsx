@@ -43,52 +43,56 @@ const RaceCarIcon: React.FC<{
   idKey: string;
   bodyTop: string;
   bodyBottom: string;
-  stripe?: string;
+  helmet?: string;
   className?: string;
-}> = ({ idKey, bodyTop, bodyBottom, stripe = 'rgba(255,255,255,0.45)', className = 'w-7 h-4' }) => {
-  const gid = `car-grad-${idKey}`;
+}> = ({ idKey, bodyTop, bodyBottom, helmet = '#FFFFFF', className = 'w-8 h-[15px]' }) => {
+  const gid = `f1-top-${idKey}`;
   return (
     <svg
-      viewBox="0 0 36 18"
+      viewBox="0 0 40 19"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={bodyTop} />
+        <linearGradient id={gid} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor={bodyBottom} />
+          <stop offset="52%" stopColor={bodyTop} />
           <stop offset="100%" stopColor={bodyBottom} />
         </linearGradient>
       </defs>
-      {/* Subtle ground shadow */}
-      <ellipse cx="18" cy="15.2" rx="14.5" ry="1.6" fill="rgba(15,23,42,0.22)" />
-      {/* Carbon rear wing */}
-      <path d="M2.2 5.4H6.2L5.5 7.4H2.7L2.2 5.4Z" fill="#0F172A" />
-      <rect x="4.1" y="7" width="1.4" height="3.2" fill="#1E293B" />
-      {/* Sculpted F1 / GT body */}
+      {/* Subtle drop shadow */}
+      <ellipse cx="20" cy="10.2" rx="17" ry="6.2" fill="rgba(15,23,42,0.16)" />
+      {/* Rear tires */}
+      <rect x="6.5" y="1.4" width="6.5" height="3.2" rx="1.1" fill="#0F172A" stroke="rgba(255,255,255,0.22)" strokeWidth="0.45" />
+      <rect x="6.5" y="14.4" width="6.5" height="3.2" rx="1.1" fill="#0F172A" stroke="rgba(255,255,255,0.22)" strokeWidth="0.45" />
+      {/* Front tires */}
+      <rect x="27.2" y="2.0" width="5.8" height="2.7" rx="1.0" fill="#0F172A" stroke="rgba(255,255,255,0.22)" strokeWidth="0.45" />
+      <rect x="27.2" y="14.3" width="5.8" height="2.7" rx="1.0" fill="#0F172A" stroke="rgba(255,255,255,0.22)" strokeWidth="0.45" />
+      {/* Suspension arms */}
+      <path d="M9.8 4.6V14.4M30.1 4.7V14.3" stroke="#1E293B" strokeWidth="1.2" />
+      {/* Rear wing */}
+      <rect x="2.2" y="3.2" width="4.1" height="12.6" rx="1.0" fill={`url(#${gid})`} stroke="rgba(15,23,42,0.55)" strokeWidth="0.65" />
+      <rect x="2.9" y="3.8" width="1.1" height="11.4" rx="0.4" fill="rgba(15,23,42,0.4)" />
+      {/* Sculpted sidepods + fuselage + nose cone */}
       <path
-        d="M4.8 12.2V9.8C4.8 8.8 5.6 8 6.6 8H10.6L13.5 5.4C14.1 4.9 14.9 4.6 15.8 4.6H19.4C20.5 4.6 21.6 5.1 22.3 5.9L24.1 8H28.8C31.2 8 33.4 9.2 34 11.1C34.2 11.7 33.7 12.2 33.1 12.2H4.8Z"
+        d="M6.2 6.8C8.4 6.2 11.4 4.8 14.8 4.8H20.8C22.4 4.8 24.4 6.9 27.6 7.4L34.8 8.3C35.8 8.5 36.2 9.0 36.2 9.5C36.2 10.0 35.8 10.5 34.8 10.7L27.6 11.6C24.4 12.1 22.4 14.2 20.8 14.2H14.8C11.4 14.2 8.4 12.8 6.2 12.2V6.8Z"
         fill={`url(#${gid})`}
         stroke="rgba(15,23,42,0.55)"
-        strokeWidth="0.7"
+        strokeWidth="0.65"
         strokeLinejoin="round"
       />
-      {/* Glossy highlight strip */}
-      <path d="M7.2 9.1H29.6" stroke={stripe} strokeWidth="0.8" strokeLinecap="round" />
-      {/* Tinted cockpit canopy */}
-      <path d="M14.2 7.8L16 5.7H19.4L21.3 7.8H14.2Z" fill="#0F172A" fillOpacity="0.82" />
-      <path d="M15.4 7.3L16.4 6.1H18.4" stroke="rgba(255,255,255,0.55)" strokeWidth="0.6" strokeLinecap="round" />
-      {/* Front splitter */}
-      <path d="M31.2 11.8H34.4C34.7 11.8 34.9 12.2 34.6 12.5H31.2V11.8Z" fill="#0F172A" />
-      {/* Rear tire + rim */}
-      <circle cx="9.8" cy="12.6" r="2.9" fill="#0F172A" />
-      <circle cx="9.8" cy="12.6" r="1.35" fill="#CBD5E1" />
-      <circle cx="9.8" cy="12.6" r="0.5" fill="#334155" />
-      {/* Front tire + rim */}
-      <circle cx="26.2" cy="12.6" r="2.9" fill="#0F172A" />
-      <circle cx="26.2" cy="12.6" r="1.35" fill="#CBD5E1" />
-      <circle cx="26.2" cy="12.6" r="0.5" fill="#334155" />
+      {/* Front wing */}
+      <path d="M34.0 3.4H36.6C37.2 3.4 37.6 4.2 37.6 9.5C37.6 14.8 37.2 15.6 36.6 15.6H34.0C34.4 13.4 34.7 11.5 34.7 9.5C34.7 7.5 34.4 5.6 34.0 3.4Z" fill={`url(#${gid})`} stroke="rgba(15,23,42,0.55)" strokeWidth="0.6" />
+      {/* Sidepod cooling accents */}
+      <path d="M13.5 6.4H20.2M13.5 12.6H20.2" stroke="rgba(15,23,42,0.32)" strokeWidth="0.8" strokeLinecap="round" />
+      {/* Cockpit */}
+      <ellipse cx="18.6" cy="9.5" rx="3.4" ry="1.85" fill="#0F172A" />
+      {/* Driver helmet */}
+      <circle cx="19.1" cy="9.5" r="1.25" fill={helmet} stroke="rgba(15,23,42,0.45)" strokeWidth="0.4" />
+      {/* Glossy centerline highlight */}
+      <path d="M23.5 9.5H33.5" stroke="rgba(255,255,255,0.55)" strokeWidth="0.7" strokeLinecap="round" />
     </svg>
   );
 };
@@ -992,220 +996,297 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
             </div>
           </div>
 
-          <div className="space-y-2.5">
-            {milestonePace.milestones.map((m) => {
-              // Pace-relative race track: Yellow (Avg) sits at the 60% pace line.
-              // Faster (earlier than Avg) = RIGHT of Yellow (leading toward finish flag).
-              // Slower (later than Avg) = LEFT of Yellow (trailing behind).
-              // Scale: ±180 min (±3h) spans the lane cleanly without bunching or clipping.
+          <div className="space-y-3">
+            {(() => {
               const PACE_ANCHOR = 60;
               const MAX_DELTA_MIN = 180;
-              const hasAvg = m.avgMin !== null;
-              const relPct = (min: number | null) => {
-                if (min === null) return null;
-                if (!hasAvg || m.avgMin === null) {
-                  // Fallback when no avg history exists: anchor relative to axis
-                  const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);
-                  return Math.max(6, Math.min(92, (1 - Math.max(0, Math.min(1, (min - milestonePace.axisMin) / span))) * 100));
-                }
-                const deltaAheadMin = m.avgMin - min; // positive = FASTER (ahead = right)
-                const offset = (deltaAheadMin / MAX_DELTA_MIN) * 38;
-                return Math.max(6, Math.min(92, PACE_ANCHOR + offset));
-              };
-              const avgPct = hasAvg ? PACE_ANCHOR : null;
-              const prevPct = relPct(m.prevMin);
-              const curPct = relPct(m.currentMin);
-              const fillPct = curPct !== null ? curPct : m.progressPct > 0 ? Math.min(94, m.progressPct) : 0;
-              const tooltipText = [
-                `${m.label} milestone`,
-                `Current: ${m.currentLabel || `${m.progressPct}% reached`}`,
-                `Prev: ${m.prevLabel || 'Not hit'}`,
-                `${avgLegendLabel}: ${m.avgLabel || 'No history'}`,
-              ].join(' | ');
-
-              const deltaBadgeCls =
-                m.deltaKind === 'faster'
-                  ? 'bg-success-soft text-success border-success/35'
-                  : m.deltaKind === 'slower'
-                  ? 'bg-danger-soft text-danger border-danger/35'
-                  : m.deltaKind === 'progress'
-                  ? 'bg-warning-soft text-warning border-warning/35'
-                  : '';
-              const deltaBadgeStyle =
-                m.deltaKind === 'even'
-                  ? {
-                      backgroundColor: 'var(--bg-subtle)',
-                      borderColor: 'var(--border-card)',
-                      color: 'var(--text-secondary)',
-                    }
-                  : undefined;
-
-              return (
-                <div
-                  key={`track-${m.value}`}
-                  title={tooltipText}
-                  className="grid grid-cols-[54px_1fr_64px] sm:grid-cols-[62px_1fr_72px] items-center gap-2 sm:gap-3"
-                >
-                  {/* Left milestone pill */}
-                  <span
-                    style={{
-                      backgroundColor: 'var(--accent-soft)',
-                      borderColor: 'var(--border-card)',
-                      color: 'var(--text-primary)',
-                    }}
-                    className="px-1.5 py-0.5 rounded-md border text-[11px] font-bold font-mono-num text-center truncate"
-                  >
-                    {m.label}
-                  </span>
-
-                  {/* Horizontal race track (Left = Behind Avg, Right = Ahead of Avg -> Finish Flag) */}
-                  <div className="relative h-10 flex items-center">
-                    {/* Track rail with subtle dashed centerline */}
-                    <div
-                      className="relative w-full h-2.5 rounded-full overflow-hidden border"
-                      style={{
-                        backgroundColor: 'var(--bg-subtle)',
-                        borderColor: 'var(--border-card)',
-                        boxShadow: 'inset 0 1px 2px rgba(15,23,42,0.16)',
-                      }}
-                    >
-                      {curPct !== null && avgPct !== null ? (
-                        <div
-                          className="absolute top-0 bottom-0 transition-all"
-                          style={{
-                            left: `${Math.min(curPct, avgPct)}%`,
-                            width: `${Math.abs(curPct - avgPct)}%`,
-                            background:
-                              curPct >= avgPct
-                                ? 'linear-gradient(90deg, rgba(22,163,74,0.28), rgba(34,197,94,0.58))'
-                                : 'linear-gradient(90deg, rgba(244,63,94,0.48), rgba(244,63,94,0.22))',
-                          }}
-                        />
-                      ) : fillPct > 0 ? (
-                        <div
-                          className="h-full rounded-full transition-all"
-                          style={{
-                            width: `${fillPct}%`,
-                            background: 'linear-gradient(90deg, rgba(37,99,235,0.22) 0%, rgba(59,130,246,0.52) 100%)',
-                          }}
-                        />
-                      ) : null}
-                      <div
-                        className="absolute inset-x-1 top-1/2 -translate-y-1/2 border-t border-dashed pointer-events-none"
-                        style={{ borderColor: 'var(--text-muted)', opacity: 0.3 }}
-                      />
-                    </div>
-
-                    {/* Subtle vertical pace line at Avg (60%) */}
-                    {avgPct !== null && (
-                      <div
-                        className="absolute top-1.5 bottom-1.5 border-l border-dashed pointer-events-none"
-                        style={{ left: `${avgPct}%`, borderColor: 'rgba(202,138,4,0.55)' }}
-                      />
-                    )}
-
-                    {/* Checkered finish flag at right end */}
-                    <span
-                      className="absolute right-0.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                      style={{ color: 'var(--text-muted)', opacity: 0.72 }}
-                    >
-                      <FinishFlagIcon className="w-3 h-3" />
-                    </span>
-
-                    {/* Avg pace car (championship yellow) + crisp micro time pill */}
-                    {avgPct !== null && (
-                      <span
-                        title={`${avgLegendLabel}: ${m.avgLabel}`}
-                        style={{ left: `${avgPct}%` }}
-                        className="absolute top-0.5 -translate-x-1/2 z-10 flex flex-col items-center pointer-events-auto"
-                      >
-                        <RaceCarIcon
-                          idKey={`avg-${m.value}`}
-                          bodyTop="#FDE047"
-                          bodyBottom="#CA8A04"
-                          className="w-7 h-4 drop-shadow-xs"
-                        />
-                        {m.avgLabel && (
-                          <span
-                            style={{
-                              color: 'var(--text-secondary)',
-                              backgroundColor: 'var(--bg-card)',
-                              borderColor: 'var(--border-card)',
-                            }}
-                            className="text-[8.5px] leading-none font-mono-num font-bold whitespace-nowrap px-1 py-0.5 rounded border shadow-2xs -mt-0.5 pointer-events-none"
-                          >
-                            {m.avgLabel}
-                          </span>
-                        )}
-                      </span>
-                    )}
-
-                    {/* Yesterday car (racing green) */}
-                    {prevPct !== null && (
-                      <span
-                        title={`Prev: ${m.prevLabel}`}
-                        style={{
-                          left: `${prevPct}%`,
-                          top: prevPct !== null && avgPct !== null && Math.abs(prevPct - avgPct) < 10 ? '-1px' : '2px',
-                        }}
-                        className="absolute -translate-x-1/2 z-20 pointer-events-auto"
-                      >
-                        <RaceCarIcon
-                          idKey={`prev-${m.value}`}
-                          bodyTop="#4ADE80"
-                          bodyBottom="#15803D"
-                          className="w-7 h-4 drop-shadow-xs"
-                        />
-                      </span>
-                    )}
-
-                    {/* Current car (electric blue) */}
-                    {curPct !== null && (
-                      <span
-                        title={`Current: ${m.currentLabel}`}
-                        style={{
-                          left: `${curPct}%`,
-                          top: curPct !== null && avgPct !== null && Math.abs(curPct - avgPct) < 10 ? '4px' : '2px',
-                        }}
-                        className="absolute -translate-x-1/2 z-30 pointer-events-auto"
-                      >
-                        <RaceCarIcon
-                          idKey={`cur-${m.value}`}
-                          bodyTop="#60A5FA"
-                          bodyBottom="#1D4ED8"
-                          className="w-7 h-4 drop-shadow-sm"
-                        />
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Right delta / progress pill */}
-                  <span
-                    style={deltaBadgeStyle}
-                    className={`px-1.5 py-0.5 rounded-full border text-[11px] font-bold font-mono-num text-center whitespace-nowrap ${deltaBadgeCls}`}
-                  >
-                    {m.deltaText}
-                  </span>
-                </div>
+              const hitRows = milestonePace.milestones.filter((m) => m.currentMin !== null || m.prevMin !== null);
+              const lastHitIdx = milestonePace.milestones.reduce(
+                (acc, m, i) => (m.currentMin !== null || m.prevMin !== null ? i : acc),
+                -1
               );
-            })}
 
-            {/* Intuitive pace-relative legend axis */}
-            <div className="grid grid-cols-[54px_1fr_64px] sm:grid-cols-[62px_1fr_72px] gap-2 sm:gap-3 pt-0.5">
-              <div />
-              <div
-                style={{ color: 'var(--text-muted)' }}
-                className="relative h-4 text-[9.5px] font-semibold tracking-wide"
-              >
-                <span className="absolute left-0 whitespace-nowrap">← Behind Avg</span>
-                <span className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: '60%' }}>
-                  Avg Pace
-                </span>
-                <span className="absolute right-0 whitespace-nowrap">Ahead →</span>
-              </div>
-              <div />
-            </div>
-        </div>
+              return milestonePace.milestones.map((m, rowIdx) => {
+                const isGoalBar = m.currentMin === null && m.prevMin === null;
+                const hasAvg = m.avgMin !== null;
+
+                const relPct = (min: number | null) => {
+                  if (min === null) return null;
+                  if (hasAvg && m.avgMin !== null) {
+                    const deltaAheadMin = m.avgMin - min; // positive = FASTER (ahead = right of Avg line)
+                    const offset = (deltaAheadMin / MAX_DELTA_MIN) * 40;
+                    return Math.max(11, Math.min(89, PACE_ANCHOR + offset));
+                  }
+                  // Fallback when no avg history exists
+                  if (m.prevMin !== null && m.currentMin !== null) {
+                    const deltaAheadMin = m.prevMin - min;
+                    return Math.max(11, Math.min(89, PACE_ANCHOR + (deltaAheadMin / MAX_DELTA_MIN) * 40));
+                  }
+                  return PACE_ANCHOR;
+                };
+
+                const avgPct = hasAvg ? PACE_ANCHOR : null;
+                const prevPct = relPct(m.prevMin);
+                const curPct = relPct(m.currentMin);
+                const goalFillPct = m.progressPct > 0 ? Math.max(2, Math.min(100, m.progressPct)) : 0;
+
+                const tooltipText = [
+                  `${m.label} milestone`,
+                  `Current: ${m.currentLabel || `${m.progressPct}% reached`}`,
+                  `Prev: ${m.prevLabel || 'Not hit'}`,
+                  `${avgLegendLabel}: ${m.avgLabel || 'No history'}`,
+                ].join(' | ');
+
+                const badgeStyle: React.CSSProperties =
+                  m.deltaKind === 'faster'
+                    ? {
+                        backgroundColor: 'var(--success-soft, rgba(16,185,129,0.16))',
+                        color: 'var(--success, #34d399)',
+                        borderColor: 'color-mix(in srgb, var(--success, #34d399) 35%, transparent)',
+                      }
+                    : m.deltaKind === 'slower'
+                    ? {
+                        backgroundColor: 'var(--danger-soft, rgba(244,63,94,0.16))',
+                        color: 'var(--danger, #fb7185)',
+                        borderColor: 'color-mix(in srgb, var(--danger, #fb7185) 35%, transparent)',
+                      }
+                    : m.deltaKind === 'progress'
+                    ? {
+                        backgroundColor: 'var(--warning-soft, rgba(245,158,11,0.18))',
+                        color: 'var(--warning, #fbbf24)',
+                        borderColor: 'color-mix(in srgb, var(--warning, #fbbf24) 38%, transparent)',
+                      }
+                    : {
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-secondary)',
+                        borderColor: 'var(--border-card)',
+                      };
+
+                const showAxisAfter = hitRows.length > 0 && rowIdx === lastHitIdx;
+
+                return (
+                  <React.Fragment key={`track-${m.value}`}>
+                    {isGoalBar ? (
+                      /* Next unreached milestone: crisp single-lane progress bar toward checkered flag */
+                      <div
+                        title={tooltipText}
+                        className="grid grid-cols-[54px_1fr_68px] sm:grid-cols-[62px_1fr_76px] items-center gap-2 sm:gap-3 pt-1"
+                      >
+                        <span
+                          style={{ color: 'var(--text-primary)' }}
+                          className="text-xs sm:text-[13px] font-bold font-mono-num text-left truncate"
+                        >
+                          {m.label}
+                        </span>
+
+                        <div
+                          className="relative h-8 rounded-lg border flex items-center px-2 overflow-hidden"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-card)',
+                          }}
+                        >
+                          <div
+                            className="relative w-full h-3 rounded-full overflow-hidden"
+                            style={{ backgroundColor: 'color-mix(in srgb, var(--text-muted) 14%, transparent)' }}
+                          >
+                            {goalFillPct > 0 && (
+                              <div
+                                className="h-full rounded-full transition-all"
+                                style={{
+                                  width: `${Math.max(4, Math.min(92, goalFillPct * 0.92))}%`,
+                                  background: 'linear-gradient(90deg, rgba(96,165,250,0.45) 0%, #3B82F6 100%)',
+                                }}
+                              />
+                            )}
+                          </div>
+                          {goalFillPct > 0 && (
+                            <span
+                              style={{ left: `${Math.max(10, Math.min(82, goalFillPct * 0.9))}%` }}
+                              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none"
+                            >
+                              <RaceCarIcon
+                                idKey={`goal-${m.value}`}
+                                bodyTop="#60A5FA"
+                                bodyBottom="#1D4ED8"
+                                helmet="#DBEAFE"
+                                className="w-8 h-[15px] drop-shadow-xs"
+                              />
+                            </span>
+                          )}
+                          <span
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                            style={{ color: 'var(--text-primary)', opacity: 0.85 }}
+                          >
+                            <FinishFlagIcon className="w-3.5 h-3.5" />
+                          </span>
+                        </div>
+
+                        <span
+                          style={badgeStyle}
+                          className="px-2 py-0.5 rounded-full border text-[11px] font-bold font-mono-num text-center whitespace-nowrap"
+                        >
+                          {m.deltaText}
+                        </span>
+                      </div>
+                    ) : (
+                      /* Option A: 3-Lane Pace Track (zero overlap; Yellow locked on golden Avg Finish Line) */
+                      <div
+                        title={tooltipText}
+                        className={`grid grid-cols-[54px_1fr_68px] sm:grid-cols-[62px_1fr_76px] items-center gap-2 sm:gap-3 ${
+                          hasAvg && m.avgLabel ? 'pt-3.5' : ''
+                        }`}
+                      >
+                        <span
+                          style={{ color: 'var(--text-primary)' }}
+                          className="text-xs sm:text-[13px] font-bold font-mono-num text-left truncate"
+                        >
+                          {m.label}
+                        </span>
+
+                        <div
+                          className="relative h-[66px] rounded-xl border overflow-visible"
+                          style={{
+                            backgroundColor: 'var(--bg-subtle)',
+                            borderColor: 'var(--border-card)',
+                          }}
+                        >
+                          {/* Subtle 3-lane horizontal dashed separators */}
+                          <div
+                            className="absolute inset-x-2 border-t border-dashed pointer-events-none"
+                            style={{ top: '33.3%', borderColor: 'var(--text-muted)', opacity: 0.25 }}
+                          />
+                          <div
+                            className="absolute inset-x-2 border-t border-dashed pointer-events-none"
+                            style={{ top: '66.6%', borderColor: 'var(--text-muted)', opacity: 0.25 }}
+                          />
+
+                          {/* Bold vertical golden dashed Avg Finish Line */}
+                          {avgPct !== null && (
+                            <>
+                              <div
+                                className="absolute top-0 bottom-0 border-l-2 border-dashed pointer-events-none z-0"
+                                style={{ left: `${avgPct}%`, borderColor: 'rgba(202,138,4,0.68)' }}
+                              />
+                              {m.avgLabel && (
+                                <span
+                                  style={{
+                                    left: `${avgPct}%`,
+                                    backgroundColor: 'var(--warning-soft, rgba(254,243,199,0.95))',
+                                    color: 'var(--warning, #92400E)',
+                                    borderColor: 'rgba(202,138,4,0.48)',
+                                  }}
+                                  className="absolute -top-3.5 -translate-x-1/2 px-1.5 py-0.5 rounded-full border text-[9px] leading-none font-mono-num font-bold whitespace-nowrap shadow-2xs z-20 pointer-events-none"
+                                >
+                                  {m.avgLabel}
+                                </span>
+                              )}
+                            </>
+                          )}
+
+                          {/* Soft rose/emerald gap connector on Lane 3 (Blue vs Avg Finish Line) */}
+                          {curPct !== null && avgPct !== null && Math.abs(curPct - avgPct) > 0.5 && (
+                            <div
+                              className="absolute h-2 rounded-full pointer-events-none z-0"
+                              style={{
+                                top: '83.3%',
+                                transform: 'translateY(-50%)',
+                                left: `${Math.min(curPct, avgPct)}%`,
+                                width: `${Math.abs(curPct - avgPct)}%`,
+                                background:
+                                  curPct >= avgPct
+                                    ? 'linear-gradient(90deg, rgba(34,197,94,0.12), rgba(34,197,94,0.42))'
+                                    : 'linear-gradient(90deg, rgba(244,63,94,0.42), rgba(244,63,94,0.12))',
+                              }}
+                            />
+                          )}
+
+                          {/* Lane 1 (top): Yellow 7d Avg Pace Car */}
+                          {avgPct !== null && (
+                            <span
+                              title={`${avgLegendLabel}: ${m.avgLabel}`}
+                              style={{ left: `${avgPct}%`, top: '16.7%' }}
+                              className="absolute -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-auto"
+                            >
+                              <RaceCarIcon
+                                idKey={`avg-${m.value}`}
+                                bodyTop="#FDE047"
+                                bodyBottom="#CA8A04"
+                                helmet="#FEF9C3"
+                                className="w-8 h-[15px] drop-shadow-xs"
+                              />
+                            </span>
+                          )}
+
+                          {/* Lane 2 (middle): Green Yesterday Car */}
+                          {prevPct !== null && (
+                            <span
+                              title={`Prev: ${m.prevLabel}`}
+                              style={{ left: `${prevPct}%`, top: '50%' }}
+                              className="absolute -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-auto"
+                            >
+                              <RaceCarIcon
+                                idKey={`prev-${m.value}`}
+                                bodyTop="#4ADE80"
+                                bodyBottom="#15803D"
+                                helmet="#DCFCE7"
+                                className="w-8 h-[15px] drop-shadow-xs"
+                              />
+                            </span>
+                          )}
+
+                          {/* Lane 3 (bottom): Blue Current Car */}
+                          {curPct !== null && (
+                            <span
+                              title={`Current: ${m.currentLabel}`}
+                              style={{ left: `${curPct}%`, top: '83.3%' }}
+                              className="absolute -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-auto"
+                            >
+                              <RaceCarIcon
+                                idKey={`cur-${m.value}`}
+                                bodyTop="#60A5FA"
+                                bodyBottom="#1D4ED8"
+                                helmet="#DBEAFE"
+                                className="w-8 h-[15px] drop-shadow-sm"
+                              />
+                            </span>
+                          )}
+                        </div>
+
+                        <span
+                          style={badgeStyle}
+                          className="px-2 py-0.5 rounded-full border text-[11px] font-bold font-mono-num text-center whitespace-nowrap"
+                        >
+                          {m.deltaText}
+                        </span>
+                      </div>
+                    )}
+
+                    {showAxisAfter && (
+                      <div className="grid grid-cols-[54px_1fr_68px] sm:grid-cols-[62px_1fr_76px] gap-2 sm:gap-3 -mt-1.5 pb-0.5">
+                        <div />
+                        <div className="relative h-4 text-[9.5px] font-semibold tracking-wide">
+                          <span className="absolute left-1 whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
+                            ← Behind Avg
+                          </span>
+                          <span
+                            className="absolute -translate-x-1/2 whitespace-nowrap font-bold"
+                            style={{ left: '60%', color: 'var(--warning, #B45309)' }}
+                          >
+                            Avg Finish Line
+                          </span>
+                          <span className="absolute right-1 whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
+                            Ahead →
+                          </span>
+                        </div>
+                        <div />
+                      </div>
+                    )}
+                  </React.Fragment>
+                );
+              });
+            })()}
+          </div>
       )}
     </section>
   );
