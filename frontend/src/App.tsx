@@ -24,6 +24,7 @@ import { AdsBudgetLogTab } from './components/AdsBudgetLogTab';
 import { OrderProcessingTab } from './components/OrderProcessingTab';
 import { AllOrdersCptTab } from './components/AllOrdersCptTab';
 import { OrdersPrintLogs } from './components/OrdersPrintLogs';
+import { AccountingCsvTab } from './components/AccountingCsvTab';
 import { OrdersPrintQueue } from './components/OrdersPrintQueue';
 import { isOrderProcessingLog } from './lib/logFilters';
 import { AmazonSessionModal, type PortalReloginTarget } from './components/AmazonSessionModal';
@@ -758,6 +759,8 @@ export function App() {
             />
             <OrdersPrintLogs session={session} />
           </div>
+        ) : activeTab === 'accounting' ? (
+          <AccountingCsvTab session={session} isDemoMode={demoMode} />
         ) : activeTab === 'ads' ? (
           <AdsBudgetLogTab
             logs={onlyAdsLogs}
