@@ -16,10 +16,12 @@ import {
 import type { DateRangePreset, OmsOrder, SkuCatalogItem } from '../types';
 import { formatINR } from '../lib/formatters';
 import { resolveOrderLineProfit, type PortalProfitsData } from '../lib/portalProfit';
+import { computeMilestonePace, type AvgWindow } from '../utils/milestonePace';
 
 interface AnalyticsRowProps {
   orders: OmsOrder[];
   previousOrders?: OmsOrder[];
+  historyOrders?: OmsOrder[];
   datePreset: DateRangePreset;
   portalProfits?: PortalProfitsData | null;
   skuCatalog?: Record<string, SkuCatalogItem>;
@@ -40,6 +42,7 @@ function fmtCompactInr(v: number): string {
 export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   orders,
   previousOrders = [],
+  historyOrders = [],
   datePreset,
   portalProfits = null,
   skuCatalog = {},
@@ -47,26 +50,45 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
 }) => {
   const [chartMode, setChartMode] = useState<VelocityMode>('equity');
   const [metricMode, setMetricMode] = useState<MetricMode>('sales');
+  const [showMilestones, setShowMilestones] = useState<boolean>(true);
+  const [avgWindow, setAvgWindow] = useState<AvgWindow>(7);
 
   const isProfit = showProfit && metricMode === 'profit';
 
-  const {
-    hourlyData,
-    equityData,
-    isMultiDayEquity,
-    currentHourLabel,
-    peakLabel,
-    totalMetric,
-    totalOrders,
-    paceDiffAtNow,
-    pacePctAtNow,
-    nonNullEquityCount,
-    lastActiveEquityIdx,
-    equityLabelIndices,
-    hourlyLabelIndices,
-  } = useMemo(() => {
-    const getVal = (o: OmsOrder) =>
-      isProfit ? resolveOrderLineProfit(o, portalProfits, skuCatalog).lineProfit : o.total || 0;
+  const getVal = useMemo(
+    () => (o: OmsOrder) =>
+      isProfit ? resolveOrderLineProfit(o, portalProfits, skuCatalog).lineProfit : o.total || 0,
+    [isProfit, portalProfits, skuCatalog]
+  );
+
+  const milestonePace = useMemo(
+    () =>
+      computeMilestonePace({
+        orders,
+        previousOrders,
+        historyOrders: historyOrders.length > 0 ? historyOrders : [...orders, ...previousOrders],
+        datePreset,
+        avgWindow,
+        getValue: getVal,
+      }),
+    [orders, previousOrders, historyOrders, datePreset, avgWindow, getVal]
+  );
+
+    const {
+      hourlyData,
+      equityData,
+      isMultiDayEquity,
+      currentHourLabel,
+      peakLabel,
+      totalMetric,
+      totalOrders,
+      paceDiffAtNow,
+      pacePctAtNow,
+      nonNullEquityCount,
+      lastActiveEquityIdx,
+      equityLabelIndices,
+      hourlyLabelIndices,
+    } = useMemo(() => {
 
     const nowIstMs = Date.now() + 5.5 * 3600 * 1000;
     const nowIstHour = new Date(nowIstMs).getUTCHours();
@@ -159,6 +181,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       cumOrders: number;
       dayValue: number;
       prevCumValue?: number | null;
+      avgCumValue?: number | null;
       prevDayLabel?: string;
     }[] = [];
     const multiDayHasPrev =
@@ -220,6 +243,8 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
             cumOrders: ro,
             dayValue: curVal.val,
             prevCumValue: prevCum,
+            avgCumValue:
+              milestonePace.avgDaysUsed > 0 ? milestonePace.avgCurveByDay[idx] ?? null : null,
             prevDayLabel: prevLbl,
           };
         });
@@ -231,21 +256,30 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
         const sortedDays = Array.from(dayMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
         let rs = 0;
         let ro = 0;
-        eqData = sortedDays.map(([dStr, val]) => {
+        eqData = sortedDays.map(([dStr, val], idx) => {
           rs += val.val;
           ro += val.orders;
           const dt = new Date(`${dStr}T00:00:00Z`);
           const lbl = dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-          return { label: lbl, cumValue: rs, cumOrders: ro, dayValue: val.val };
+          return {
+            label: lbl,
+            cumValue: rs,
+            cumOrders: ro,
+            dayValue: val.val,
+            avgCumValue:
+              milestonePace.avgDaysUsed > 0 ? milestonePace.avgCurveByDay[idx] ?? null : null,
+          };
         });
       }
     } else {
-      eqData = buckets.map((b) => ({
+      eqData = buckets.map((b, idx) => ({
         label: b.label,
         cumValue: b.cumValue as number,
         cumOrders: b.cumOrders as number,
         dayValue: b.value || 0,
         prevCumValue: b.prevCumValue,
+        avgCumValue:
+          milestonePace.avgDaysUsed > 0 ? milestonePace.avgCurveByHour[idx] ?? null : null,
       }));
     }
 
@@ -308,7 +342,24 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       equityLabelIndices: eqLblSet,
       hourlyLabelIndices: hrLblSet,
     };
-  }, [orders, previousOrders, datePreset, isProfit, portalProfits, skuCatalog]);
+  }, [orders, previousOrders, datePreset, getVal, milestonePace]);
+
+  const avgLegendLabel = `${avgWindow}d Avg`;
+  const hasAvgCurve = milestonePace.avgDaysUsed > 0;
+  const milestoneCrossIndices = useMemo(() => {
+    const out = new Map<number, string[]>();
+    if (!showMilestones || milestonePace.milestones.length === 0) return out;
+    for (const m of milestonePace.milestones) {
+      if (m.currentMin === null) continue;
+      const idx = isMultiDayEquity
+        ? Math.min(equityData.length - 1, Math.max(0, Math.floor(m.currentMin / 1440)))
+        : Math.min(23, Math.max(0, Math.floor(m.currentMin / 60)));
+      const list = out.get(idx) || [];
+      list.push(m.label);
+      out.set(idx, list);
+    }
+    return out;
+  }, [showMilestones, milestonePace.milestones, isMultiDayEquity, equityData.length]);
 
   const barColor = isProfit ? '#059669' : '#6366F1';
   const lineColor = isProfit ? '#6366F1' : '#10B981';
@@ -402,9 +453,47 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     <span className="w-2.5 h-0.5 border-t border-dashed border-slate-400 inline-block" /> {prevLegendLabel}
                   </span>
                 )}
+                {showMilestones && hasAvgCurve && (
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-0.5 border-t-2 border-dotted border-amber-700 inline-block" /> {avgLegendLabel}
+                  </span>
+                )}
               </>
             )}
           </div>
+
+          {/* Option A: Milestones Toggle & 7d / 14d Avg Selector */}
+          {chartMode === 'equity' && (
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowMilestones((v) => !v)}
+                className={`min-h-[28px] px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                  showMilestones
+                    ? 'bg-[#F8EAE3] border-[#D99B83] text-[#8F3F28]'
+                    : 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Milestones
+              </button>
+              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200 text-[10.5px] font-semibold">
+                {([7, 14] as AvgWindow[]).map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => setAvgWindow(w)}
+                    className={`min-h-[26px] px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                      avgWindow === w
+                        ? 'bg-white text-[#8F3F28] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {w}d Avg
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Metric Toggle: Sales | Profit (Owner only) */}
           {showProfit && (
@@ -602,6 +691,23 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   label={{ value: 'Now', position: 'top', fontSize: 11, fill: 'var(--text-secondary)', fontWeight: 600 }}
                 />
               )}
+              {showMilestones &&
+                milestonePace.milestones.map((m) => (
+                  <ReferenceLine
+                    key={`ms-${m.value}`}
+                    y={m.value}
+                    stroke="#C26347"
+                    strokeOpacity={0.35}
+                    strokeDasharray="3 4"
+                    label={{
+                      value: m.label,
+                      position: 'insideTopRight',
+                      fontSize: 10,
+                      fill: '#8F3F28',
+                      fontWeight: 700,
+                    }}
+                  />
+                ))}
               <Tooltip
                 contentStyle={{
                   backgroundColor: 'var(--bg-card)',
@@ -615,11 +721,14 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                     const dtTxt = item?.payload?.prevDayLabel ? ` (${item.payload.prevDayLabel})` : '';
                     return [formatINR(value), `${prevLegendLabel} ${metricLabel}${dtTxt}`];
                   }
+                  if (name === 'avgCumValue') {
+                    return [formatINR(value), `${avgLegendLabel} Pace`];
+                  }
                   const ordTxt =
                     item?.payload?.cumOrders !== undefined && item?.payload?.cumOrders !== null
                       ? ` (${item.payload.cumOrders} ord)`
                       : '';
-                  return [`${formatINR(value)}${ordTxt}`, `Cumulative ${metricLabel}`];
+                  return [`${formatINR(value)}${ordTxt}`, `Current ${metricLabel}`];
                 }}
               />
               {showPrevEquity && (
@@ -632,6 +741,18 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   fill="none"
                   dot={false}
                   connectNulls={false}
+                />
+              )}
+              {showMilestones && hasAvgCurve && (
+                <Area
+                  type="monotone"
+                  dataKey="avgCumValue"
+                  stroke="#B45309"
+                  strokeWidth={1.75}
+                  strokeDasharray="2 4"
+                  fill="none"
+                  dot={false}
+                  connectNulls={true}
                 />
               )}
               <Area
@@ -667,6 +788,22 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                         stroke="#FFFFFF"
                         strokeWidth={1.5}
                       />
+                    );
+                  }
+                  if (milestoneCrossIndices.has(index)) {
+                    const msLabels = milestoneCrossIndices.get(index)!.join(', ');
+                    return (
+                      <g key={`msdot-${index}`}>
+                        <title>{`Milestone hit: ${msLabels}`}</title>
+                        <circle
+                          cx={cx}
+                          cy={cy}
+                          r={4.2}
+                          fill="#C26347"
+                          stroke="#FFFFFF"
+                          strokeWidth={1.5}
+                        />
+                      </g>
                     );
                   }
                   if (equityLabelIndices.has(index) || nonNullEquityCount <= 2) {
@@ -719,6 +856,151 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
           </ResponsiveContainer>
         )}
       </div>
+
+      {/* Option B: Timeline Race Track (Dot Plot) docked directly underneath */}
+      {chartMode === 'equity' && milestonePace.milestones.length > 0 && (
+        <div className="mt-3 pt-3 border-t border-stone-200/80 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h3 className="text-[11px] font-bold uppercase tracking-wide text-stone-700">
+                Milestone Race Track
+              </h3>
+              <span className="text-[10.5px] text-stone-500">
+                vs {avgLegendLabel}
+                {milestonePace.avgDaysUsed > 0 && milestonePace.avgDaysUsed < avgWindow
+                  ? ` (${milestonePace.avgDaysUsed}d avail.)`
+                  : ''}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[10.5px] text-stone-600">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#C26347] inline-block" />
+                Current
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full border-2 border-slate-500 bg-white inline-block" />
+                {prevLegendLabel}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rotate-45 bg-emerald-600 inline-block" />
+                {avgLegendLabel}
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {milestonePace.milestones.map((m) => {
+              const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);
+              const pctOf = (min: number | null) => {
+                if (min === null) return null;
+                return Math.max(0, Math.min(100, ((min - milestonePace.axisMin) / span) * 100));
+              };
+              const curPct = pctOf(m.currentMin);
+              const prevPct = pctOf(m.prevMin);
+              const avgPct = pctOf(m.avgMin);
+              const tooltipText = [
+                `${m.label} milestone`,
+                `Current: ${m.currentLabel || `${m.progressPct}% reached`}`,
+                `Prev: ${m.prevLabel || 'Not hit'}`,
+                `${avgLegendLabel}: ${m.avgLabel || 'No history'}`,
+              ].join(' | ');
+
+              const deltaBadgeCls =
+                m.deltaKind === 'faster'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : m.deltaKind === 'slower'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                  : m.deltaKind === 'progress'
+                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                  : 'bg-stone-100 text-stone-700 border-stone-200';
+
+              return (
+                <div
+                  key={`track-${m.value}`}
+                  title={tooltipText}
+                  className="grid grid-cols-[54px_1fr_64px] sm:grid-cols-[62px_1fr_72px] items-center gap-2 sm:gap-3"
+                >
+                  {/* Left milestone pill */}
+                  <span className="px-1.5 py-0.5 rounded-md bg-[#FBF4F0] border border-[#E5C9BC] text-[10.5px] font-bold font-mono-num text-[#8F3F28] text-center truncate">
+                    {m.label}
+                  </span>
+
+                  {/* Horizontal race track */}
+                  <div className="relative h-6 flex items-center">
+                    <div className="w-full h-1.5 rounded-full bg-stone-100 border border-stone-200/70 overflow-hidden">
+                      {m.currentMin === null && m.progressPct > 0 && (
+                        <div
+                          className="h-full bg-[#C26347]/25 rounded-full transition-all"
+                          style={{ width: `${Math.min(100, m.progressPct)}%` }}
+                        />
+                      )}
+                    </div>
+
+                    {/* Avg marker (green diamond) */}
+                    {avgPct !== null && (
+                      <span
+                        title={`${avgLegendLabel}: ${m.avgLabel}`}
+                        className="absolute -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-emerald-600 border border-white shadow-xs z-10"
+                        style={{ left: `${avgPct}%` }}
+                      />
+                    )}
+
+                    {/* Previous marker (hollow circle) */}
+                    {prevPct !== null && (
+                      <span
+                        title={`Prev: ${m.prevLabel}`}
+                        className="absolute -translate-x-1/2 w-3 h-3 rounded-full border-2 border-slate-500 bg-white shadow-xs z-20"
+                        style={{ left: `${prevPct}%` }}
+                      />
+                    )}
+
+                    {/* Current marker (solid terracotta dot) */}
+                    {curPct !== null && (
+                      <span
+                        title={`Current: ${m.currentLabel}`}
+                        className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#C26347] border-2 border-white shadow-sm z-30"
+                        style={{ left: `${curPct}%` }}
+                      />
+                    )}
+                  </div>
+
+                  {/* Right delta / progress pill */}
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full border text-[10px] font-bold font-mono-num text-center whitespace-nowrap ${deltaBadgeCls}`}
+                  >
+                    {m.deltaText}
+                  </span>
+                </div>
+              );
+            })}
+
+            {/* Shared horizontal time axis */}
+            <div className="grid grid-cols-[54px_1fr_64px] sm:grid-cols-[62px_1fr_72px] gap-2 sm:gap-3 pt-0.5">
+              <div />
+              <div className="relative h-4 text-[9.5px] sm:text-[10px] font-mono-num text-stone-400">
+                {milestonePace.axisTicks.map((tk, idx) => {
+                  const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);
+                  const pct = Math.max(0, Math.min(100, ((tk.min - milestonePace.axisMin) / span) * 100));
+                  const isFirst = idx === 0;
+                  const isLast = idx === milestonePace.axisTicks.length - 1;
+                  return (
+                    <span
+                      key={`tick-${tk.min}`}
+                      className={`absolute whitespace-nowrap ${
+                        isFirst ? 'translate-x-0' : isLast ? '-translate-x-full' : '-translate-x-1/2'
+                      }`}
+                      style={{ left: `${pct}%` }}
+                    >
+                      {tk.label}
+                    </span>
+                  );
+                })}
+              </div>
+              <div />
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

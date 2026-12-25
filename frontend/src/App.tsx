@@ -489,6 +489,16 @@ export function App() {
     });
   }, [previousHeroOrders, selectedChannel, selectedBrand]);
 
+  const historyFilteredOrders = useMemo(() => {
+    return orders.filter((o) => {
+      if (/^S\d{2}-/i.test((o.channel_order_id || '').trim())) return false;
+      if (selectedChannel !== 'ALL' && o.channel_name !== selectedChannel) return false;
+      if (selectedBrand !== 'ALL' && (o.brand || '') !== selectedBrand) return false;
+      if (statusMode === 'active' && isCancelledOrReturned(o.order_status)) return false;
+      return true;
+    });
+  }, [orders, selectedChannel, selectedBrand, statusMode]);
+
   const finalOrders = useMemo(() => {
     if (statusMode === 'all') return channelFilteredOrders;
     return channelFilteredOrders.filter((o) => !isCancelledOrReturned(o.order_status));
@@ -799,6 +809,7 @@ export function App() {
             <AnalyticsRow
               orders={finalOrders}
               previousOrders={previousFilteredKpiOrders}
+              historyOrders={historyFilteredOrders}
               datePreset={datePreset}
               portalProfits={canViewProfit ? portalProfits : null}
               skuCatalog={skuCatalog}
