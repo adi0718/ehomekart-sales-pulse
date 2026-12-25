@@ -39,6 +39,33 @@ function fmtCompactInr(v: number): string {
   return `${sign}₹${Math.round(abs)}`;
 }
 
+const RaceCarIcon: React.FC<{ color: string; className?: string; title?: string }> = ({
+  color,
+  className = 'w-5 h-3.5',
+  title,
+}) => (
+  <svg
+    viewBox="0 0 28 16"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    aria-hidden="true"
+  >
+    {title && <title>{title}</title>}
+    <path d="M2 5.5H4.5V8H2.5L2 5.5Z" fill={color} stroke="rgba(15,23,42,0.55)" strokeWidth="0.9" strokeLinejoin="round" />
+    <path
+      d="M4 11.5V8.5C4 7.7 4.6 7 5.4 7H8.8L11.6 4.4C12.1 3.9 12.8 3.6 13.5 3.6H17.6C18.5 3.6 19.3 4 19.8 4.7L21.4 7H24.2C25.5 7 26.5 8 26.5 9.3V10.6C26.5 11.1 26.1 11.5 25.6 11.5H4Z"
+      fill={color}
+      stroke="rgba(15,23,42,0.55)"
+      strokeWidth="0.9"
+      strokeLinejoin="round"
+    />
+    <path d="M12.2 6.8L14 4.9H17.4L18.8 6.8H12.2Z" fill="rgba(255,255,255,0.78)" />
+    <circle cx="8.5" cy="12" r="2.4" fill="#1E293B" stroke="#F8FAFC" strokeWidth="0.8" />
+    <circle cx="20.5" cy="12" r="2.4" fill="#1E293B" stroke="#F8FAFC" strokeWidth="0.8" />
+  </svg>
+);
+
 export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
   orders,
   previousOrders = [],
@@ -909,21 +936,15 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               className="flex flex-wrap items-center gap-3 text-[11px]"
             >
               <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-accent inline-block" />
+                <RaceCarIcon color="#2563EB" className="w-4 h-3 shrink-0" />
                 Current
               </span>
               <span className="inline-flex items-center gap-1">
-                <span
-                  style={{
-                    borderColor: 'var(--text-secondary)',
-                    backgroundColor: 'var(--bg-card)',
-                  }}
-                  className="w-2.5 h-2.5 rounded-full border-2 inline-block"
-                />
+                <RaceCarIcon color="#16A34A" className="w-4 h-3 shrink-0" />
                 {prevLegendLabel}
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="w-2 h-2 rotate-45 bg-success inline-block" />
+                <RaceCarIcon color="#EAB308" className="w-4 h-3 shrink-0" />
                 {avgLegendLabel}
               </span>
             </div>
@@ -996,41 +1017,37 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                       )}
                     </div>
 
-                    {/* Avg marker (green diamond) */}
+                    {/* Avg car (yellow) */}
                     {avgPct !== null && (
                       <span
-                        title={`${avgLegendLabel}: ${m.avgLabel}`}
-                        style={{
-                          left: `${avgPct}%`,
-                          borderColor: 'var(--bg-card)',
-                        }}
-                        className="absolute -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-success border shadow-xs z-10"
-                      />
+                        title={${avgLegendLabel}: }
+                        style={{ left: ${avgPct}% }}
+                        className="absolute -translate-x-1/2 -translate-y-1 z-10 drop-shadow-xs"
+                      >
+                        <RaceCarIcon color="#EAB308" className="w-5 h-3.5" />
+                      </span>
                     )}
 
-                    {/* Previous marker (hollow circle) */}
+                    {/* Yesterday car (green) */}
                     {prevPct !== null && (
                       <span
-                        title={`Prev: ${m.prevLabel}`}
-                        style={{
-                          left: `${prevPct}%`,
-                          borderColor: 'var(--text-secondary)',
-                          backgroundColor: 'var(--bg-card)',
-                        }}
-                        className="absolute -translate-x-1/2 w-3 h-3 rounded-full border-2 shadow-xs z-20"
-                      />
+                        title={Prev: }
+                        style={{ left: ${prevPct}% }}
+                        className="absolute -translate-x-1/2 -translate-y-1 z-20 drop-shadow-xs"
+                      >
+                        <RaceCarIcon color="#16A34A" className="w-5 h-3.5" />
+                      </span>
                     )}
 
-                    {/* Current marker (solid accent dot) */}
+                    {/* Current car (blue) */}
                     {curPct !== null && (
                       <span
-                        title={`Current: ${m.currentLabel}`}
-                        style={{
-                          left: `${curPct}%`,
-                          borderColor: 'var(--bg-card)',
-                        }}
-                        className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-accent border-2 shadow-sm z-30"
-                      />
+                        title={Current: }
+                        style={{ left: ${curPct}% }}
+                        className="absolute -translate-x-1/2 -translate-y-1 z-30 drop-shadow-sm"
+                      >
+                        <RaceCarIcon color="#2563EB" className="w-5 h-3.5" />
+                      </span>
                     )}
                   </div>
 
