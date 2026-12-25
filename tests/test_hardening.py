@@ -1537,6 +1537,56 @@ class TestMrpLabels(unittest.TestCase):
                 self.assertEqual(len(d), 2)
                 d.close()
 
+    def test_ensure_fk_order_id_view_clicks_order_id_toggle(self):
+        from unittest.mock import MagicMock
+        import platform_fallback as pf
+
+        pg = MagicMock()
+        loc = MagicMock()
+        loc.count.return_value = 1
+        loc.is_visible.return_value = True
+        pg.locator.return_value.first = loc
+
+        switched = pf.ensure_fk_order_id_view(pg, ["OD439487473419338100"])
+        self.assertTrue(switched)
+        loc.click.assert_called_once()
+
+    def test_flipkart_to_pack_blocks_premature_portal_mismatch_resolve(self):
+        import portal_oms_audit as poa
+
+        # Orders still in To Pack -> MUST stay unresolved
+        pr_stuck = {
+            "status": "ok",
+            "to_pack": 2,
+            "order_status_map": {
+                "OD439487473419338100": "To Pack",
+                "OD439497873077885100": "To Pack",
+            },
+        }
+        self.assertFalse(
+            poa.should_resolve_portal_mismatch(
+                "flipkart",
+                pr_stuck,
+                open_alert_oids=["OD439487473419338100", "OD439497873077885100"],
+            )
+        )
+
+        # Orders moved out to Upcoming/To Dispatch -> OK to resolve
+        pr_clear = {
+            "status": "ok",
+            "to_pack": 0,
+            "order_status_map": {
+                "OD439487473419338100": "To Dispatch",
+            },
+        }
+        self.assertTrue(
+            poa.should_resolve_portal_mismatch(
+                "flipkart",
+                pr_clear,
+                open_alert_oids=["OD439487473419338100"],
+            )
+        )
+
     def test_df_invoice_backfill_without_oms_order_and_a5_label_count(self):
         import tempfile
         from pathlib import Path

@@ -377,6 +377,40 @@ def extract_missing_pages_from_oms_zip(
     }
 
 
+def ensure_fk_order_id_view(pg: Any, target_oids: list[str] | None = None) -> bool:
+    """Switch Flipkart Active Orders out of collapsed Smart Group view into Order ID view."""
+    switched = False
+    for sel in (
+        "button:has-text('Order ID'), [role='button']:has-text('Order ID'), span:has-text('Order ID')",
+        "button:has-text('Expand All'), [role='button']:has-text('Expand All')",
+    ):
+        try:
+            loc = pg.locator(sel).first
+            if loc.count() > 0 and loc.is_visible():
+                loc.click(force=True, timeout=4000)
+                pg.wait_for_timeout(2500)
+                switched = True
+                break
+        except Exception:
+            continue
+    # Fallback: search by first target OD... Order ID if still collapsed
+    if target_oids and not switched:
+        try:
+            body = (pg.evaluate("() => (document.body?.innerText || '')") or "").upper()
+            if not any(oid.upper() in body for oid in target_oids):
+                srch = pg.locator(
+                    "input[placeholder*='Order' i], input[placeholder*='Search' i], input[type='search']"
+                ).first
+                if srch.count() > 0 and srch.is_visible():
+                    srch.fill(target_oids[0])
+                    srch.press("Enter")
+                    pg.wait_for_timeout(3000)
+                    switched = True
+        except Exception:
+            pass
+    return switched
+
+
 def flipkart_mark_rtd_for_orders(
     order_ids: list[str],
     *,
@@ -425,15 +459,16 @@ def flipkart_mark_rtd_for_orders(
 
             # Also check To Pack if orders aren't in To Dispatch / Pending RTD
             found_any = False
-            for tile_key in ("pendingToDispatch", "pendingToPack"):
-                if tile_key != "pendingToDispatch":
-                    q_enc = quote(f'{{"activeShipmentTile":"{tile_key}"}}')
-                    pg.goto(
-                        f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={q_enc}",
-                        wait_until="domcontentloaded",
-                        timeout=35000,
-                    )
-                    pg.wait_for_timeout(4500)
+            for tile_key in ("pendingToPack", "pendingToDispatch"):
+                q_enc = quote(f'{{"activeShipmentTile":"{tile_key}"}}')
+                pg.goto(
+                    f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={q_enc}",
+                    wait_until="domcontentloaded",
+                    timeout=35000,
+                )
+                pg.wait_for_timeout(5000)
+                # Switch out of collapsed Smart Group view so OD... Order IDs become visible & selectable
+                ensure_fk_order_id_view(pg, targets)
                 body = pg.evaluate("() => (document.body?.innerText || '')") or ""
                 if any(oid in body.upper() for oid in targets):
                     found_any = True

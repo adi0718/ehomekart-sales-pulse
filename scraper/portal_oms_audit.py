@@ -129,6 +129,30 @@ def _collect_printed_and_to_print_text(date_str: str) -> str:
     return "\n".join(chunks)
 
 
+def should_resolve_portal_mismatch(
+    channel: str,
+    portal_result: dict[str, Any],
+    *,
+    open_alert_oids: list[str] | set[str] | None = None,
+) -> bool:
+    """Block premature auto-resolution when Flipkart orders remain in To Pack / Pending RTD."""
+    ch = (channel or "").strip().lower()
+    if ch == "flipkart":
+        omap = portal_result.get("order_status_map") or {}
+        active_pack_oids = {
+            str(oid).strip().upper()
+            for oid, st in omap.items()
+            if str(st or "").strip().lower() in ("to pack", "to accept", "pending rtd")
+        }
+        if open_alert_oids:
+            alert_set = {str(x).strip().upper() for x in open_alert_oids if str(x).strip()}
+            if alert_set & active_pack_oids:
+                return False
+        if int(portal_result.get("to_pack") or 0) > 0 and active_pack_oids:
+            return False
+    return True
+
+
 def compare_portal_vs_oms(
     portal_results: dict[str, dict[str, Any]],
     oms_new_counts: dict[str, int],
@@ -2176,7 +2200,7 @@ def run_portal_oms_audit(
         pr = portal_results.get(ch) or {}
         if pr.get("status") == "ok":
             resolve_attention(channel=ch, kinds=("session_expired",), resolved_by="auto_resolved:portal_audit")
-            if ch not in mismatch_chs:
+            if ch not in mismatch_chs and should_resolve_portal_mismatch(ch, pr):
                 resolve_attention(channel=ch, kinds=("portal_oms_mismatch",), resolved_by="auto_resolved:portal_audit")
         elif pr.get("status") == "session_expired":
             record_attention(
