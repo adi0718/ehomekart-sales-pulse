@@ -3844,6 +3844,25 @@ def main() -> None:
                 )
                 if rc != 0:
                     overall_rc = rc
+                # Update audit proof screenshot for THIS channel only after live processing (all channels except FirstCry)
+                if not args.dry_run and not getattr(args, "scan_only", False):
+                    _ch_l = str(ch_key or "").strip().lower()
+                    _pa_ch = (
+                        "flex" if _ch_l in ("flex", "amazon_flex", "sellerflex")
+                        else ("flipkart" if _ch_l in ("flipkart", "fk")
+                        else ("df" if _ch_l in ("df", "amazon_df") else ""))
+                    )
+                    if _pa_ch:
+                        try:
+                            print(f"[POST_PROCESS_AUDIT] Updating audit screenshot for {_pa_ch} only...", flush=True)
+                            from portal_oms_audit import run_portal_oms_audit
+                            _pa_res = run_portal_oms_audit(channels=[_pa_ch], notify=False, force_proof=True)
+                            print(
+                                f"[POST_PROCESS_AUDIT] {_pa_ch} done: status={((_pa_res.get('portals') or {}).get(_pa_ch) or {}).get('status')}",
+                                flush=True,
+                            )
+                        except Exception as _pa_exc:
+                            print(f"[POST_PROCESS_AUDIT] {_pa_ch} skipped ({_pa_exc})", flush=True)
     except Exception as exc:
         err_lbl = OMSGURU_CHANNELS.get(ch_list[0], {}).get("label", "OMSGuru") if ch_list else "OMSGuru"
         err_msg = f"{type(exc).__name__}: {str(exc)[:380]}"
