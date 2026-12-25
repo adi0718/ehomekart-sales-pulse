@@ -41,7 +41,7 @@ DEFAULT_PINCODES: list[dict[str, str]] = [
     {"label": "Mumbai", "pin": "400001"},
     {"label": "Bangalore", "pin": "560001"},
 ]
-DEFAULT_OUR_SELLER_NAMES: list[str] = ["ARK Traders", "eHomeKart"]
+DEFAULT_OUR_SELLER_NAMES: list[str] = ["ARK Traders", "eHomeKart", "RK World Infocom Pvt Ltd"]
 DEFAULT_HERO_COUNT = 100
 
 _ASIN_STRICT_RE = re.compile(r"\b(B0[A-Z0-9]{8})\b", re.IGNORECASE)
@@ -122,9 +122,26 @@ def normalize_seller_names(raw: Any) -> list[str]:
     return list(DEFAULT_OUR_SELLER_NAMES)
 
 
+_JUNK_SELLER_RE = re.compile(
+    r"^(?:learn\s+more(?:\s+about\s+the\s+seller)?|details|see\s+details|gift\s+options|secure\s+transaction|ships\s+from\b.*)$",
+    re.IGNORECASE,
+)
+
+
+def clean_seller_name(raw: Any) -> str:
+    """Normalize a scraped Buy Box seller string and reject Amazon tooltip links."""
+    s = re.sub(r"\s+", " ", str(raw or "")).strip()
+    if not s:
+        return ""
+    s = re.sub(r"^sold\s+by\s+", "", s, flags=re.IGNORECASE).strip(" .:")
+    if not s or _JUNK_SELLER_RE.match(s) or "learn more about the seller" in s.lower():
+        return ""
+    return s[:120]
+
+
 def is_our_seller(seller_name: str, our_seller_names: Sequence[str] | None = None) -> bool | None:
     """Return True if Buy Box seller matches any configured seller name, False if other, None if unknown."""
-    norm_seller = _normalize_text(seller_name)
+    norm_seller = _normalize_text(clean_seller_name(seller_name))
     if not norm_seller:
         return None
     names = our_seller_names if our_seller_names is not None else DEFAULT_OUR_SELLER_NAMES
@@ -579,11 +596,48 @@ def _extract_dp_info(page: Any, *, capture_buy_box: bool = True) -> dict[str, An
                     getText('.a-price .a-offscreen') ||
                     getText('#priceblock_ourprice') ||
                     getText('#priceblock_dealprice');
-                sellerText =
-                    getText('#sellerProfileTriggerId') ||
-                    getText('#merchant-info a') ||
-                    getText('[tabular-attribute-name="Sold by"] .tabular-buybox-text') ||
-                    getText('#merchantInfoFeature_feature_div .offer-display-feature-text-message');
+                const isJunkSeller = (txt) => {
+                    const t = (txt || '').replace(/\\s+/g, ' ').trim();
+                    if (!t) return true;
+                    const low = t.toLowerCase();
+                    return (
+                        low.includes('learn more about the seller') ||
+                        low === 'learn more' ||
+                        low === 'details' ||
+                        low === 'see details' ||
+                        low === 'secure transaction' ||
+                        low.startsWith('gift options') ||
+                        low.startsWith('ships from')
+                    );
+                };
+                const cleanSeller = (txt) => (txt || '').replace(/\\s+/g, ' ').trim().replace(/^sold\\s+by\\s+/i, '').replace(/[.:\\s]+$/, '');
+                const pickSeller = (sels) => {
+                    for (const sel of sels) {
+                        const nodes = document.querySelectorAll(sel);
+                        for (const el of nodes) {
+                            const raw = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                            const c = cleanSeller(raw);
+                            if (c && !isJunkSeller(c)) return c;
+                        }
+                    }
+                    // Fallback: scan Buy Box list/link items starting with "Sold by ..."
+                    const bbNodes = document.querySelectorAll('#buybox a, #buybox li, #desktop_buybox a, #desktop_buybox li, #newAccordionRow_0 a, #newAccordionRow_0 li, #sellerProfileTriggerId');
+                    for (const el of bbNodes) {
+                        const raw = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                        if (/^sold\\s+by\\s+/i.test(raw)) {
+                            const c = cleanSeller(raw);
+                            if (c && !isJunkSeller(c)) return c;
+                        }
+                    }
+                    return '';
+                };
+                sellerText = pickSeller([
+                    '#sellerProfileTriggerId',
+                    '[tabular-attribute-name="Sold by"] .tabular-buybox-text',
+                    '#merchantInfoFeature_feature_div .offer-display-feature-text-message',
+                    '#merchant-info a',
+                    '#merchant-info',
+                ]);
             }
             return { title, avail, delivery, priceText, sellerText };
         }""",
@@ -781,9 +835,9 @@ def run_asin_health_scan(
                             ):
                                 rec["status"] = "out_of_stock"
                             price = parse_price_inr(str(info.get("priceText") or ""))
-                            seller = str(info.get("sellerText") or "").strip()
+                            seller = clean_seller_name(info.get("sellerText"))
                             rec["buy_box_price"] = price
-                            rec["buy_box_seller"] = seller[:120]
+                            rec["buy_box_seller"] = seller
                             rec["buy_box_ours"] = is_our_seller(seller, our_sellers)
 
                         d_days, d_text = parse_delivery_days(str(info.get("delivery") or ""), today_ist=today_ist)

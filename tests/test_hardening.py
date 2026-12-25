@@ -2134,5 +2134,21 @@ class TestFirstCryMultiQtyRule(unittest.TestCase):
         self.assertIn("FirstCry Split Required (1)", mock_ntfy.call_args.kwargs["title"])
 
 
+class TestAsinHealthSellerParsing(unittest.TestCase):
+    def test_clean_seller_name_rejects_tooltip_and_strips_sold_by(self):
+        import asin_health_scan as ahs
+
+        self.assertEqual(ahs.clean_seller_name("Learn more about the seller"), "")
+        self.assertEqual(ahs.clean_seller_name("Sold by eHomeKart"), "eHomeKart")
+        self.assertEqual(
+            ahs.clean_seller_name("Sold by RK World Infocom Pvt Ltd"),
+            "RK World Infocom Pvt Ltd",
+        )
+        self.assertIsNone(ahs.is_our_seller("Learn more about the seller"))
+        self.assertTrue(ahs.is_our_seller("Sold by eHomeKart"))
+        self.assertTrue(ahs.is_our_seller("RK World Infocom Pvt Ltd"))
+        self.assertFalse(ahs.is_our_seller("Some Other Seller"))
+
+
 if __name__ == "__main__":
     unittest.main()
