@@ -997,7 +997,9 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);
               const pctOf = (min: number | null) => {
                 if (min === null) return null;
-                return Math.max(0, Math.min(100, ((min - milestonePace.axisMin) / span) * 100));
+                const timeFrac = Math.max(0, Math.min(1, (min - milestonePace.axisMin) / span));
+                // Invert so earlier (faster) times sit further RIGHT, closer to the finish flag!
+                return (1 - timeFrac) * 100;
               };
               const curPct = pctOf(m.currentMin);
               const prevPct = pctOf(m.prevMin);
@@ -1160,14 +1162,14 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
               >
                 {milestonePace.axisTicks.map((tk, idx) => {
                   const span = Math.max(1, milestonePace.axisMax - milestonePace.axisMin);
-                  const pct = Math.max(0, Math.min(100, ((tk.min - milestonePace.axisMin) / span) * 100));
+                  const pct = (1 - Math.max(0, Math.min(1, (tk.min - milestonePace.axisMin) / span))) * 100;
                   const isFirst = idx === 0;
                   const isLast = idx === milestonePace.axisTicks.length - 1;
                   return (
                     <span
                       key={`tick-${tk.min}`}
                       className={`absolute whitespace-nowrap ${
-                        isFirst ? 'translate-x-0' : isLast ? '-translate-x-full' : '-translate-x-1/2'
+                        isFirst ? '-translate-x-full' : isLast ? 'translate-x-0' : '-translate-x-1/2'
                       }`}
                       style={{ left: `${pct}%` }}
                     >
