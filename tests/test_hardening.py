@@ -1495,6 +1495,48 @@ class TestMrpLabels(unittest.TestCase):
         )
         self.assertFalse(no_fb["triggered"])
 
+    def test_extract_missing_pages_from_oms_zip_avoids_double_print(self):
+        import io
+        import tempfile
+        import zipfile
+        from pathlib import Path
+        import fitz
+        import platform_fallback as pf
+
+        def _make_3pg_pdf(oids):
+            d = fitz.open()
+            for oid in oids:
+                pg = d.new_page()
+                pg.insert_text((72, 72), f"Order {oid}")
+            b = d.tobytes()
+            d.close()
+            return b
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("ShippingLabels.pdf", _make_3pg_pdf(["OD439497873077885100", "OD439487473419338100", "OD339502799825888100"]))
+            zf.writestr("Invoices.pdf", _make_3pg_pdf(["OD439497873077885100", "OD439487473419338100", "OD339502799825888100"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = pf.extract_missing_pages_from_oms_zip(
+                buf.getvalue(),
+                ["OD439497873077885100", "OD439487473419338100"],
+                Path(tmp),
+                "24769470",
+                hhmm="1305",
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["saved_paths"]), 2)
+            self.assertEqual(res["still_missing"], [])
+            self.assertEqual(
+                res["extracted_oids"],
+                ["OD439487473419338100", "OD439497873077885100"],
+            )
+            for sp in res["saved_paths"]:
+                d = fitz.open(sp)
+                self.assertEqual(len(d), 2)
+                d.close()
+
     def test_df_invoice_backfill_without_oms_order_and_a5_label_count(self):
         import tempfile
         from pathlib import Path

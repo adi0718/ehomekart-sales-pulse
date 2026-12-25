@@ -314,3 +314,176 @@ def run_platform_fallback(
         dedupe_sec=900,
     )
     return result
+
+
+def extract_missing_pages_from_oms_zip(
+    zip_bytes: bytes,
+    missing_order_ids: list[str] | set[str],
+    dest_dir: str | Path,
+    batch_id: str,
+    *,
+    channel_prefix: str = "FK",
+    hhmm: str | None = None,
+) -> dict[str, Any]:
+    """Extract ONLY missing orders' label & invoice pages from an OMSGuru packing ZIP into dest_dir."""
+    import io
+    import zipfile
+
+    try:
+        import pymupdf as fitz  # type: ignore
+    except Exception:
+        import fitz  # type: ignore
+
+    wanted = {str(x).strip().upper() for x in (missing_order_ids or []) if str(x).strip()}
+    if not zip_bytes or not wanted:
+        return {"ok": False, "saved_paths": [], "extracted_oids": [], "reason": "empty_input"}
+
+    out_dir = Path(dest_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts = re.sub(r"[^0-9]", "", hhmm or "")[:4] or datetime.now(IST).strftime("%H%M")
+    bid = re.sub(r"[^A-Za-z0-9_-]+", "", str(batch_id or "batch")) or "batch"
+
+    saved_paths: list[str] = []
+    extracted_oids: set[str] = set()
+    oid_re = re.compile(r"(?:OD\d{14,22}|\d{3}-\d{7}-\d{7})", re.I)
+
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        for entry, kind in (("ShippingLabels.pdf", "Labels"), ("Invoices.pdf", "Invoices")):
+            if entry not in zf.namelist():
+                continue
+            src = fitz.open(stream=zf.read(entry), filetype="pdf")
+            dst = fitz.open()
+            try:
+                for i in range(len(src)):
+                    found = {m.upper() for m in oid_re.findall(src[i].get_text() or "")}
+                    matched = found & wanted
+                    if matched:
+                        dst.insert_pdf(src, from_page=i, to_page=i)
+                        extracted_oids.update(matched)
+                if len(dst) > 0:
+                    out_path = out_dir / f"{channel_prefix}_{ts}_{kind}{len(dst)}_{bid}.pdf"
+                    dst.save(str(out_path))
+                    if out_path.exists() and out_path.stat().st_size > 0:
+                        saved_paths.append(str(out_path))
+            finally:
+                src.close()
+                dst.close()
+
+    return {
+        "ok": bool(saved_paths),
+        "saved_paths": saved_paths,
+        "extracted_oids": sorted(extracted_oids),
+        "still_missing": sorted(wanted - extracted_oids),
+    }
+
+
+def flipkart_mark_rtd_for_orders(
+    order_ids: list[str],
+    *,
+    headless: bool = True,
+) -> dict[str, Any]:
+    """
+    Open Flipkart Seller Hub -> Active Orders -> To Pack / Pending RTD and Mark RTD
+    for the specified Order IDs (handles Large/E2E orders excluded from OMSGuru dispatchOrders).
+    """
+    from urllib.parse import quote
+    from playwright.sync_api import sync_playwright
+    from amazon_session_store import FLIPKART_OBJECT_NAME, close_portal_context, open_portal_context
+
+    targets = sorted({str(x).strip().upper() for x in (order_ids or []) if str(x).strip()})
+    if not targets:
+        return {"ok": True, "marked": [], "failed": [], "blockers": [], "note": "no_orders"}
+
+    result: dict[str, Any] = {
+        "ok": False,
+        "targets": targets,
+        "marked": [],
+        "failed": [],
+        "blockers": [],
+        "note": "",
+    }
+
+    with sync_playwright() as p:
+        b, c, _, pdir = open_portal_context(
+            p,
+            profile_name="flipkart",
+            cloud_object_name=FLIPKART_OBJECT_NAME,
+            env_keys=("FLIPKART_SESSION_JSON",),
+            local_fallbacks=[SCRAPER_DIR / "flipkart_session.json"],
+            tmp_out=SCRAPER_DIR / "_tmp_fk_rtd.json",
+            domain_filter="flipkart",
+            headless=headless,
+            ephemeral=(os.name != "nt"),
+        )
+        try:
+            pg = c.pages[0] if c.pages else c.new_page()
+            pg.set_viewport_size({"width": 1366, "height": 950})
+            q_enc = quote('{"activeShipmentTile":"pendingToDispatch"}')
+            url = f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={q_enc}"
+            pg.goto(url, wait_until="domcontentloaded", timeout=35000)
+            pg.wait_for_timeout(5500)
+
+            # Also check To Pack if orders aren't in To Dispatch / Pending RTD
+            found_any = False
+            for tile_key in ("pendingToDispatch", "pendingToPack"):
+                if tile_key != "pendingToDispatch":
+                    q_enc = quote(f'{{"activeShipmentTile":"{tile_key}"}}')
+                    pg.goto(
+                        f"https://seller.flipkart.com/index.html#dashboard/active-orders?query={q_enc}",
+                        wait_until="domcontentloaded",
+                        timeout=35000,
+                    )
+                    pg.wait_for_timeout(4500)
+                body = pg.evaluate("() => (document.body?.innerText || '')") or ""
+                if any(oid in body.upper() for oid in targets):
+                    found_any = True
+                    # Select checkbox for each matching Order ID row
+                    for oid in targets:
+                        try:
+                            row = pg.locator(f"tr:has-text('{oid}'), [role='row']:has-text('{oid}')").first
+                            if row.count() > 0:
+                                cb = row.locator("input[type='checkbox']").first
+                                if cb.count() > 0 and not cb.is_checked():
+                                    cb.click(force=True, timeout=4000)
+                        except Exception:
+                            continue
+                    pg.wait_for_timeout(600)
+                    rtd_btn = pg.locator(
+                        "button:has-text('Mark RTD'), button:has-text('Ready to Dispatch'), button:has-text('Mark Ready')"
+                    ).first
+                    if rtd_btn.count() > 0 and rtd_btn.is_visible() and rtd_btn.is_enabled():
+                        rtd_btn.click(force=True, timeout=5000)
+                        pg.wait_for_timeout(1500)
+                        # Confirm Large/E2E modal if present
+                        for conf_txt in ("Confirm", "Proceed", "Yes", "Submit", "Mark RTD"):
+                            cbtn = pg.locator(
+                                f"[role='dialog'] button:has-text('{conf_txt}'), .modal button:has-text('{conf_txt}')"
+                            ).first
+                            if cbtn.count() > 0 and cbtn.is_visible():
+                                cbtn.click(force=True, timeout=4000)
+                                pg.wait_for_timeout(2000)
+                                break
+                        # Check for visible modal/toast blocker message
+                        dlg = pg.locator("[role='dialog'], .modal, [role='alert']").first
+                        if dlg.count() > 0 and dlg.is_visible():
+                            dtxt = (dlg.inner_text() or "").strip().replace("\n", " ")[:240]
+                            if dtxt:
+                                result["blockers"].append(dtxt)
+                        after_body = (pg.evaluate("() => (document.body?.innerText || '')") or "").upper()
+                        for oid in targets:
+                            if oid not in after_body:
+                                result["marked"].append(oid)
+                            elif oid not in result["failed"]:
+                                result["failed"].append(oid)
+                    else:
+                        result["blockers"].append(f"Mark RTD button not visible/enabled on tile={tile_key}")
+                    break
+
+            if not found_any:
+                result["note"] = "target_orders_not_visible_on_pendingToDispatch_or_pendingToPack"
+            result["ok"] = bool(result["marked"]) and not result["failed"] and not result["blockers"]
+        except Exception as exc:
+            result["note"] = str(exc)[:240]
+        finally:
+            close_portal_context(b, c, profile_dir=pdir, persist_cloud=False)
+    return result
