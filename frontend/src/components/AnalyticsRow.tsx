@@ -1017,14 +1017,22 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                       )}
                     </div>
 
-                    {/* Avg car (yellow) */}
+                    {/* Avg car (yellow) + tiny data label */}
                     {avgPct !== null && (
                       <span
                         title={${avgLegendLabel}: }
                         style={{ left: ${avgPct}% }}
-                        className="absolute -translate-x-1/2 -translate-y-1 z-10 drop-shadow-xs"
+                        className="absolute -translate-x-1/2 -translate-y-1 z-10 drop-shadow-xs flex flex-col items-center"
                       >
                         <RaceCarIcon color="#EAB308" className="w-5 h-3.5" />
+                        {m.avgLabel && (
+                          <span
+                            style={{ color: 'var(--text-muted)' }}
+                            className="text-[8px] leading-none font-mono-num font-semibold whitespace-nowrap mt-0.5 pointer-events-none"
+                          >
+                            {m.avgLabel}
+                          </span>
+                        )}
                       </span>
                     )}
 
