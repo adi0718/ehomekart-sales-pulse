@@ -197,7 +197,31 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Per-column filters + global search + sort
-  const [dayScope, setDayScope] = useState<'today' | 'tomorrow' | 'future' | 'all' | 'recent'>('today');
+  const [dayScope, setDayScope] = useState<'today' | 'tomorrow' | 'future' | 'all' | 'recent' | 'manual'>('today');
+  const [manualOrders, setManualOrders] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem('ehk_manual_orders_v1');
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const toggleManualOrder = useCallback((orderId: string) => {
+    setManualOrders((prev) => {
+      const next = { ...prev };
+      if (next[orderId]) {
+        delete next[orderId];
+      } else {
+        next[orderId] = new Date().toISOString();
+      }
+      try {
+        localStorage.setItem('ehk_manual_orders_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [readyOnly, setReadyOnly] = useState<boolean>(false);
   const [chFilter, setChFilter] = useState<string>('ALL');
   const [slotFilter, setSlotFilter] = useState<string>('ALL');
@@ -1069,6 +1093,7 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               ['future', `Future (${dayCounts.future})`],
               ['all', `All Active (${dayCounts.all})`],
               ['recent', `Processed 3d (${dayCounts.recent})`],
+              ['manual', `Manual (${Object.keys(manualOrders).length})`],
             ] as const).map(([k, lbl]) => (
               <button
                 key={k}
