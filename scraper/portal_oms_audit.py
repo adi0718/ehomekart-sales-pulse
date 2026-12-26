@@ -1368,6 +1368,22 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
     return out
 
 
+def _wait_for_spa_ready(pg: Any, *, timeout_ms: int = 5500, settle_ms: int = 600) -> None:
+    """Wait until a React/SPA page renders meaningful body text (returns early on fast loads)."""
+    try:
+        pg.wait_for_function(
+            "() => ((document.body && document.body.innerText) || '').trim().length > 40",
+            timeout=timeout_ms,
+        )
+    except Exception:
+        pass
+    if settle_ms > 0:
+        try:
+            pg.wait_for_timeout(settle_ms)
+        except Exception:
+            pass
+
+
 def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
@@ -1393,12 +1409,12 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         pg = c.pages[0] if c.pages else c.new_page()
         pg.set_viewport_size({"width": 1366, "height": 1100})
         pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=35000)
-        pg.wait_for_timeout(1800)
+        _wait_for_spa_ready(pg, timeout_ms=5000, settle_ms=600)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             relogin_ok, _ = try_auto_relogin(pg, "amazon_df")
             if relogin_ok:
                 pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=35000)
-                pg.wait_for_timeout(1800)
+                _wait_for_spa_ready(pg, timeout_ms=5000, settle_ms=600)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             out["status"] = "session_expired"
             return out
@@ -1668,14 +1684,14 @@ def _audit_firstcry(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
     try:
         pg = c.pages[0] if c.pages else c.new_page()
         pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
-        pg.wait_for_timeout(1800)
+        _wait_for_spa_ready(pg, timeout_ms=5500, settle_ms=700)
         relogin_note = ""
         if _is_signin_url(pg.url) or _has_visible_password(pg):
             relogin_ok, relogin_reason = try_auto_relogin(pg, "firstcry")
             relogin_note = f"relogin={relogin_reason}"
             if relogin_ok:
                 pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
-                pg.wait_for_timeout(1800)
+                _wait_for_spa_ready(pg, timeout_ms=5500, settle_ms=700)
         if _is_signin_url(pg.url) or _has_visible_password(pg):
             out["status"] = "session_expired"
             out["note"] = f"url={pg.url[:100]} {relogin_note}".strip()
@@ -2080,7 +2096,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                     out["note"] = f"fk_marketing_page relogin={_rsn}"
                     return out
                 pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
-                pg.wait_for_timeout(1800)
+                _wait_for_spa_ready(pg, timeout_ms=6000, settle_ms=800)
                 _dismiss_fk_popups(pg)
                 _fk_b2 = pg.evaluate("() => (document.body?.innerText || '')") or ""
                 if _is_fk_marketing_page(_fk_b2):
@@ -2153,11 +2169,11 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                         wait_until="domcontentloaded",
                         timeout=30000,
                     )
-                    pg.wait_for_timeout(1800)
+                    _wait_for_spa_ready(pg, timeout_ms=5000, settle_ms=1000)
                     now_cnt = sum(1 for v in fk_status_map.values() if v == q_label)
                     if now_cnt == before_cnt:
                         pg.reload(wait_until="domcontentloaded", timeout=30000)
-                        pg.wait_for_timeout(1800)
+                        _wait_for_spa_ready(pg, timeout_ms=5000, settle_ms=1000)
                     now_cnt = sum(1 for v in fk_status_map.values() if v == q_label)
                     if now_cnt == before_cnt:
                         oid_btn = pg.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID')").first

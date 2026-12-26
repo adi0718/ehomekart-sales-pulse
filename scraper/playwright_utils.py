@@ -27,5 +27,5 @@ def block_heavy_assets(context: Any) -> None:
 
     try:
         context.route("**/*", _route_handler)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[playwright_utils] warning: failed to install heavy-asset route blocker: {exc}", flush=True)

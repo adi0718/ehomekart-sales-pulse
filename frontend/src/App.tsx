@@ -40,12 +40,22 @@ const AsinHealthTab = React.lazy(() =>
 function mergeOrdersBySubId(prev: OmsOrder[], incoming: OmsOrder[], keepDays = 30): OmsOrder[] {
   const cutoffMs = Date.now() - keepDays * 86400 * 1000;
   const byId = new Map<string, OmsOrder>();
-  for (const row of prev) {
-    if (row?.channel_sub_order_id) byId.set(row.channel_sub_order_id, row);
-  }
-  for (const row of incoming) {
-    if (row?.channel_sub_order_id) byId.set(row.channel_sub_order_id, row);
-  }
+  const upsertFresher = (row: OmsOrder) => {
+    const key = row?.channel_sub_order_id;
+    if (!key) return;
+    const existing = byId.get(key);
+    if (!existing) {
+      byId.set(key, row);
+      return;
+    }
+    const existingSync = existing.synced_at ? new Date(existing.synced_at).getTime() : 0;
+    const incomingSync = row.synced_at ? new Date(row.synced_at).getTime() : 0;
+    if (!Number.isFinite(existingSync) || (Number.isFinite(incomingSync) && incomingSync >= existingSync)) {
+      byId.set(key, row);
+    }
+  };
+  for (const row of prev) upsertFresher(row);
+  for (const row of incoming) upsertFresher(row);
   const out: OmsOrder[] = [];
   for (const row of byId.values()) {
     const t = row.order_date ? new Date(row.order_date).getTime() : NaN;
@@ -229,7 +239,7 @@ export function App() {
         fetchAdsBudgetLogsFromSupabase(500),
       ])
         .then(([fullOrders, fullLogs]) => {
-          setOrders(fullOrders);
+          setOrders((prev) => mergeOrdersBySubId(prev, fullOrders, 30));
           setAdsLogs(fullLogs);
         })
         .catch(() => {
