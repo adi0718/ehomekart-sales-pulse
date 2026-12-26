@@ -733,21 +733,6 @@ export function App() {
     };
   }, [demoMode, session?.access_token]);
 
-  if (!authChecked) {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-xs text-fg-muted">
-        Initializing eHomeKart Sales Pulse...
-      </div>
-    );
-  }
-
-  if (!demoMode && isSupabaseConfigured && !session) {
-    return <AuthGate onEnterDemoMode={() => setDemoMode(true)} externalError={authError} />;
-  }
-
-  const pendingAccessCount = accessRequests.filter((r) => r.status === 'pending').length;
-  const canViewProfit = (demoMode || isOwner) && profitUnlocked;
-
   const touchStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
   const visibleTabs = useMemo<DashboardTab[]>(() => {
     const base: DashboardTab[] = ['sales', 'orders', 'cpt', 'print', 'ads', 'asin_health'];
@@ -805,6 +790,21 @@ export function App() {
     },
     [activeTab, visibleTabs]
   );
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-xs text-fg-muted">
+        Initializing eHomeKart Sales Pulse...
+      </div>
+    );
+  }
+
+  if (!demoMode && isSupabaseConfigured && !session) {
+    return <AuthGate onEnterDemoMode={() => setDemoMode(true)} externalError={authError} />;
+  }
+
+  const pendingAccessCount = accessRequests.filter((r) => r.status === 'pending').length;
+  const canViewProfit = (demoMode || isOwner) && profitUnlocked;
 
   return (
     <div className="min-h-screen flex flex-col">
