@@ -2404,26 +2404,30 @@ def run_portal_oms_audit(
                     "note": f"Upload session via Re-Login ({obj})",
                 }
                 continue
-            if ch == "flex":
-                step(jr, "auditing Seller Flex")
-                heartbeat(jr)
-                new_res = _audit_sellerflex(p, sb, force_proof=force_proof)
-            elif ch == "df":
-                step(jr, "auditing Amazon DF")
-                heartbeat(jr)
-                new_res = _audit_amazon_df(p, sb, force_proof=force_proof)
-            elif ch == "flipkart":
-                step(jr, "auditing Flipkart")
-                heartbeat(jr)
-                new_res = _audit_flipkart(p, sb, force_proof=force_proof)
-            elif ch == "fc":
-                step(jr, "auditing FirstCry")
-                heartbeat(jr)
-                new_res = _audit_firstcry(p, sb, force_proof=force_proof)
-            else:
-                step(jr, f"auditing {ch}")
-                heartbeat(jr)
-                new_res = fns[ch](p)
+            from traffic_controller import acquire_portal_lock
+            step_owner = f"{runner_host or 'office-pc'}:portal_audit:{ch}"
+            step_lock_portal = "amazon" if ch in ("flex", "df") else ("flipkart" if ch == "flipkart" else ("firstcry" if ch == "fc" else ch))
+            with acquire_portal_lock(step_lock_portal, owner=step_owner, timeout_sec=120.0):
+                if ch == "flex":
+                    step(jr, "auditing Seller Flex")
+                    heartbeat(jr)
+                    new_res = _audit_sellerflex(p, sb, force_proof=force_proof)
+                elif ch == "df":
+                    step(jr, "auditing Amazon DF")
+                    heartbeat(jr)
+                    new_res = _audit_amazon_df(p, sb, force_proof=force_proof)
+                elif ch == "flipkart":
+                    step(jr, "auditing Flipkart")
+                    heartbeat(jr)
+                    new_res = _audit_flipkart(p, sb, force_proof=force_proof)
+                elif ch == "fc":
+                    step(jr, "auditing FirstCry")
+                    heartbeat(jr)
+                    new_res = _audit_firstcry(p, sb, force_proof=force_proof)
+                else:
+                    step(jr, f"auditing {ch}")
+                    heartbeat(jr)
+                    new_res = fns[ch](p)
             # Preserve prior proof_updated_at when proof updates are paused after 4pm IST.
             if not new_res.get("proof_updated_at") and (portal_results.get(ch) or {}).get("proof_updated_at"):
                 new_res["proof_updated_at"] = portal_results[ch]["proof_updated_at"]

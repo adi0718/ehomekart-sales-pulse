@@ -39,11 +39,13 @@ from amazon_session_store import load_office_env
 from ops_journal import _get_client, _sanitize_text, prune_old_ops_runs, record_attention, resolve_attention
 from profile_lock import LOCKS_DIR
 from traffic_controller import (
+    TrafficLease,
     acquire_job_locks,
     get_browser_timeout_sec,
     get_max_concurrent_browsers,
     probe_active_browser_slots,
     probe_busy_portal_locks,
+    try_acquire_job_locks,
 )
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -2618,8 +2620,20 @@ def run_print_sniper_loop(*, host: str, poll_sec: float = 1.5, once: bool = Fals
     return 0
 
 
-def _claim_next_job_for_lane(client: Any, lane_host: str, lane: str) -> dict[str, Any] | None:
-    """Fetch queued jobs in priority order and atomically claim the first matching `lane`."""
+def _claim_next_job_for_lane(
+    client: Any,
+    lane_host: str,
+    lane: str,
+    *,
+    locks_dir: Path | None = None,
+    max_browsers: int | None = None,
+) -> tuple[dict[str, Any], TrafficLease] | None:
+    """
+    Fetch queued jobs in priority order, non-blockingly try-acquire required
+    portal/browser locks BEFORE flipping `status='running'`, and atomically claim
+    the first runnable job matching `lane`. Jobs whose locks are busy stay cleanly
+    in `queued` instead of showing a fake `running` status.
+    """
     res = (
         client.table("ops_jobs")
         .select("*")
@@ -2635,25 +2649,42 @@ def _claim_next_job_for_lane(client: Any, lane_host: str, lane: str) -> dict[str
             continue
         if classify_job_lane(cand) != lane:
             continue
-        upd = (
-            client.table("ops_jobs")
-            .update({"status": "running", "worker_host": lane_host, "started_at": _now_iso()})
-            .eq("id", cand["id"])
-            .eq("status", "queued")
-            .execute()
+        lease = try_acquire_job_locks(
+            cand,
+            lane=lane,
+            owner=lane_host,
+            max_browsers=max_browsers,
+            locks_dir=locks_dir,
+            browser_timeout_sec=get_browser_timeout_sec(),
         )
-        if upd.data and isinstance(upd.data[0], dict):
-            return upd.data[0]
+        if lease is None:
+            continue
+        try:
+            upd = (
+                client.table("ops_jobs")
+                .update({"status": "running", "worker_host": lane_host, "started_at": _now_iso()})
+                .eq("id", cand["id"])
+                .eq("status", "queued")
+                .execute()
+            )
+            if upd.data and isinstance(upd.data[0], dict):
+                return upd.data[0], lease
+            lease.release()
+        except Exception:
+            lease.release()
+            raise
     return None
 
 
-def _requeue_job_cleanly(client: Any, job_id: int) -> None:
+def _requeue_job_cleanly(client: Any, job_id: int) -> bool:
+    """Requeue a running job back to `queued` safely (without nulling NOT NULL columns) and log any error."""
     try:
-        client.table("ops_jobs").update(
-            {"status": "queued", "worker_host": None, "started_at": None}
-        ).eq("id", job_id).eq("status", "running").execute()
-    except Exception:
-        pass
+        client.table("ops_jobs").update({"status": "queued"}).eq("id", job_id).eq("status", "running").execute()
+        return True
+    except Exception as exc:
+        with _LOG_LOCK:
+            print(f"[ops_worker] ERROR: failed to requeue job #{job_id}: {exc}", flush=True)
+        return False
 
 
 def run_lane_worker_loop(
@@ -2759,46 +2790,25 @@ def run_lane_worker_loop(
                     with _LOG_LOCK:
                         print(f"[ops_worker:{lane_host}] Pruned {pruned} finished ops_runs row(s) >30d.", flush=True)
 
-            claimed: dict[str, Any] | None = None
+            claimed_pair: tuple[dict[str, Any], TrafficLease] | None = None
             try:
-                claimed = _claim_next_job_for_lane(client, lane_host, norm_lane)
+                claimed_pair = _claim_next_job_for_lane(client, lane_host, norm_lane)
             except Exception as exc:
                 with _LOG_LOCK:
                     print(f"[ops_worker:{lane_host}] claim error ({exc})", flush=True)
 
-            if claimed is not None:
+            if claimed_pair is not None:
+                claimed, lease = claimed_pair
                 job_id = int(claimed["id"])
                 job_settled = False
-                lease = None
                 with _LOG_LOCK:
                     print(
                         f"[ops_worker:{lane_host}] Claimed job #{job_id} "
-                        f"({claimed.get('type')}/{claimed.get('channel') or '-'}, prio={claimed.get('priority')}); "
-                        "waiting for browser/portal lock",
+                        f"({claimed.get('type')}/{claimed.get('channel') or '-'}, prio={claimed.get('priority')}, "
+                        f"slot={lease.browser_slot}, portals={lease.portals})",
                         flush=True,
                     )
                 try:
-                    try:
-                        lease = acquire_job_locks(
-                            claimed,
-                            lane=norm_lane,
-                            owner=lane_host,
-                            wait_timeout_sec=min(browser_timeout_sec, 120.0),
-                            browser_timeout_sec=browser_timeout_sec,
-                        )
-                    except TimeoutError as exc:
-                        with _LOG_LOCK:
-                            print(
-                                f"[ops_worker:{lane_host}] Lock busy for job #{job_id} ({exc}); requeueing.",
-                                flush=True,
-                            )
-                        _requeue_job_cleanly(client, job_id)
-                        job_settled = True
-                        if once:
-                            break
-                        time.sleep(max(1.0, effective_poll))
-                        continue
-
                     _upsert_heartbeat(
                         client,
                         lane_host,
@@ -2822,8 +2832,12 @@ def run_lane_worker_loop(
                             client.table("ops_jobs").update(
                                 {"status": "error", "finished_at": now_err}
                             ).eq("id", job_id).eq("status", "running").execute()
-                        except Exception:
-                            pass
+                        except Exception as upd_exc:
+                            with _LOG_LOCK:
+                                print(
+                                    f"[ops_worker:{lane_host}] ERROR: failed marking job #{job_id} error: {upd_exc}",
+                                    flush=True,
+                                )
                         try:
                             client.table("ops_runs").update(
                                 {

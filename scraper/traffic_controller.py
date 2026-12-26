@@ -87,18 +87,10 @@ def resolve_portals_for_job(job: dict[str, Any]) -> tuple[str, ...]:
     params = job.get("params") if isinstance(job.get("params"), dict) else {}
     portals: set[str] = set()
 
-    if jtype == "scan" and channel == "portal_audit":
-        raw_chs = params.get("channels")
-        if isinstance(raw_chs, list) and raw_chs:
-            for c in raw_chs:
-                p = _channel_to_portal(str(c))
-                if p:
-                    portals.add(p)
-        else:
-            portals.update(("amazon", "flipkart"))
-        portals.add("oms")
-    elif jtype == "scan" and channel == "portal_canary":
-        portals.update(("amazon", "flipkart", "oms"))
+    if jtype == "scan" and channel in ("portal_audit", "portal_canary"):
+        # Audits hold only a global browser slot upfront and lock each portal
+        # one at a time inside portal_oms_audit so sync lanes aren't starved.
+        return ()
     elif jtype == "scan" and channel == "platform_fallback":
         p = _channel_to_portal(str(params.get("channel") or "flex"))
         if p:
@@ -282,6 +274,106 @@ class TrafficLease:
 
     def __exit__(self, *_args: Any) -> None:
         self.release()
+
+
+class _PortalStepLock:
+    """Context manager acquiring a single per-portal lock for one audit step."""
+
+    def __init__(
+        self,
+        portal: str,
+        *,
+        owner: str = "",
+        timeout_sec: float = 120.0,
+        locks_dir: Path | None = None,
+    ) -> None:
+        self.portal = portal
+        self.owner = owner
+        self.timeout_sec = timeout_sec
+        self.locks_dir = locks_dir or get_locks_dir()
+        self._lock: FileLock | None = None
+
+    def __enter__(self) -> FileLock | None:
+        norm = _channel_to_portal(self.portal) or self.portal.strip().lower()
+        if not norm:
+            return None
+        lk = FileLock(self.locks_dir / f"{norm}.lock", owner=self.owner)
+        lk.acquire(timeout_sec=self.timeout_sec)
+        self._lock = lk
+        return lk
+
+    def __exit__(self, *_args: Any) -> None:
+        if self._lock is not None:
+            self._lock.release()
+            self._lock = None
+
+
+def acquire_portal_lock(
+    portal: str,
+    *,
+    owner: str = "",
+    timeout_sec: float = 120.0,
+    locks_dir: Path | None = None,
+) -> _PortalStepLock:
+    """Acquire a single portal lock around one portal step (e.g. one channel in portal_audit)."""
+    return _PortalStepLock(portal, owner=owner, timeout_sec=timeout_sec, locks_dir=locks_dir)
+
+
+def try_acquire_job_locks(
+    job: dict[str, Any],
+    *,
+    lane: str = "",
+    owner: str = "",
+    max_browsers: int | None = None,
+    locks_dir: Path | None = None,
+    browser_timeout_sec: float | None = None,
+) -> TrafficLease | None:
+    """
+    Non-blocking lock attempt for `job`.
+    Returns a `TrafficLease` if all required portal locks + a browser slot are free,
+    or `None` immediately (leaving any partial locks released) if anything is busy.
+    Print lane / zero-browser jobs always return a bypass lease immediately.
+    """
+    norm_lane = str(lane or "").strip().lower()
+    if norm_lane == "print" or not job_needs_browser(job):
+        return TrafficLease(bypassed=True, timeout_sec=0.0)
+
+    ldir = locks_dir or get_locks_dir()
+    portals = resolve_portals_for_job(job)
+    b_timeout = float(browser_timeout_sec if browser_timeout_sec is not None else get_browser_timeout_sec())
+    acquired_portals: list[FileLock] = []
+    browser_lock: FileLock | None = None
+    browser_slot: int | None = None
+
+    try:
+        for portal in portals:
+            lk = FileLock(ldir / f"{portal}.lock", owner=owner)
+            if not lk.try_acquire():
+                return None
+            acquired_portals.append(lk)
+
+        gate = BrowserSlotGate(max_slots=max_browsers, locks_dir=ldir)
+        got = gate.try_acquire(owner=owner)
+        if got is None:
+            return None
+        browser_slot, browser_lock = got
+
+        lease = TrafficLease(
+            portals=portals,
+            portal_locks=acquired_portals,
+            browser_slot=browser_slot,
+            browser_lock=browser_lock,
+            bypassed=False,
+            timeout_sec=b_timeout,
+        )
+        acquired_portals = []
+        browser_lock = None
+        return lease
+    finally:
+        if browser_lock is not None:
+            browser_lock.release()
+        for lk in reversed(acquired_portals):
+            lk.release()
 
 
 def acquire_job_locks(

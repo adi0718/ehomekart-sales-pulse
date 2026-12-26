@@ -87,12 +87,12 @@ class TestTrafficControllerLocks(unittest.TestCase):
                 self.assertEqual(lease1.portals, ("amazon", "oms"))
                 self.assertEqual(lease1.browser_slot, 1)
 
-                # Audit job touching Amazon must be blocked by amazon.lock
+                # Sync job touching Amazon must be blocked by amazon.lock
                 with self.assertRaises(TimeoutError):
                     tc.acquire_job_locks(
-                        {"type": "scan", "channel": "portal_audit", "params": {"channels": ["flex"]}},
-                        lane="audit",
-                        owner="office-pc:audit",
+                        {"type": "sync", "channel": "amazon_sc"},
+                        lane="sync_amazon",
+                        owner="office-pc:sync_amazon",
                         wait_timeout_sec=0.15,
                         max_browsers=2,
                         locks_dir=ldir,
@@ -217,6 +217,95 @@ class TestTrafficControllerLocks(unittest.TestCase):
 
             self.assertEqual(tc.probe_busy_portal_locks(locks_dir=ldir), [])
             self.assertEqual(tc.probe_active_browser_slots(max_slots=2, locks_dir=ldir), [])
+
+    def test_portal_audit_does_not_lock_all_portals_upfront(self) -> None:
+        self.assertEqual(
+            tc.resolve_portals_for_job({"type": "scan", "channel": "portal_audit"}),
+            (),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            ldir = Path(tmp)
+            # Audit acquires only browser_slot_1 and leaves amazon/flipkart/oms free
+            audit_lease = tc.try_acquire_job_locks(
+                {"type": "scan", "channel": "portal_audit"},
+                lane="audit",
+                owner="office-pc:audit",
+                max_browsers=2,
+                locks_dir=ldir,
+            )
+            self.assertIsNotNone(audit_lease)
+            assert audit_lease is not None
+            try:
+                self.assertEqual(audit_lease.portals, ())
+                self.assertEqual(audit_lease.browser_slot, 1)
+
+                # While audit audits Flipkart, sync_amazon can acquire amazon.lock + browser_slot_2
+                with tc.acquire_portal_lock("flipkart", owner="audit:fk", locks_dir=ldir):
+                    amz_lease = tc.try_acquire_job_locks(
+                        {"type": "sync", "channel": "amazon_sc"},
+                        lane="sync_amazon",
+                        owner="office-pc:sync_amazon",
+                        max_browsers=2,
+                        locks_dir=ldir,
+                    )
+                    self.assertIsNotNone(amz_lease)
+                    assert amz_lease is not None
+                    try:
+                        self.assertEqual(amz_lease.portals, ("amazon",))
+                        self.assertEqual(amz_lease.browser_slot, 2)
+                    finally:
+                        amz_lease.release()
+            finally:
+                audit_lease.release()
+
+    def test_claim_next_job_skips_busy_lock_without_marking_running(self) -> None:
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ldir = Path(tmp)
+            held = tc.acquire_job_locks(
+                {"type": "process", "channel": "flex"},
+                lane="orders",
+                owner="office-pc:orders",
+                max_browsers=2,
+                locks_dir=ldir,
+            )
+            try:
+                fake_client = MagicMock()
+                fake_client.table.return_value.select.return_value.eq.return_value.order.return_value.order.return_value.limit.return_value.execute.return_value.data = [
+                    {"id": 999, "type": "sync", "channel": "amazon_sc", "status": "queued", "priority": 20}
+                ]
+                got = ops_worker._claim_next_job_for_lane(
+                    fake_client,
+                    "office-pc:sync_amazon",
+                    "sync_amazon",
+                    locks_dir=ldir,
+                    max_browsers=2,
+                )
+                self.assertIsNone(got)
+                # Ensure ops_jobs.update(...) was NEVER called while lock was busy
+                fake_client.table.return_value.update.assert_not_called()
+            finally:
+                held.release()
+
+    def test_requeue_job_cleanly_logs_error_and_only_updates_status(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import MagicMock
+
+        ok_client = MagicMock()
+        self.assertTrue(ops_worker._requeue_job_cleanly(ok_client, 123))
+        args, _ = ok_client.table.return_value.update.call_args
+        self.assertEqual(args[0], {"status": "queued"})
+
+        bad_client = MagicMock()
+        bad_client.table.return_value.update.return_value.eq.return_value.eq.return_value.execute.side_effect = RuntimeError("db down")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            ok = ops_worker._requeue_job_cleanly(bad_client, 456)
+        self.assertFalse(ok)
+        self.assertIn("ERROR: failed to requeue job #456", buf.getvalue())
+        self.assertIn("db down", buf.getvalue())
 
 
 if __name__ == "__main__":
