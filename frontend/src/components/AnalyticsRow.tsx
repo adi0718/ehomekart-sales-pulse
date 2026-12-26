@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -133,10 +133,6 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       isProfit ? resolveOrderLineProfit(o, portalProfits, skuCatalog).lineProfit : o.total || 0,
     [isProfit, portalProfits, skuCatalog]
   );
-
-  const [showBestDay, setShowBestDay] = useState<boolean>(false);
-  const [replayPlaying, setReplayPlaying] = useState<boolean>(false);
-  const [replayHour, setReplayHour] = useState<number | null>(null);
 
   const milestonePace = useMemo(
     () =>
@@ -452,109 +448,6 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
       : datePreset === '30d'
       ? 'Prev 30d'
       : 'Yest Pace';
-  const bestDayCurveByHour = useMemo<number[] | null>(() => {
-    const src = historyOrders.length > 0 ? historyOrders : [...orders, ...previousOrders];
-    if (src.length === 0) return null;
-    const byDay = new Map<string, number[]>();
-    const totals = new Map<string, number>();
-    for (const o of src) {
-      if (!o.order_date) continue;
-      const ms = new Date(o.order_date).getTime();
-      if (!Number.isFinite(ms)) continue;
-      const v = getVal(o);
-      if (!Number.isFinite(v) || v <= 0) continue;
-      const ist = new Date(ms + 5.5 * 3600 * 1000);
-      const key = ist.toISOString().slice(0, 10);
-      const h = ist.getUTCHours();
-      let arr = byDay.get(key);
-      if (!arr) {
-        arr = new Array<number>(24).fill(0);
-        byDay.set(key, arr);
-      }
-      arr[h] += v;
-      totals.set(key, (totals.get(key) || 0) + v);
-    }
-    let bestKey = '';
-    let bestTot = 0;
-    for (const [k, tot] of totals.entries()) {
-      if (tot > bestTot) {
-        bestTot = tot;
-        bestKey = k;
-      }
-    }
-    if (!bestKey || bestTot <= 0) return null;
-    const raw = byDay.get(bestKey)!;
-    const cum: number[] = [];
-    let run = 0;
-    for (let h = 0; h < 24; h++) {
-      run += raw[h];
-      cum.push(run);
-    }
-    return cum;
-  }, [historyOrders, orders, previousOrders, getVal]);
-
-  const replayMaxHour = useMemo(() => {
-    if (datePreset === 'today') return new Date(Date.now() + 5.5 * 3600 * 1000).getUTCHours();
-    return 23;
-  }, [datePreset]);
-
-  const channelReplayData = useMemo(() => {
-    const chHours = {
-      flex: new Array<number>(24).fill(0),
-      df: new Array<number>(24).fill(0),
-      flipkart: new Array<number>(24).fill(0),
-      fc: new Array<number>(24).fill(0),
-    };
-    for (const o of orders) {
-      if (!o.order_date) continue;
-      const ms = new Date(o.order_date).getTime();
-      if (!Number.isFinite(ms)) continue;
-      const v = getVal(o);
-      if (!Number.isFinite(v) || v <= 0) continue;
-      const h = new Date(ms + 5.5 * 3600 * 1000).getUTCHours();
-      const ch = String(o.channel_name || '').toLowerCase();
-      if (ch.includes('flex')) chHours.flex[h] += v;
-      else if (ch.includes('df') || ch.includes('direct')) chHours.df[h] += v;
-      else if (ch.includes('flipkart') || ch === 'fk') chHours.flipkart[h] += v;
-      else if (ch.includes('firstcry') || ch === 'fc') chHours.fc[h] += v;
-    }
-    const maxH = replayHour === null ? replayMaxHour : Math.min(replayHour, replayMaxHour);
-    const out = [];
-    let rFlex = 0, rDf = 0, rFk = 0, rFc = 0;
-    for (let h = 0; h <= maxH; h++) {
-      rFlex += chHours.flex[h];
-      rDf += chHours.df[h];
-      rFk += chHours.flipkart[h];
-      rFc += chHours.fc[h];
-      const ampm = h >= 12 ? 'PM' : 'AM';
-      const h12 = h % 12 === 0 ? 12 : h % 12;
-      out.push({
-        label: `${h12} ${ampm}`,
-        flex: rFlex,
-        df: rDf,
-        flipkart: rFk,
-        fc: rFc,
-        total: rFlex + rDf + rFk + rFc,
-      });
-    }
-    return out;
-  }, [orders, getVal, replayHour, replayMaxHour]);
-
-  useEffect(() => {
-    if (!replayPlaying) return;
-    const t = window.setInterval(() => {
-      setReplayHour((prev) => {
-        const next = (prev === null ? 0 : prev + 1);
-        if (next >= replayMaxHour) {
-          setReplayPlaying(false);
-          return replayMaxHour;
-        }
-        return next;
-      });
-    }, 250);
-    return () => window.clearInterval(t);
-  }, [replayPlaying, replayMaxHour]);
-
   const onPaceToday = useMemo(() => {
     if (datePreset !== 'today' || milestonePace.avgDaysUsed <= 0) return null;
     const nowIstHour = new Date(Date.now() + 5.5 * 3600 * 1000).getUTCHours();
@@ -562,14 +455,6 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
     if (expectedNow <= 0 || milestonePace.avgTotal <= 0 || totalMetric <= 0) return null;
     return totalMetric * (milestonePace.avgTotal / Math.max(1, expectedNow));
   }, [datePreset, milestonePace, totalMetric]);
-
-  const equityChartRows = useMemo(() => {
-    if (isMultiDayEquity || !showBestDay || !bestDayCurveByHour) return equityData;
-    return equityData.map((row, idx) => ({
-      ...row,
-      bestDayValue: bestDayCurveByHour[idx] ?? null,
-    }));
-  }, [equityData, isMultiDayEquity, showBestDay, bestDayCurveByHour]);
 
   const paceSuffix =
     datePreset === '7d'
@@ -615,56 +500,6 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   {formatINR(paceDiffAtNow)}
                   {pacePctAtNow !== null ? ` (${pacePctAtNow >= 0 ? '+' : ''}${pacePctAtNow}%)` : ''} {paceSuffix}
                 </span>
-              )}
-              {!isMultiDayEquity && bestDayCurveByHour && (
-                <button
-                  type="button"
-                  onClick={() => setShowBestDay((v) => !v)}
-                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border cursor-pointer ${
-                    showBestDay
-                      ? 'bg-warning-soft text-warning border-warning/40'
-                      : 'bg-subtle text-fg-2 border-line hover:text-fg'
-                  }`}
-                  title="Toggle faint dashed Best-Ever Day cumulative curve"
-                >
-                  Best Day {showBestDay ? 'ON' : 'OFF'}
-                </button>
-              )}
-              {!isMultiDayEquity && (
-                <div className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (replayPlaying) {
-                        setReplayPlaying(false);
-                      } else {
-                        if (replayHour === null || replayHour >= replayMaxHour) setReplayHour(0);
-                        setReplayPlaying(true);
-                      }
-                    }}
-                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border cursor-pointer ${
-                      replayPlaying || replayHour !== null
-                        ? 'bg-accent-soft text-accent-text border-accent/40'
-                        : 'bg-subtle text-fg-2 border-line hover:text-fg'
-                    }`}
-                    title="Replay overlapping cumulative equity curves for all channels"
-                  >
-                    {replayPlaying ? 'Pause' : 'Replay'}
-                  </button>
-                  {replayHour !== null && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReplayPlaying(false);
-                        setReplayHour(null);
-                      }}
-                      className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold border border-line bg-subtle text-fg-muted hover:text-fg cursor-pointer"
-                      title="Reset replay"
-                    >
-                      {`${replayHour % 12 === 0 ? 12 : replayHour % 12}${replayHour >= 12 ? 'P' : 'A'} ×`}
-                    </button>
-                  )}
-                </div>
               )}
             </div>
           )}
@@ -924,7 +759,7 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
           </ResponsiveContainer>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={equityChartRows} margin={{ top: 24, right: 26, left: -6, bottom: 0 }}>
+            <AreaChart data={equityData} margin={{ top: 24, right: 26, left: -6, bottom: 0 }}>
               <defs>
                 <linearGradient id="equityGrad" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor="var(--chart-2)" stopOpacity={0.28} />
@@ -1121,57 +956,10 @@ export const AnalyticsRow: React.FC<AnalyticsRowProps> = ({
                   }}
                 />
               </Area>
-              {!isMultiDayEquity && showBestDay && bestDayCurveByHour && (
-                <Line
-                  type="monotone"
-                  dataKey="bestDayValue"
-                  name="Best Day"
-                  stroke="#F59E0B"
-                  strokeWidth={1.75}
-                  strokeDasharray="4 4"
-                  dot={false}
-                  isAnimationActive={false}
-                />
-              )}
             </AreaChart>
           </ResponsiveContainer>
         )}
       </div>
-
-      {chartMode === 'equity' && !isMultiDayEquity && replayHour !== null && (
-        <div className="mt-3 pt-3 border-t border-line space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span className="font-bold text-fg uppercase tracking-wide">
-              Channel Equity Replay · {replayHour % 12 === 0 ? 12 : replayHour % 12}:00 {replayHour >= 12 ? 'PM' : 'AM'}
-            </span>
-            <div className="flex flex-wrap items-center gap-2.5 text-[10.5px] font-semibold">
-              <span style={{ color: '#2563EB' }}>● Flex</span>
-              <span style={{ color: '#D97706' }}>● DF</span>
-              <span style={{ color: '#CA8A04' }}>● Flipkart</span>
-              <span style={{ color: '#DB2777' }}>● FirstCry</span>
-              <span style={{ color: 'var(--text-primary)' }}>● Total</span>
-            </div>
-          </div>
-          <div className="h-[190px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={channelReplayData} margin={{ top: 10, right: 18, left: -6, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border-card)" opacity={0.45} />
-                <XAxis dataKey="label" tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
-                <YAxis
-                  tick={{ fontSize: 10, fill: 'var(--text-secondary)' }}
-                  tickFormatter={(v: number) => fmtCompactInr(v)}
-                />
-                <Tooltip formatter={(val: unknown) => fmtCompactInr(Number(val) || 0)} />
-                <Line type="monotone" dataKey="flex" name="Flex" stroke="#2563EB" strokeWidth={2} dot={false} isAnimationActive={false} />
-                <Line type="monotone" dataKey="df" name="DF" stroke="#D97706" strokeWidth={2} dot={false} isAnimationActive={false} />
-                <Line type="monotone" dataKey="flipkart" name="Flipkart" stroke="#CA8A04" strokeWidth={2} dot={false} isAnimationActive={false} />
-                <Line type="monotone" dataKey="fc" name="FirstCry" stroke="#DB2777" strokeWidth={2} dot={false} isAnimationActive={false} />
-                <Line type="monotone" dataKey="total" name="Total" stroke="var(--text-primary)" strokeWidth={2.5} strokeDasharray="4 2" dot={false} isAnimationActive={false} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      )}
 
       {/* Option B: Timeline Race Track (Dot Plot) docked directly underneath */}
       {chartMode === 'equity' && milestonePace.milestones.length > 0 && (
