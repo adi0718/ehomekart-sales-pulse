@@ -248,32 +248,71 @@ function describeSelectedDates(d: DateSelection): string {
   return parts.length > 0 ? parts.join(' + ') : 'None selected';
 }
 
-const PROOF_CROP_PRESET: Record<ChannelKey, React.CSSProperties> = {
-  // Show Shipout time / Pending / New table rows cleanly from left edge
-  flex: {
-    objectPosition: '0% 0%',
-    transformOrigin: '0% 0%',
-    transform: 'scale(1.0)',
-  },
-  // Show DF - TODAY status strip (NEW ORDERS, LABEL PRINTED / PACKED, SHIPPED, CANCELLED)
-  df: {
-    objectPosition: '0% 0%',
-    transformOrigin: '0% 0%',
-    transform: 'scale(1.0)',
-  },
-  // Show orange Pending Orders [ B2C : X & B2B : Y ] banner & Scan Order ID bar
-  fc: {
-    objectPosition: '0% 0%',
-    transformOrigin: '0% 0%',
-    transform: 'scale(1.0)',
-  },
-  // Show both To Accept and To Pack count cards side by side
-  flipkart: {
-    objectPosition: '0% 0%',
-    transformOrigin: '0% 0%',
-    transform: 'scale(1.0)',
-  },
+type ProofCropConfig = {
+  /** Horizontal zoom relative to thumbnail width (1 = fit full width). */
+  scale: number;
+  /** Left offset in % of rendered image width (0 = left edge). */
+  x: number;
+  /** Top offset in % of rendered image height (0 = top edge). */
+  y: number;
+  /** Optional visible height slice in % of rendered image height (clips lower bands). */
+  clipHeightPct?: number;
 };
+
+const PROOF_CROP_PRESETS: Record<ChannelKey, ProofCropConfig> = {
+  // Left/upper Shipout time, Pending, New & Assigned columns
+  flex: { scale: 1.85, x: 0, y: 26 },
+  // Top DF - TODAY band only (NEW ORDERS, LABEL PRINTED / PACKED, SHIPPED, CANCELLED)
+  df: { scale: 1.85, x: 0, y: 0, clipHeightPct: 34 },
+  // Orange Pending Orders [ B2C : X & B2B : Y ] header + Scan Order ID strip
+  fc: { scale: 1.62, x: 0, y: 0, clipHeightPct: 44 },
+  // Both To Accept and To Pack count cards fit cleanly inside the frame (wide strip)
+  flipkart: { scale: 3.0, x: 0, y: 0 },
+};
+
+function renderProofCrop(
+  src: string,
+  alt: string,
+  crop: ProofCropConfig
+): React.ReactNode {
+  const hasClip = crop.clipHeightPct !== undefined && crop.clipHeightPct < 100;
+  const imgStyle: React.CSSProperties = hasClip
+    ? {
+        position: 'absolute',
+        left: 0,
+        top: '50%',
+        width: `${crop.scale * 100}%`,
+        maxWidth: 'none',
+        height: 'auto',
+        display: 'block',
+        transform: `translate(-${crop.x}%, -${(crop.clipHeightPct as number) / 2}%)`,
+        clipPath: `inset(0 0 ${100 - (crop.clipHeightPct as number)}% 0)`,
+      }
+    : crop.y > 0
+    ? {
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: `${crop.scale * 100}%`,
+        maxWidth: 'none',
+        height: 'auto',
+        display: 'block',
+        transform: `translate(-${crop.x}%, -${crop.y}%)`,
+      }
+    : {
+        width: `${crop.scale * 100}%`,
+        maxWidth: 'none',
+        height: 'auto',
+        display: 'block',
+        transform: `translate(-${crop.x}%, 0%)`,
+      };
+
+  return (
+    <div className="w-full h-full flex items-center justify-start overflow-hidden relative bg-card">
+      <img src={src} alt={alt} style={imgStyle} />
+    </div>
+  );
+}
 
 export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   logs,
@@ -1523,12 +1562,11 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   </div>
                   <div className="bg-card h-[84px] flex items-center justify-center overflow-hidden relative">
                     {proofUrl ? (
-                      <img
-                        src={proofUrl}
-                        alt={`${meta.title} portal proof`}
-                        style={PROOF_CROP_PRESET[meta.key]}
-                        className="w-full h-full object-cover"
-                      />
+                      renderProofCrop(
+                        proofUrl,
+                        `${meta.title} portal proof`,
+                        PROOF_CROP_PRESETS[meta.key]
+                      )
                     ) : (
                       <span className="text-[11px] text-fg-muted px-2 text-center">
                         No screenshot yet
