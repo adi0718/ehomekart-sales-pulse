@@ -769,14 +769,38 @@ def _snap_df_bar(pg):
         pass
     return pg.screenshot(type="jpeg", quality=85, clip={"x": 0, "y": 85, "width": 1280, "height": 175}, timeout=15000)
 
-def _upload_df_stacked_proof(sb, pg, force=False):
+def _read_df_new_orders_kpi(pg: Any) -> int | None:
+    try:
+        txt = pg.evaluate("() => (document.body?.innerText || '')") or ""
+        m = re.search(r"NEW\s+ORDERS\s*[\r\n]+\s*(\d+)", txt, re.I)
+        if m:
+            return int(m.group(1))
+        m_b = re.search(r"(\d+)\s+NEW\s+ORDERS?\s+are\s+pending", txt, re.I)
+        if m_b:
+            return int(m_b.group(1))
+        if re.search(r"do\s+not\s+have\s+any\s+orders", txt, re.I):
+            return 0
+    except Exception:
+        pass
+    return None
+
+
+def _upload_df_stacked_proof(sb, pg, force=False, out_kpis: dict[str, int] | None = None):
     if sb is None: return ""
     try:
         from io import BytesIO
         from PIL import Image, ImageDraw
         shots = [("TODAY", _snap_df_bar(pg))]
+        if out_kpis is not None:
+            v_today = _read_df_new_orders_kpi(pg)
+            if v_today is not None:
+                out_kpis["due_today"] = v_today
         for lbl in ("Tomorrow", "All"):
             if _select_df_due_filter(pg, lbl):
+                if out_kpis is not None:
+                    v_lbl = _read_df_new_orders_kpi(pg)
+                    if v_lbl is not None:
+                        out_kpis["due_tomorrow" if lbl == "Tomorrow" else "new_all"] = v_lbl
                 shots.append((lbl.upper(), _snap_df_bar(pg)))
         _select_df_due_filter(pg, "Today")
         imgs = [(l, Image.open(BytesIO(b)).convert("RGB")) for l, b in shots]
@@ -1534,7 +1558,8 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         for oid in oids[:50]:
             order_status_map.setdefault(oid, "New")
 
-        proof_ts = _upload_df_stacked_proof(sb, pg, force=force_proof)
+        df_strip_kpis: dict[str, int] = {}
+        proof_ts = _upload_df_stacked_proof(sb, pg, force=force_proof, out_kpis=df_strip_kpis)
 
         # Scrape Shipped orders AFTER proof screenshot using Vendor Central DF's real filter checkboxes:
         # uncheck "Unshipped", check "Shipped", and set page size to 100 so today's shipped orders fit on 1 page.
@@ -1626,12 +1651,17 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         out["unshipped_count"] = due_today_cnt
         out["total_unshipped"] = total_unship
         out["due_today"] = due_today_cnt
+        if "due_tomorrow" in df_strip_kpis:
+            out["due_tomorrow"] = df_strip_kpis["due_tomorrow"]
+        if "new_all" in df_strip_kpis:
+            out["new_all"] = df_strip_kpis["new_all"]
         out["filtered_today"] = filtered_today
         out["order_ids"] = oids[:50]
         out["order_status_map"] = order_status_map
         out["proof_updated_at"] = proof_ts
         out["note"] = (
-            f"DueToday={due_today_cnt}, Unshipped={total_unship}, Mapped={len(order_status_map)}, "
+            f"DueToday={due_today_cnt}, Tomorrow={df_strip_kpis.get('due_tomorrow', '-')}, "
+            f"AllNew={df_strip_kpis.get('new_all', '-')}, Unshipped={total_unship}, Mapped={len(order_status_map)}, "
             f"Raw={df_raw_oids}, Ship={ship_note}"
             + ("" if filtered_today else " (filter=fallback)")
         )
