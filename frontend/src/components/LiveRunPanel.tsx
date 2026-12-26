@@ -383,17 +383,43 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
                     : matchedOrders;
                 return (
                   <div className="rounded-xl border border-accent/35 bg-accent-soft p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-bold text-accent-text">
                         {selectedMetric.label}: {selectedMetric.value} — Matched Orders ({filtered.length})
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedMetric(null)}
-                        className="text-[11px] font-semibold text-accent-text hover:underline cursor-pointer"
-                      >
-                        Close
-                      </button>
+                      <div className="flex items-center gap-2">
+                        {filtered.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const uniqIds = Array.from(
+                                new Set(
+                                  filtered
+                                    .map((o) => String(o.channel_order_id || o.channel_sub_order_id || '').trim())
+                                    .filter(Boolean)
+                                )
+                              );
+                              if (uniqIds.length === 0) return;
+                              navigator.clipboard?.writeText(uniqIds.join('\n')).catch(() => {});
+                              setCopiedId('__ALL__');
+                              window.setTimeout(() => setCopiedId(null), 1600);
+                            }}
+                            className="px-2 py-0.5 rounded border border-accent/40 bg-card text-[11px] font-semibold text-accent-text hover:opacity-85 cursor-pointer whitespace-nowrap"
+                            title="Copy all order IDs (one per line) to paste directly in the Print tab"
+                          >
+                            {copiedId === '__ALL__'
+                              ? `Copied ${Array.from(new Set(filtered.map((o) => String(o.channel_order_id || o.channel_sub_order_id || '').trim()).filter(Boolean))).length} IDs`
+                              : `Copy All (${Array.from(new Set(filtered.map((o) => String(o.channel_order_id || o.channel_sub_order_id || '').trim()).filter(Boolean))).length})`}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMetric(null)}
+                          className="text-[11px] font-semibold text-accent-text hover:underline cursor-pointer"
+                        >
+                          Close
+                        </button>
+                      </div>
                     </div>
                     {filtered.length === 0 ? (
                       <div className="text-[11px] text-fg-2">
