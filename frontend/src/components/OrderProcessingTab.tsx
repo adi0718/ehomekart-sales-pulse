@@ -1215,13 +1215,29 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           lastResultText = `${hm} · Partial`;
         }
       } else {
+        const pjAny = pj as Record<string, unknown>;
         const lbls =
-          typeof pj.label_pages === 'number'
+          typeof pjAny.processed_orders === 'number'
+            ? pjAny.processed_orders
+            : typeof pjAny.orders === 'number'
+            ? pjAny.orders
+            : typeof pj.label_pages === 'number'
             ? pj.label_pages
             : typeof pj.packed === 'number'
             ? pj.packed
+            : typeof pjAny.matched === 'number'
+            ? pjAny.matched
+            : typeof pjAny.ready === 'number'
+            ? pjAny.ready
             : null;
-        lastResultText = lbls !== null ? `${hm} · ${lbls} labels ✓` : `${hm} · Done ✓`;
+        lastResultText =
+          lbls !== null
+            ? lastFinishedRun.channel === 'flex'
+              ? `${hm} · ${lbls} orders done ✓`
+              : `${hm} · ${lbls} labels ✓`
+            : lastFinishedRun.channel === 'flex'
+            ? `${hm} · 0 orders done ✓`
+            : `${hm} · Done ✓`;
       }
     } else {
       const chLog = logs.find((l) => {
