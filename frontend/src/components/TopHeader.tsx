@@ -219,11 +219,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         {/* Row 1: Logo, Tabs, Always-Visible Sync Clock, Controls + Mobile More Menu */}
         <div className="py-2 flex flex-wrap items-center justify-between gap-2">
           {/* Left: Transparent eHomeKart Logo + View Tabs */}
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-2.5 min-w-0 w-full sm:w-auto">
             <button
               type="button"
               onClick={handleBrandTap}
-              className="brand-logo-wrap inline-flex items-center gap-2 bg-transparent border-0 px-1 py-0.5 rounded-lg cursor-pointer select-none touch-manipulation"
+              className="brand-logo-wrap shrink-0 inline-flex items-center gap-2 bg-transparent border-0 px-1 py-0.5 rounded-lg cursor-pointer select-none touch-manipulation"
             >
               <img
                 src="/ehomekart-logo.png"
@@ -235,7 +235,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </span>
             </button>
 
-            <div className="inline-flex rounded-lg bg-subtle p-0.5 border border-line">
+            <div className="inline-flex max-w-full overflow-x-auto rounded-lg bg-subtle p-0.5 border border-line">
               <button
                 type="button"
                 onClick={() => onTabChange('sales')}
