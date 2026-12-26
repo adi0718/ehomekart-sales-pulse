@@ -248,6 +248,33 @@ function describeSelectedDates(d: DateSelection): string {
   return parts.length > 0 ? parts.join(' + ') : 'None selected';
 }
 
+const PROOF_CROP_PRESET: Record<ChannelKey, React.CSSProperties> = {
+  // Focus tightly on Shipout time / Pending / New table rows (2:00 PM & 4:00 PM slots)
+  flex: {
+    objectPosition: '12% 36%',
+    transformOrigin: '12% 36%',
+    transform: 'scale(1.55)',
+  },
+  // Focus tightly on TODAY status strip (NEW ORDERS, LABEL PRINTED / PACKED, SHIPPED, CANCELLED)
+  df: {
+    objectPosition: '14% 22%',
+    transformOrigin: '14% 22%',
+    transform: 'scale(1.5)',
+  },
+  // Focus tightly on orange Pending Orders [ B2C : X & B2B : Y ] banner & Scan Order ID bar
+  fc: {
+    objectPosition: '18% 18%',
+    transformOrigin: '18% 18%',
+    transform: 'scale(1.5)',
+  },
+  // Focus tightly on To Accept and To Pack count cards
+  flipkart: {
+    objectPosition: '16% 24%',
+    transformOrigin: '16% 24%',
+    transform: 'scale(1.55)',
+  },
+};
+
 export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   logs,
   orders = [],
@@ -1496,23 +1523,26 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   </div>
                   <div className="bg-card h-[84px] flex items-center justify-center overflow-hidden relative">
                     {proofUrl ? (
-                      <>
-                        <img
-                          src={proofUrl}
-                          alt={`${meta.title} portal proof`}
-                          className="w-full h-full object-cover object-top"
-                        />
-                        <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card/95 border border-line text-[10px] font-semibold text-fg shadow-xs group-hover:bg-accent group-hover:text-on-accent group-hover:border-accent transition-colors">
-                          <ZoomIn className="w-3 h-3" />
-                          View Full Proof
-                        </span>
-                      </>
+                      <img
+                        src={proofUrl}
+                        alt={`${meta.title} portal proof`}
+                        style={PROOF_CROP_PRESET[meta.key]}
+                        className="w-full h-full object-cover"
+                      />
                     ) : (
                       <span className="text-[11px] text-fg-muted px-2 text-center">
                         No screenshot yet
                       </span>
                     )}
                   </div>
+                  {proofUrl && (
+                    <div className="px-2 py-1 border-t border-line bg-subtle/80 flex items-center justify-end">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card border border-line text-[10px] font-semibold text-fg shadow-2xs group-hover:bg-accent group-hover:text-on-accent group-hover:border-accent transition-colors">
+                        <ZoomIn className="w-3 h-3" />
+                        View Full Proof
+                      </span>
+                    </div>
+                  )}
                 </button>
 
                 {/* 3. Today's Portal Truth */}
