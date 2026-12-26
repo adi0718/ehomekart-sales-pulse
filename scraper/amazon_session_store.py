@@ -66,6 +66,8 @@ def _normalize_same_site(val: Any) -> str:
 def slim_storage_state(
     raw_state: dict[str, Any] | list[dict[str, Any]],
     domain_filter: str = "amazon.",
+    *,
+    preserve_origins: bool = False,
 ) -> dict[str, Any]:
     """Normalize Playwright storage_state or Cookie-Editor JSON array keeping only target domain cookies."""
     cookies_in = raw_state if isinstance(raw_state, list) else raw_state.get("cookies", [])
@@ -90,7 +92,18 @@ def slim_storage_state(
         item["expires"] = exp if isinstance(exp, (int, float)) and exp > 0 else -1
         if item["name"]:
             cleaned.append(item)
-    return {"cookies": cleaned, "origins": []}
+    origins_out: list[dict[str, Any]] = []
+    if preserve_origins and isinstance(raw_state, dict):
+        for orig in raw_state.get("origins") or []:
+            if not isinstance(orig, dict):
+                continue
+            ourl = str(orig.get("origin") or "")
+            if flt and flt not in ourl.lower():
+                continue
+            ls = orig.get("localStorage") or []
+            if ls:
+                origins_out.append({"origin": ourl, "localStorage": ls})
+    return {"cookies": cleaned, "origins": origins_out}
 
 
 def _get_supabase_client():
@@ -153,6 +166,7 @@ def save_cloud_session(
     domain_filter: str = "amazon.",
     *,
     source: str = "runner_sync",
+    preserve_origins: bool | None = None,
 ) -> int:
     """Slim and upload refreshed cookies to private Supabase Storage bucket."""
     if isinstance(state_or_path, Path):
@@ -160,7 +174,8 @@ def save_cloud_session(
     else:
         raw = state_or_path
 
-    slim = slim_storage_state(raw, domain_filter=domain_filter)
+    keep_origins = bool(object_name == FIRSTCRY_OBJECT_NAME) if preserve_origins is None else bool(preserve_origins)
+    slim = slim_storage_state(raw, domain_filter=domain_filter, preserve_origins=keep_origins)
     if not slim["cookies"]:
         raise ValueError(f"No '{domain_filter}' cookies present to save.")
     slim["source"] = source
