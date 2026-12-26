@@ -783,7 +783,7 @@ DEFAULT_DF_LARGE_LABEL_SETTINGS: dict[str, Any] = {
     "orientation": "portrait",
     "duplex": "simplex",
     "copies": 1,
-    "layout": "2x4",
+    "layout": "4x2",
     "offset_x_mm": 0,
     "offset_y_mm": 0,
 }

@@ -1388,9 +1388,28 @@ class TestMrpLabels(unittest.TestCase):
             d_sm.close()
 
             d_lg = fitz.open(str(lg))
-            self.assertEqual(len(d_lg), 2)  # 9 labels -> 8-up (2x4) = 2 A4 Portrait pages
+            self.assertEqual(len(d_lg), 2)  # 9 labels -> 8-up (4x2 rotated) = 2 A4 Portrait pages
             self.assertAlmostEqual(d_lg[0].rect.width * 25.4 / 72.0, 210.0, delta=0.5)
             self.assertAlmostEqual(d_lg[0].rect.height * 25.4 / 72.0, 297.0, delta=0.5)
+            # Every label box on page 1 must fit strictly inside the top 210 x 148 mm A5 Landscape zone
+            boxes = []
+            for d in d_lg[0].get_drawings():
+                r = d["rect"]
+                w_mm = r.width * 25.4 / 72.0
+                h_mm = r.height * 25.4 / 72.0
+                if w_mm > 40 and h_mm > 60:
+                    boxes.append((
+                        r.x0 * 25.4 / 72.0,
+                        r.y0 * 25.4 / 72.0,
+                        r.x1 * 25.4 / 72.0,
+                        r.y1 * 25.4 / 72.0,
+                    ))
+            self.assertEqual(len(boxes), 8)
+            for x0, y0, x1, y1 in boxes:
+                self.assertGreaterEqual(x0, 4.0)
+                self.assertGreaterEqual(y0, 4.0)
+                self.assertLessEqual(x1, 206.0)
+                self.assertLessEqual(y1, 144.0)
             d_lg.close()
 
     def test_write_df_bartender_csv_aggregates_cleanly(self):

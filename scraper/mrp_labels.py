@@ -13,9 +13,11 @@ Formats (1:1 BarTender vector match via ReportLab + Code 128 barcodes):
       * Row 3 (same vertical divider): bold `MSKU` | regular `<Merchant SKU>`.
       * Bottom: bold underlined `TITLE` header on its own line, wrapped regular title (<=3 lines, auto-sized).
 
-  - Format B ("a5"): 210 x 148 mm A5 Landscape, 2 cols x 3 rows = 6 labels/sheet,
-      each 98.0 x 44.0 mm, 5 mm outer margins, 4 mm col gap, 3 mm row gap.
-      * Solid black outer border rectangle around each 98 x 44 mm label.
+  - Format B ("a5"): 210 x 148 mm A5 Landscape zone anchored at the top of an A4 Portrait
+      (210 x 297 mm) canvas, 4 cols x 2 rows = 8 labels/sheet rotated 90 deg CCW.
+      Each label is 67.5 x 47.75 mm (5 mm outer margins, 3 mm col/row gaps) so ALL 8 labels
+      fit cleanly inside a single 210 x 148 mm A5 Landscape sheet with zero clipping.
+      * Solid black outer border rectangle around each 67.5 x 47.75 mm label.
       * Top: centered Code 128 barcode encoding ASIN, bold `ASIN:` + regular ` <ASIN>` centered below.
       * Row 2 (no vertical divider): bold `MRP:` + bold `Rs.<MRP>` + regular ` .00 (incl of all Taxes)`.
       * Row 3 (no vertical divider): bold `MSKU:` + regular `<Merchant SKU>`.
@@ -683,7 +685,7 @@ def _draw_small_label(c: rl_canvas.Canvas, label: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Format B: Large A5 Sheet (210 x 148 mm Landscape, 2 cols x 3 rows = 6/sheet)
+# Format B: A5 Landscape (210 x 148 mm top zone, 4 cols x 2 rows = 8/sheet rotated 90 deg CCW)
 # ---------------------------------------------------------------------------
 
 def _draw_a5_cell(c: rl_canvas.Canvas, x: float, y: float, w: float, h: float, label: dict[str, Any]) -> None:
@@ -695,7 +697,7 @@ def _draw_a5_cell(c: rl_canvas.Canvas, x: float, y: float, w: float, h: float, l
     c.setStrokeColor(colors.black)
     c.setFillColor(colors.black)
     c.setLineWidth(0.9)
-    # Solid black outer border rectangle around each 98 x 44 mm label
+    # Solid black outer border rectangle around each label cell
     c.rect(x, y, w, h, stroke=1, fill=0)
 
     pad_x = 2.6 * mm
@@ -793,8 +795,9 @@ def generate_mrp_labels_pdf(
     Generate a crisp vector PDF of MRP labels on a FULL A4 Portrait (210 x 297 mm) canvas,
     anchored strictly at the TOP-LEFT corner (matching BarTender exact output):
       - fmt="small": 50.0 x 25.0 mm 1-up label at top-left of A4 Portrait (rest blank).
-      - fmt="a5":    2 cols x 4 rows = 8 labels/page inside top-left 148 x 210 mm A5 zone
-                     (right 62 mm & bottom 87 mm of A4 Portrait completely blank).
+      - fmt="a5":    4 cols x 2 rows = 8 labels/page rotated 90 deg CCW inside top
+                     210 x 148 mm A5 Landscape zone (bottom 149 mm of A4 Portrait blank)
+                     so all 8 full-size labels fit cleanly on 210 x 148 mm A5 paper.
     """
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -820,23 +823,29 @@ def generate_mrp_labels_pdf(
 
     c = rl_canvas.Canvas(str(out), pagesize=(a4_w, a4_h))
 
-    # Format B: Top-left A5 Portrait zone (148 x 210 mm) on full A4 Portrait (210 x 297 mm)
-    # 2 cols x 4 rows = 8 labels/page; cell = 70 x 49 mm with clean margins & gutters
-    cell_w = 70.0 * mm
-    cell_h = 49.0 * mm
-    margin_x = 2.5 * mm
-    margin_y = 2.5 * mm
+    # Format B: Top A5 Landscape zone (210 x 148 mm) on full A4 Portrait (210 x 297 mm).
+    # Rotate each 67.5 x 47.75 mm label 90 deg CCW into 4 cols x 2 rows = 8 labels/page:
+    #   Width:  5 + 4*47.75 + 3*3 + 5 = 210.0 mm
+    #   Height: 5 + 2*67.5  + 1*3 + 5 = 148.0 mm
+    cell_w = 67.5 * mm
+    cell_h = 47.75 * mm
+    margin_x = 5.0 * mm
+    margin_y = 5.0 * mm
     col_gap = 3.0 * mm
     row_gap = 3.0 * mm
 
     per_sheet = 8
     for idx, item in enumerate(labels):
         slot = idx % per_sheet
-        col = slot % 2
-        row = slot // 2  # 0=top .. 3=bottom within top-left 148x210mm zone
-        x = ox + margin_x + col * (cell_w + col_gap)
-        y = a4_h - oy - margin_y - (row + 1) * cell_h - row * row_gap
-        _draw_a5_cell(c, x, y, cell_w, cell_h, item)
+        col = slot % 4
+        row = slot // 4  # 0=top, 1=bottom within top 210x148mm zone
+        bx = ox + margin_x + col * (cell_h + col_gap)
+        by = a4_h - oy - margin_y - (row + 1) * cell_w - row * row_gap
+        c.saveState()
+        c.translate(bx + cell_h, by)
+        c.rotate(90)
+        _draw_a5_cell(c, 0, 0, cell_w, cell_h, item)
+        c.restoreState()
         if slot == per_sheet - 1 and idx < len(labels) - 1:
             c.showPage()
     c.save()
