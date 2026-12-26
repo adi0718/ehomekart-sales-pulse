@@ -94,6 +94,18 @@ _CLAIM_LOCK = threading.Lock()
 _PROC_LOCK = threading.Lock()
 _ACTIVE_LANE_JOBS: dict[str, int | None] = {"lane-a": None, "lane-b": None}
 _ACTIVE_PROCS: set[subprocess.Popen[str]] = set()
+_PRINTER_LOCKS: dict[str, threading.Lock] = {}
+_PRINTER_LOCKS_GUARD = threading.Lock()
+
+
+def _get_printer_lock(printer_key: str) -> threading.Lock:
+    key = (printer_key or "default").strip().lower() or "default"
+    with _PRINTER_LOCKS_GUARD:
+        lk = _PRINTER_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _PRINTER_LOCKS[key] = lk
+        return lk
 LANE_A_PROFILES = ("omsguru", "sellerflex")
 LANE_B_PROFILES = ("amazon_ads_sc", "flipkart")
 WATCHED_RELOAD_FILES = (
@@ -786,41 +798,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         return
 
     if jtype_fast == "scan" and jch_fast == "print_queue":
-        _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
-        run_id = _create_run_row(client, job, host)
-        final_st = "error"
-        err_msg = ""
-        pq_res: dict[str, Any] = {}
-        try:
-            from print_queue import execute_print_queue_action
-            pq_params = dict(params_fast)
-            pq_params["requested_by"] = str(job.get("requested_by") or "portal")
-            pq_res = execute_print_queue_action(pq_params)
-            final_st = "ok"
-            with _LOG_LOCK:
-                print(f"[ops_worker:{host}] print_queue #{job_id} OK: {pq_res}", flush=True)
-        except Exception as exc:
-            err_msg = str(exc)[:400]
-            with _LOG_LOCK:
-                print(f"[ops_worker:{host}] print_queue #{job_id} ERROR: {err_msg}", flush=True)
-        now_done = _now_iso()
-        if run_id is not None:
-            _update_run_row(
-                client,
-                run_id,
-                {
-                    "status": final_st,
-                    "current_step": f"print_queue {params_fast.get('print_action') or 'scan'}",
-                    "error_summary": err_msg,
-                    "progress_json": pq_res,
-                    "finished_at": now_done,
-                    "heartbeat_at": now_done,
-                },
-            )
-        try:
-            client.table("ops_jobs").update({"status": final_st, "finished_at": now_done}).eq("id", job_id).execute()
-        except Exception:
-            pass
+        _execute_sniper_print_job(client, host, job)
         return
 
     # If this is a chained process/flex right after a direct push, wait briefly for OMSGuru ingestion
@@ -2426,6 +2404,149 @@ def run_worker_loop(*, host: str, poll_sec: float = 4.0, once: bool = False, ena
     return 1 if reload_spawn_failed else 0
 
 
+def _execute_sniper_print_job(client: Any, host: str, job: dict[str, Any]) -> None:
+    """Execute a print_queue job with per-printer serialization and structured latency logging."""
+    job_id = int(job["id"])
+    params_fast = job.get("params") if isinstance(job.get("params"), dict) else {}
+    queued_at = str(job.get("created_at") or _now_iso())
+    claimed_at = _now_iso()
+    claimed_ep = time.time()
+    try:
+        queued_ep = datetime.fromisoformat(queued_at.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        queued_ep = claimed_ep
+
+    printer_key = str(
+        params_fast.get("printer")
+        or params_fast.get("label_printer")
+        or params_fast.get("mrp_printer")
+        or "default"
+    ).strip()
+
+    _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+    run_id = _create_run_row(client, job, host)
+    final_st = "error"
+    err_msg = ""
+    pq_res: dict[str, Any] = {}
+    t_print_start = time.time()
+    try:
+        with _get_printer_lock(printer_key):
+            from print_queue import execute_print_queue_action
+            pq_params = dict(params_fast)
+            pq_params["requested_by"] = str(job.get("requested_by") or "portal")
+            pq_res = execute_print_queue_action(pq_params)
+        final_st = "ok"
+    except Exception as exc:
+        err_msg = str(exc)[:400]
+
+    printed_at = _now_iso()
+    t_done = time.time()
+    latency = {
+        "lane": "sniper_print",
+        "printer": printer_key,
+        "queued_at": queued_at,
+        "claimed_at": claimed_at,
+        "printed_at": printed_at,
+        "queue_wait_ms": max(0, int((claimed_ep - queued_ep) * 1000)),
+        "print_duration_ms": max(0, int((t_done - t_print_start) * 1000)),
+        "total_latency_ms": max(0, int((t_done - queued_ep) * 1000)),
+    }
+    if isinstance(pq_res, dict):
+        pq_res = {**pq_res, "sniper_latency": latency}
+    else:
+        pq_res = {"result": pq_res, "sniper_latency": latency}
+
+    with _LOG_LOCK:
+        print(
+            f"[sniper_print:{host}] job #{job_id} {final_st.upper()} printer={printer_key} "
+            f"wait={latency['queue_wait_ms']}ms dur={latency['print_duration_ms']}ms "
+            f"total={latency['total_latency_ms']}ms"
+            + (f" err={err_msg}" if err_msg else ""),
+            flush=True,
+        )
+
+    if run_id is not None:
+        _update_run_row(
+            client,
+            run_id,
+            {
+                "status": final_st,
+                "current_step": f"print_queue {params_fast.get('print_action') or 'scan'} ({latency['total_latency_ms']}ms)",
+                "error_summary": err_msg,
+                "progress_json": pq_res,
+                "finished_at": printed_at,
+                "heartbeat_at": printed_at,
+            },
+        )
+    try:
+        client.table("ops_jobs").update({"status": final_st, "finished_at": printed_at}).eq("id", job_id).execute()
+    except Exception:
+        pass
+    _upsert_heartbeat(client, host, status="idle", active_job_id=None)
+
+
+def run_print_sniper_loop(*, host: str, poll_sec: float = 1.5, once: bool = False) -> int:
+    """Dedicated fast-path worker polling only `scan/print_queue` jobs so prints bypass long runs."""
+    load_office_env(ROOT_DIR / ".env")
+    client = _get_client()
+    if client is None:
+        print("ERROR: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set.", file=sys.stderr)
+        return 2
+
+    sniper_host = host if host.endswith(":print") else f"{host}:print"
+    print(f"[sniper_print:{sniper_host}] Started dedicated fast-path print lane (poll={poll_sec:.1f}s)", flush=True)
+    last_hb = 0.0
+    try:
+        while not _STOP_REQUESTED:
+            now_t = time.time()
+            if now_t - last_hb >= HEARTBEAT_INTERVAL_SEC:
+                _upsert_heartbeat(client, sniper_host, status="idle", active_job_id=None, busy_profiles=[])
+                last_hb = now_t
+
+            claimed: dict[str, Any] | None = None
+            try:
+                res = (
+                    client.table("ops_jobs")
+                    .select("*")
+                    .eq("type", "scan")
+                    .eq("channel", "print_queue")
+                    .eq("status", "queued")
+                    .order("priority", desc=True)
+                    .order("id", desc=False)
+                    .limit(1)
+                    .execute()
+                )
+                rows = res.data or []
+                if rows:
+                    cand = rows[0]
+                    upd = (
+                        client.table("ops_jobs")
+                        .update({"status": "running", "worker_host": sniper_host, "started_at": _now_iso()})
+                        .eq("id", cand["id"])
+                        .eq("status", "queued")
+                        .execute()
+                    )
+                    if upd.data:
+                        claimed = upd.data[0]
+            except Exception as exc:
+                with _LOG_LOCK:
+                    print(f"[sniper_print:{sniper_host}] poll error ({exc})", flush=True)
+
+            if claimed is not None:
+                _execute_sniper_print_job(client, sniper_host, claimed)
+                if once:
+                    break
+                continue
+
+            if once:
+                break
+            time.sleep(max(0.5, poll_sec))
+    finally:
+        _upsert_heartbeat(client, sniper_host, status="offline", active_job_id=None, busy_profiles=[])
+        print(f"[sniper_print:{sniper_host}] Stopped cleanly.", flush=True)
+    return 0
+
+
 def main() -> None:
     load_office_env(ROOT_DIR / ".env")
     parser = argparse.ArgumentParser(description="Local Windows Supabase queue worker for eHomeKart Sales Pulse.")
@@ -2433,13 +2554,22 @@ def main() -> None:
     parser.add_argument("--poll-interval", type=float, default=5.0, help="Poll interval in seconds (default: 5.0)")
     parser.add_argument("--once", action="store_true", help="Claim/run at most one iteration and exit")
     parser.add_argument("--no-planner", action="store_true", help="Disable scheduled slot planner ticks")
+    parser.add_argument("--print-only", action="store_true", help="Run as dedicated sniper fast-path print lane only")
     args = parser.parse_args()
-    rc = run_worker_loop(
-        host=_resolve_host(args.host),
-        poll_sec=args.poll_interval,
-        once=args.once,
-        enable_planner=not args.no_planner,
-    )
+    host = _resolve_host(args.host)
+    if args.print_only:
+        rc = run_print_sniper_loop(
+            host=host,
+            poll_sec=min(args.poll_interval, 2.0),
+            once=args.once,
+        )
+    else:
+        rc = run_worker_loop(
+            host=host,
+            poll_sec=args.poll_interval,
+            once=args.once,
+            enable_planner=not args.no_planner,
+        )
     sys.exit(rc)
 
 

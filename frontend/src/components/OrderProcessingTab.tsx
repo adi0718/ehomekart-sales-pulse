@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { ChannelLogo } from './ChannelLogo';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,8 +12,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Smartphone,
-  Truck,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import type {
   AdsBudgetLog,
@@ -42,6 +41,7 @@ import { OrdersNeedsAttention } from './OrdersNeedsAttention';
 import { OrdersScheduleEditor, getSlotTime } from './OrdersScheduleEditor';
 import type { OpsTimeSlot } from '../types';
 import { OrdersJobHistory } from './OrdersJobHistory';
+import { ChannelLogo } from './ChannelLogo';
 import { formatIstTime, getIstDateStr, getIstHourMinute } from '../lib/logFilters';
 
 export type ChannelKey = 'flex' | 'fc' | 'df' | 'flipkart';
@@ -327,15 +327,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         unshipped_count?: number;
         note?: string;
       };
-      fc?: {
-        status?: string;
-        updated_at?: string;
-        proof_updated_at?: string;
-        b2c_count?: number;
-        b2b_count?: number;
-        unshipped_count?: number;
-        note?: string;
-      };
     };
   } | null>(null);
   const [realtimeStatus, setRealtimeStatus] = useState<string>('SUBSCRIBED');
@@ -382,11 +373,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   useEffect(() => {
     if (isDemoMode || !session?.access_token || !portalAudit?.portals) return;
     let cancelled = false;
-    const targets: Array<{ ch: 'flex' | 'df' | 'flipkart' | 'fc'; ts?: string }> = [
+    const targets: Array<{ ch: 'flex' | 'df' | 'flipkart'; ts?: string }> = [
       { ch: 'flex', ts: portalAudit.portals.flex?.proof_updated_at },
       { ch: 'df', ts: portalAudit.portals.df?.proof_updated_at },
       { ch: 'flipkart', ts: portalAudit.portals.flipkart?.proof_updated_at },
-      { ch: 'fc', ts: portalAudit.portals.fc?.proof_updated_at },
     ];
     for (const t of targets) {
       if (!t.ts) continue;
@@ -812,35 +802,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       },
     });
     onWorkflowDispatched?.();
-  };
-
-  const handleFcDecision = async (item: OpsAttentionItem, decision: 'skip' | 'process') => {
-    if (isDemoMode || !session?.access_token) return;
-    setBusyAttentionId(item.id);
-    try {
-      const detIds = Array.isArray(item.details_json?.order_ids)
-        ? item.details_json.order_ids.map((x: unknown) => String(x || '').trim()).filter(Boolean)
-        : [];
-      const orderIds = detIds.length > 0 ? detIds : item.order_id ? [item.order_id] : [];
-      const resp = await fetch('/api/order-actions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          action: 'fc_split_decision',
-          attention_id: item.id,
-          order_ids: orderIds,
-          decision,
-        }),
-      });
-      if (resp.ok) {
-        setAttentionItems((prev) => prev.filter((x) => x.id !== item.id));
-      }
-    } finally {
-      setBusyAttentionId(null);
-    }
   };
 
   const handleAttentionAction = async (
@@ -1395,7 +1356,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-stretch">
+        <div className="flex flex-col gap-2.5">
           {CHANNEL_META.map((meta) => {
             const chCfg = config.channels[meta.key];
             const snap = omsSnap[meta.key] || {};
@@ -1403,458 +1364,247 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             const liveInfo = getChannelLiveInfo(meta.key);
             const procBusyKey = `oms_process_${meta.key}`;
             const isChBusy = liveInfo.activeJob !== null || busyAction !== null || !canDispatch;
+            const isFailed = liveInfo.stateLabel.toLowerCase().includes('fail') || liveInfo.stateLabel.toLowerCase().includes('err');
             const packedToday =
               meta.key === 'df'
                 ? getPackedTodayCount('df') + getPackedTodayCount('direct')
                 : meta.key === 'fc'
                 ? getPackedTodayCount('firstcry')
                 : getPackedTodayCount(meta.key);
-            const unknownCount = snap.unknown ?? 0;
+
+            const fl = portalAudit?.portals?.flex;
+            const df = portalAudit?.portals?.df;
+            const fk = portalAudit?.portals?.flipkart;
+
+            const proofUrl = meta.key === 'fc' ? '' : proofUrls[meta.key] || '';
+            const proofTs =
+              meta.key === 'flex'
+                ? fl?.proof_updated_at || fl?.updated_at || portalAudit?.updated_at || ''
+                : meta.key === 'df'
+                ? df?.proof_updated_at || df?.updated_at || portalAudit?.updated_at || ''
+                : meta.key === 'flipkart'
+                ? fk?.proof_updated_at || fk?.updated_at || portalAudit?.updated_at || ''
+                : '';
+
+            const truthCells: { label: string; value: number; alert?: boolean }[] =
+              meta.key === 'flex'
+                ? [
+                    { label: 'New', value: fl?.new_orders ?? 0, alert: (fl?.new_orders ?? 0) > 0 },
+                    { label: 'Assigned', value: fl?.assigned_picklist ?? 0, alert: (fl?.assigned_picklist ?? 0) > 0 },
+                    { label: 'Packed', value: packedToday },
+                  ]
+                : meta.key === 'df'
+                ? [
+                    { label: 'Today', value: df?.due_today ?? 0, alert: (df?.due_today ?? 0) > 0 },
+                    { label: 'Total', value: df?.total_unshipped ?? df?.unshipped_count ?? 0 },
+                  ]
+                : meta.key === 'fc'
+                ? [
+                    { label: 'Pending B2C', value: snap.today ?? 0, alert: (snap.today ?? 0) > 0 },
+                    { label: 'B2B', value: 0 },
+                    { label: 'Total', value: snap.total ?? 0 },
+                  ]
+                : [
+                    { label: 'Accepted', value: fk?.to_accept ?? 0, alert: (fk?.to_accept ?? 0) > 0 },
+                    { label: 'Packed', value: fk?.to_pack ?? 0, alert: (fk?.to_pack ?? 0) > 0 },
+                    { label: 'Dispatch', value: fk?.to_dispatch ?? 0 },
+                  ];
+
+            const flexTotal =
+              (fl?.new_orders ?? 0) + (fl?.assigned_picklist ?? 0) + packedToday;
+            const lastProcessedText = liveInfo.lastResultText || 'No run yet';
+            const statusLabel = liveInfo.activeJob
+              ? liveInfo.stateLabel
+              : proofTs
+              ? `${isFailed ? 'FAILED' : 'DONE'} · ${formatIstTime(proofTs)} IST`
+              : liveInfo.stateLabel;
 
             return (
               <div
                 key={meta.key}
-                className={`rounded-xl border border-line border-t-4 ${meta.topBorder} bg-card p-2.5 shadow-2xs flex flex-col justify-between gap-2 min-w-0`}
+                className={`rounded-xl border border-line bg-card px-3.5 py-3 shadow-2xs grid grid-cols-1 lg:grid-cols-[165px_230px_minmax(0,1.2fr)_minmax(0,0.95fr)_150px] gap-3 items-center min-w-0`}
               >
-                <div className="space-y-1.5 min-w-0">
-                  {/* Compact Card Header */}
-                  <div className="flex items-start justify-between gap-1.5">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[13px] font-bold text-fg truncate leading-tight">
-                        <ChannelLogo channel={meta.key} showLabel={false} size="sm" />
-                        <span className="truncate">{meta.title}</span>
-                      </div>
-                      <div className="text-[11px] font-mono-num text-fg-muted mt-0.5 truncate">
-                        New <b className="text-fg">{omsSnap ? (snap.total ?? 0) : '—'}</b> · Pkd{' '}
-                        <b className="text-success">{packedToday}</b>
-                      </div>
+                {/* 1. Channel Logo + Status Pill */}
+                <div className="flex flex-col items-start gap-2 min-w-0">
+                  <ChannelLogo channel={meta.key} />
+                  <button
+                    type="button"
+                    disabled={!liveInfo.clickRun}
+                    onClick={() => liveInfo.clickRun && setSelectedOpsRunId(liveInfo.clickRun.id)}
+                    title={liveInfo.clickRun ? 'Open Live Run Panel' : 'No run recorded yet'}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-bold max-w-full truncate ${
+                      isFailed
+                        ? 'bg-danger-soft text-danger border-danger/35'
+                        : liveInfo.activeJob
+                        ? 'bg-accent-soft text-accent-text border-accent/35'
+                        : 'bg-success-soft text-success border-success/35'
+                    } ${liveInfo.clickRun ? 'cursor-pointer hover:opacity-85' : 'cursor-default'}`}
+                  >
+                    {liveInfo.activeJob?.status === 'running' && (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                    )}
+                    <span className="truncate font-mono-num">{statusLabel}</span>
+                  </button>
+                  {liveInfo.activeJob && (
+                    <div className="text-[11px] text-accent-text truncate max-w-full">
+                      Checking OMS · {liveInfo.activeRun?.current_step || 'processing...'}
                     </div>
-                    <button
-                      type="button"
-                      disabled={!liveInfo.clickRun}
-                      onClick={() => liveInfo.clickRun && setSelectedOpsRunId(liveInfo.clickRun.id)}
-                      title={liveInfo.clickRun ? 'Open Live Run Panel' : 'No run recorded yet'}
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[11px] font-bold max-w-[96px] shrink-0 truncate ${
-                        liveInfo.stateCls
-                      } ${liveInfo.clickRun ? 'cursor-pointer hover:opacity-85' : 'cursor-default'}`}
-                    >
-                      {liveInfo.activeJob?.status === 'running' && (
-                        <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
-                      )}
-                      <span className="truncate">{liveInfo.stateLabel}</span>
-                    </button>
-                  </div>
+                  )}
+                </div>
 
-                  {/* Compact Today / Tomorrow / Future Pills */}
-                  <div className="flex flex-wrap items-center gap-1 text-[11px] font-mono-num">
-                    <span className="px-1.5 py-0.5 rounded bg-success-soft text-success font-semibold">
-                      T:{snap.today ?? 0}
+                {/* 2. Centered Portal Proof Thumbnail */}
+                <button
+                  type="button"
+                  disabled={!proofUrl}
+                  onClick={() =>
+                    proofUrl &&
+                    setProofModal({
+                      ch: meta.key,
+                      title: `${meta.title} · Portal Proof`,
+                      ts: proofTs,
+                      url: proofUrl,
+                    })
+                  }
+                  className="group relative rounded-lg border border-line bg-subtle overflow-hidden text-left hover:border-accent/50 transition-colors cursor-pointer disabled:cursor-default w-full"
+                >
+                  <div className="px-2 py-1 border-b border-line text-[11px] font-semibold text-fg-2 flex items-center justify-between gap-1">
+                    <span className="truncate">
+                      Portal Proof{proofTs ? ` · ${formatIstTime(proofTs)} IST` : ''}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-text font-semibold">
-                      Tmr:{snap.tomorrow ?? 0}
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-info-soft text-info font-semibold">
-                      F:{snap.future ?? 0}
-                    </span>
-                    {unknownCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded bg-warning-soft text-warning font-semibold">
-                        ?:{unknownCount}
+                  </div>
+                  <div className="bg-card h-[84px] flex items-center justify-center overflow-hidden relative">
+                    {proofUrl ? (
+                      <>
+                        <img
+                          src={proofUrl}
+                          alt={`${meta.title} portal proof`}
+                          className="w-full h-full object-cover object-top"
+                        />
+                        <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card/95 border border-line text-[10px] font-semibold text-fg shadow-xs group-hover:bg-accent group-hover:text-on-accent group-hover:border-accent transition-colors">
+                          <ZoomIn className="w-3 h-3" />
+                          View Full Proof
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[11px] text-fg-muted px-2 text-center">
+                        {meta.key === 'fc' ? 'OMS-synced channel' : 'No screenshot yet'}
                       </span>
                     )}
                   </div>
+                </button>
 
-                  {/* Compact Clickable CPT Table */}
-                  {cptByChannel[meta.key].length > 0 && (
-                    <div className="rounded-lg border border-line overflow-hidden text-[11px] font-mono-num">
-                      <div className="grid grid-cols-[minmax(0,1.45fr)_repeat(4,minmax(0,0.7fr))] px-1.5 py-0.5 bg-subtle text-[11px] font-sans font-semibold text-fg-muted border-b border-line">
-                        <span>CPT</span>
-                        <span className="text-right">N</span>
-                        <span className="text-right">D</span>
-                        <span className="text-right">C</span>
-                        <span className="text-right">Tot</span>
-                      </div>
-                      <div className="divide-y divide-line">
-                        {cptByChannel[meta.key].map((r) => (
-                          <div
-                            key={r.key}
-                            className={`grid grid-cols-[minmax(0,1.45fr)_repeat(4,minmax(0,0.7fr))] px-1.5 py-0.5 items-center ${
-                              r.alert ? 'bg-danger-soft text-danger font-bold' : 'text-fg-2'
-                            }`}
-                          >
-                            <span className="font-sans truncate pr-1">{r.label.replace('Before 2 PM', '<2 PM').replace('After 6 PM', '>6 PM')}</span>
-                            <button
-                              type="button"
-                              disabled={r.newCnt === 0}
-                              onClick={() => r.newCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'New', orders: r.newOrders })}
-                              className={`text-right ${r.newCnt > 0 ? 'underline font-bold cursor-pointer hover:opacity-75' : 'cursor-default opacity-55'}`}
-                            >
-                              {r.newCnt}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={r.doneCnt === 0}
-                              onClick={() => r.doneCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'Done', orders: r.doneOrders })}
-                              className={`text-right text-fg-muted font-normal ${r.doneCnt > 0 ? 'hover:underline cursor-pointer' : 'cursor-default opacity-55'}`}
-                            >
-                              {r.doneCnt}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={r.cancelCnt === 0}
-                              onClick={() => r.cancelCnt > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'Cancelled', orders: r.cancelOrders })}
-                              className={`text-right text-warning font-normal ${r.cancelCnt > 0 ? 'underline cursor-pointer hover:opacity-75' : 'cursor-default opacity-55'}`}
-                            >
-                              {r.cancelCnt}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={r.total === 0}
-                              onClick={() => r.total > 0 && setCptModal({ channelTitle: meta.title, cptLabel: r.label, kind: 'All', orders: r.allOrders })}
-                              className={`text-right font-semibold ${r.total > 0 ? 'hover:underline cursor-pointer' : 'cursor-default'}`}
-                            >
-                              {r.total}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Uniform 1-line Portal Status Pill (keeps all 4 cards equal height; proofs live in wide strip below) */}
-                  {meta.key === 'flex' && (() => {
-                    const fl = portalAudit?.portals?.flex;
-                    if (!fl || fl.status !== 'ok') {
-                      return (
-                        <div className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-fg-muted flex items-center justify-between gap-1.5">
-                          <span className="truncate">Portal: pending</span>
-                        </div>
-                      );
-                    }
-                    const newCnt = fl.new_orders ?? 0;
-                    const asgCnt = fl.assigned_picklist ?? 0;
-                    const isAlert = newCnt > 0 || asgCnt > 0;
-                    return (
+                {/* 3. Today's Portal Truth */}
+                <div className="min-w-0 space-y-1.5">
+                  <div className="text-[11px] font-bold text-fg-2">
+                    Today&apos;s Portal Truth
+                  </div>
+                  <div
+                    className={`grid gap-1.5 ${
+                      truthCells.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
+                    }`}
+                  >
+                    {truthCells.map((cell) => (
                       <div
-                        className={`rounded-lg border px-2 py-1 text-[11px] font-mono-num flex items-center justify-between gap-1.5 ${
-                          isAlert
-                            ? 'border-danger/45 bg-danger-soft text-danger font-bold'
-                            : 'border-success/35 bg-success-soft text-success'
+                        key={cell.label}
+                        className={`rounded-lg border px-2 py-1.5 min-w-0 ${
+                          cell.alert
+                            ? 'border-danger/35 bg-danger-soft/50'
+                            : 'border-line bg-subtle/60'
                         }`}
                       >
-                        <span className="font-sans font-semibold truncate">
-                          {isAlert ? `● New ${newCnt} · Asg ${asgCnt}` : '● Portal: 0 due'}
-                        </span>
-                        <span className="text-[11px] opacity-75 shrink-0">
-                          {formatIstTime(fl.updated_at || portalAudit?.updated_at || '')}
-                        </span>
-                      </div>
-                    );
-                  })()}
-
-                  {meta.key === 'df' && (() => {
-                    const df = portalAudit?.portals?.df;
-                    if (!df || df.status !== 'ok') {
-                      return (
-                        <div className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-fg-muted flex items-center justify-between gap-1.5">
-                          <span className="truncate">Portal: paused &gt;4pm</span>
+                        <div className="text-[10.5px] font-medium text-fg-muted truncate">
+                          {cell.label}
                         </div>
-                      );
-                    }
-                    const dueToday = df.due_today ?? 0;
-                    const totalUnship = df.total_unshipped ?? df.unshipped_count ?? 0;
-                    const isAlert = dueToday > 0;
-                    return (
-                      <div
-                        className={`rounded-lg border px-2 py-1 text-[11px] font-mono-num flex items-center justify-between gap-1.5 ${
-                          isAlert
-                            ? 'border-danger/45 bg-danger-soft text-danger font-bold'
-                            : 'border-success/35 bg-success-soft text-success'
-                        }`}
-                      >
-                        <span className="font-sans font-semibold truncate">
-                          ● Today: <b>{dueToday}</b> · All {totalUnship}
-                        </span>
-                        <span className="text-[11px] opacity-75 shrink-0">
-                          {formatIstTime(df.updated_at || portalAudit?.updated_at || '')}
-                        </span>
-                      </div>
-                    );
-                  })()}
-
-                  {meta.key === 'fc' && (
-                    <div className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-fg-muted flex items-center justify-between gap-1.5">
-                      <span className="truncate">OMS only</span>
-                    </div>
-                  )}
-
-                  {meta.key === 'flipkart' && (() => {
-                    const fk = portalAudit?.portals?.flipkart;
-                    if (!fk || fk.status !== 'ok') {
-                      return (
-                        <div className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-fg-muted flex items-center justify-between gap-1.5">
-                          <span className="truncate">Portal: pending</span>
-                        </div>
-                      );
-                    }
-                    const toAcc = fk.to_accept ?? 0;
-                    const toPack = fk.to_pack ?? 0;
-                    const toDisp = fk.to_dispatch ?? 0;
-                    const isAlert = toAcc > 0 || toPack > 0;
-                    return (
-                      <div
-                        className={`rounded-lg border px-2 py-1 text-[11px] font-mono-num flex items-center justify-between gap-1.5 ${
-                          isAlert
-                            ? 'border-danger/45 bg-danger-soft text-danger font-bold'
-                            : 'border-success/35 bg-success-soft text-success'
-                        }`}
-                      >
-                        <span className="font-sans font-semibold truncate">
-                          ● Acc <b>{toAcc}</b> · Pck <b>{toPack}</b> · <span className="font-normal opacity-75">D {toDisp}</span>
-                        </span>
-                        <span className="text-[11px] opacity-75 shrink-0">
-                          {formatIstTime(fk.updated_at || portalAudit?.updated_at || '')}
-                        </span>
-                      </div>
-                    );
-                  })()}
-
-                  {meta.key === 'fc' && (() => {
-                    const fc = portalAudit?.portals?.fc;
-                    if (!fc || fc.status !== 'ok') {
-                      return (
-                        <div className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-fg-muted flex items-center justify-between gap-1.5">
-                          <span className="truncate">Portal: pending</span>
-                        </div>
-                      );
-                    }
-                    const b2c = fc.b2c_count ?? 0;
-                    const b2b = fc.b2b_count ?? 0;
-                    const isAlert = (fc.unshipped_count ?? b2c + b2b) > 0;
-                    return (
-                      <div
-                        className={`rounded-lg border px-2 py-1 text-[11px] font-mono-num flex items-center justify-between gap-1.5 ${
-                          isAlert
-                            ? 'border-danger/45 bg-danger-soft text-danger font-bold'
-                            : 'border-success/35 bg-success-soft text-success'
-                        }`}
-                      >
-                        <span className="font-sans font-semibold truncate">
-                          ● B2C <b>{b2c}</b> · B2B <b>{b2b}</b>
-                        </span>
-                        <span className="text-[11px] opacity-75 shrink-0">
-                          {formatIstTime(fc.updated_at || portalAudit?.updated_at || '')}
-                        </span>
-                      </div>
-                    );
-                  })()}
-
-                  {/* Tight Next / Last / Date Checkboxes */}
-                  <div className="pt-1.5 border-t border-line space-y-0.5 text-[11px]">
-                    <div className="flex items-center gap-1 min-w-0">
-                      <Clock className="w-3 h-3 text-fg-muted shrink-0" />
-                      <span className={`truncate font-medium ${countdown.paused ? 'text-warning' : 'text-fg-2'}`}>
-                        {countdown.text}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1 text-fg-muted min-w-0">
-                      <CheckCircle2 className="w-3 h-3 text-fg-muted shrink-0" />
-                      <span className="truncate font-mono-num" title={liveInfo.lastResultText}>
-                        {liveInfo.lastResultText}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
-                      {(['today', 'tomorrow', 'future'] as const).map((dk) => (
-                        <label
-                          key={dk}
-                          className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-fg-2 touch-manipulation py-0.5"
+                        <div
+                          className={`text-lg font-extrabold font-mono-num leading-tight mt-0.5 ${
+                            cell.alert ? 'text-danger' : 'text-fg'
+                          }`}
                         >
-                          <input
-                            type="checkbox"
-                            disabled={busyAction !== null}
-                            checked={chCfg.dates[dk]}
-                            onChange={(e) => {
-                              const nextChannels = {
-                                ...config.channels,
-                                [meta.key]: {
-                                  ...chCfg,
-                                  dates: { ...chCfg.dates, [dk]: e.target.checked },
-                                },
-                              };
-                              persistConfig({ ...config, channels: nextChannels }, undefined, { changedChannel: meta.key });
-                            }}
-                            className="w-3.5 h-3.5 accent-blue-600"
-                          />
-                          <span>{dk === 'today' ? 'Today' : dk === 'tomorrow' ? 'Tmr' : 'Fut'}</span>
-                        </label>
-                      ))}
+                          {cell.value}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {meta.key === 'flex' && (
+                    <div className="text-[11px] font-mono-num text-fg-muted">
+                      Today&apos;s Total: <b className="text-fg">{flexTotal}</b>
                     </div>
-                    {chCfg.dates.future && (
-                      <input
-                        type="date"
-                        disabled={busyAction !== null}
-                        value={chCfg.dates.future_date || ''}
-                        onChange={(e) => {
-                          const nextChannels = {
-                            ...config.channels,
-                            [meta.key]: {
-                              ...chCfg,
-                              dates: { ...chCfg.dates, future_date: e.target.value },
-                            },
-                          };
-                          persistConfig({ ...config, channels: nextChannels });
-                        }}
-                        className="w-full text-base sm:text-[11px] font-mono-num rounded border border-line bg-subtle px-2 py-0.5 text-fg-2"
-                      />
-                    )}
+                  )}
+                </div>
+
+                {/* 4. Process Timeline */}
+                <div className="min-w-0 space-y-2 text-[11px]">
+                  <div className="text-[11px] font-bold text-fg-2">Process Timeline</div>
+                  <div className="flex items-start gap-1.5 text-fg-2 min-w-0">
+                    <Clock className="w-3.5 h-3.5 text-fg-muted shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-fg">
+                        {isFailed ? 'Last Failed:' : 'Last processed:'}
+                      </div>
+                      <div
+                        className="font-mono-num text-fg-muted truncate"
+                        title={lastProcessedText}
+                      >
+                        {lastProcessedText}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-1.5 text-fg-2 min-w-0">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-fg-muted shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-fg">Next Run:</div>
+                      <div
+                        className={`font-mono-num truncate ${
+                          countdown.paused ? 'text-warning' : 'text-fg-muted'
+                        }`}
+                      >
+                        {countdown.text}
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                {/* Side-by-side compact action buttons */}
-                <div className="space-y-1 pt-0.5">
-                  {liveInfo.activeJob && (
-                    <div className="rounded-lg bg-accent-soft border border-accent/35 px-2 py-1 text-[11px] text-accent-text flex items-center justify-between gap-1.5">
-                      <span className="truncate">
-                        {liveInfo.activeRun?.current_step || `${liveInfo.stateLabel}...`}
-                      </span>
-                      {liveInfo.clickRun && (
-                        <button
-                          type="button"
-                          onClick={() => setSelectedOpsRunId(liveInfo.clickRun!.id)}
-                          className="underline font-bold shrink-0 cursor-pointer"
-                        >
-                          View
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={isChBusy}
-                      onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
-                      className={`flex-1 min-h-[36px] rounded-lg px-2 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-50 transition-colors truncate touch-manipulation ${meta.btnCls}`}
-                    >
-                      {liveInfo.activeJob
-                        ? liveInfo.stateLabel
-                        : busyAction === procBusyKey
-                        ? 'Queuing...'
-                        : `Process ${meta.short}`}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isChBusy}
-                      onClick={() =>
-                        callOrderApi(`${procBusyKey}_dry`, {
-                          action: 'oms_process',
-                          channel: meta.key,
-                          dates: chCfg.dates,
-                          dry_run: true,
-                        })
-                      }
-                      title={`Dry-Run (${meta.short})`}
-                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-line bg-subtle hover:bg-subtle disabled:opacity-50 text-[11px] font-semibold text-fg-2 cursor-pointer shrink-0 touch-manipulation"
-                    >
-                      Dry
-                    </button>
-                  </div>
+                {/* 5. Actions */}
+                <div className="flex flex-col gap-1.5 min-w-0">
+                  <div className="text-[11px] font-bold text-fg-2 hidden lg:block">Actions</div>
+                  <button
+                    type="button"
+                    disabled={isChBusy}
+                    onClick={() => setPendingConfirm({ kind: 'process_ch', channel: meta.key })}
+                    className={`w-full min-h-[34px] rounded-lg px-2.5 py-1.5 text-[11.5px] font-bold cursor-pointer disabled:opacity-50 transition-colors truncate touch-manipulation ${
+                      isFailed
+                        ? 'bg-pink-600 hover:bg-pink-700 text-white'
+                        : meta.btnCls
+                    }`}
+                  >
+                    {liveInfo.activeJob
+                      ? liveInfo.stateLabel
+                      : busyAction === procBusyKey
+                      ? 'Queuing...'
+                      : isFailed
+                      ? 'Retry Processing Today'
+                      : 'Process Today'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isChBusy}
+                    onClick={() =>
+                      callOrderApi(`${procBusyKey}_dry`, {
+                        action: 'oms_process',
+                        channel: meta.key,
+                        dates: { today: true, tomorrow: false, future: false, future_date: '' },
+                        dry_run: true,
+                      })
+                    }
+                    className="w-full min-h-[32px] px-2.5 py-1 rounded-lg border border-line bg-subtle hover:bg-card disabled:opacity-50 text-[11.5px] font-semibold text-fg-2 cursor-pointer transition-colors touch-manipulation"
+                  >
+                    Dry Run
+                  </button>
                 </div>
               </div>
             );
           })}
         </div>
-
-        {/* Option A: Wide 3-column Portal Verification Proofs Strip (readable without zooming; click to zoom) */}
-        {(proofUrls.flex || proofUrls.df || proofUrls.flipkart || proofUrls.fc) && (
-          <div className="rounded-xl border border-line bg-card p-2.5 shadow-2xs space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-              <span className="text-[11px] font-bold text-fg uppercase tracking-wide">
-                Portal Verification Proofs{' '}
-                <span className="font-normal normal-case text-fg-muted">· click any shot to zoom</span>
-              </span>
-              {portalAudit?.updated_at && (
-                <span className="text-[11px] font-mono-num text-fg-muted">
-                  Last audit {formatIstTime(portalAudit.updated_at)} IST
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 items-stretch">
-              {([
-                {
-                  ch: 'flex' as const,
-                  title: 'Flex · Your orders for today',
-                  badge: (portalAudit?.portals?.flex?.new_orders ?? 0) + (portalAudit?.portals?.flex?.assigned_picklist ?? 0) > 0
-                    ? `${portalAudit?.portals?.flex?.new_orders ?? 0} new · ${portalAudit?.portals?.flex?.assigned_picklist ?? 0} asg`
-                    : '0 due',
-                  alert: (portalAudit?.portals?.flex?.new_orders ?? 0) + (portalAudit?.portals?.flex?.assigned_picklist ?? 0) > 0,
-                  ts: portalAudit?.portals?.flex?.proof_updated_at || portalAudit?.updated_at || '',
-                },
-                {
-                  ch: 'df' as const,
-                  title: 'DF · Today filter bar',
-                  badge: `${portalAudit?.portals?.df?.due_today ?? 0} new today`,
-                  alert: (portalAudit?.portals?.df?.due_today ?? 0) > 0,
-                  ts: portalAudit?.portals?.df?.proof_updated_at || portalAudit?.updated_at || '',
-                },
-                {
-                  ch: 'flipkart' as const,
-                  title: 'Flipkart · Forward tiles',
-                  badge: `Acc ${portalAudit?.portals?.flipkart?.to_accept ?? 0} · Pack ${portalAudit?.portals?.flipkart?.to_pack ?? 0}`,
-                  alert: (portalAudit?.portals?.flipkart?.to_accept ?? 0) + (portalAudit?.portals?.flipkart?.to_pack ?? 0) > 0,
-                  ts: portalAudit?.portals?.flipkart?.proof_updated_at || portalAudit?.updated_at || '',
-                },
-                {
-                  ch: 'fc' as const,
-                  title: 'FirstCry · Pending Orders',
-                  badge: `B2C ${portalAudit?.portals?.fc?.b2c_count ?? 0} · B2B ${portalAudit?.portals?.fc?.b2b_count ?? 0}`,
-                  alert: (portalAudit?.portals?.fc?.unshipped_count ?? 0) > 0,
-                  ts: portalAudit?.portals?.fc?.proof_updated_at || portalAudit?.updated_at || '',
-                },
-              ]).map((card) => (
-                <button
-                  key={card.ch}
-                  type="button"
-                  disabled={!proofUrls[card.ch]}
-                  onClick={() =>
-                    proofUrls[card.ch] &&
-                    setProofModal({
-                      ch: card.ch,
-                      title: card.title,
-                      ts: card.ts,
-                      url: proofUrls[card.ch],
-                    })
-                  }
-                  className="rounded-lg border border-line bg-subtle overflow-hidden hover:opacity-95 transition-opacity cursor-pointer disabled:cursor-default text-left flex flex-col justify-between"
-                >
-                  <div className="flex items-center justify-between gap-1.5 px-2 py-1 border-b border-line bg-subtle text-[11px]">
-                    <span className="font-semibold text-fg truncate">{card.title}</span>
-                    <span
-                      className={`font-mono-num font-bold shrink-0 ${
-                        card.alert ? 'text-danger' : 'text-success'
-                      }`}
-                    >
-                      {card.badge}
-                    </span>
-                  </div>
-                  <div className="bg-card p-1 flex-1 flex items-center justify-center min-h-[96px]">
-                    {proofUrls[card.ch] ? (
-                      <img
-                        src={proofUrls[card.ch]}
-                        alt={card.title}
-                        className="w-full h-auto max-h-28 object-contain block"
-                      />
-                    ) : (
-                      <span className="text-[11px] text-fg-muted">No screenshot yet</span>
-                    )}
-                  </div>
-                  <div className="px-2 py-0.5 text-[11px] font-mono-num text-fg-muted border-t border-line bg-subtle/70 text-right">
-                    {card.ts ? `${formatIstTime(card.ts)} IST` : '—'}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
       </section>
         </div>
         {/* RIGHT: ULTRA-COMPACT SYNC & WORKERS RAIL (responsive horizontal bar on mobile) */}
@@ -1957,7 +1707,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}
-              onClick={() => callOrderApi('portal_audit', { action: 'portal_audit', channels: ['flex', 'df', 'flipkart', 'fc'] })}
+              onClick={() => callOrderApi('portal_audit', { action: 'portal_audit', channels: ['flex', 'df', 'flipkart'] })}
               className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-success-soft hover:bg-success-soft border border-success/35 text-[11px] font-semibold text-success cursor-pointer disabled:opacity-50 touch-manipulation"
             >
               <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'portal_audit' ? 'animate-spin' : ''}`} />
@@ -1991,164 +1741,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             </button>
           </div>
         </aside>
-
-        {/* 3. STEP 1 — SELLER FLEX PICKLIST CARD (moved under Sync & Workers) */}
-        <section className="bg-card rounded-xl border border-line border-l-4 border-l-orange-500 p-2.5 shadow-2xs space-y-2 min-w-0">
-          <div className="flex items-start justify-between gap-1.5">
-            <div className="min-w-0">
-              <h2 className="text-[11px] font-bold text-fg uppercase tracking-wide flex flex-wrap items-center gap-1">
-                <Truck className="w-3.5 h-3.5 text-accent-text shrink-0" />
-                <span>Step 1 · Flex Picklist</span>
-                <span className="px-1.5 py-0.5 rounded-full bg-accent-soft text-accent-text text-[11px] font-bold normal-case font-mono-num">
-                  {sfTotal} ready
-                </span>
-              </h2>
-              <p className="text-[11px] text-fg-muted mt-0.5 truncate">
-                {formatRelativeAge(sfUpdatedIso, nowTickMs)}
-                {sfUpdatedIso ? ` (${formatIstTime(sfUpdatedIso)})` : ''}
-              </p>
-            </div>
-            {activeSfJob && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-accent-soft text-accent-text border border-accent/35 text-[11px] font-semibold shrink-0">
-                <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                {activeSfJob.status === 'running' ? 'Run' : 'Q'}
-              </span>
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-line bg-subtle cursor-pointer select-none text-[11px] font-semibold">
-              <span className="inline-flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={config.sellerflex_dates.today}
-                  onChange={(e) => {
-                    const next = {
-                      ...config,
-                      sellerflex_dates: { ...config.sellerflex_dates, today: e.target.checked },
-                    };
-                    persistConfig(next, undefined, { datesOnly: true });
-                  }}
-                  className="w-3.5 h-3.5 accent-orange-600"
-                />
-                Today
-              </span>
-              <span className="px-1.5 py-0.5 rounded bg-success-soft text-success text-[11px] font-mono-num">
-                {sfToday} ord
-              </span>
-            </label>
-
-            <label className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-line bg-subtle cursor-pointer select-none text-[11px] font-semibold">
-              <span className="inline-flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={config.sellerflex_dates.tomorrow}
-                  onChange={(e) => {
-                    const next = {
-                      ...config,
-                      sellerflex_dates: { ...config.sellerflex_dates, tomorrow: e.target.checked },
-                    };
-                    persistConfig(next, undefined, { datesOnly: true });
-                  }}
-                  className="w-3.5 h-3.5 accent-orange-600"
-                />
-                Tomorrow
-              </span>
-              <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-text text-[11px] font-mono-num">
-                {sfTomorrow} ord
-              </span>
-            </label>
-
-            <div className="rounded-lg border border-line bg-subtle px-2 py-1 space-y-1">
-              <label className="flex items-center justify-between gap-1.5 cursor-pointer select-none text-[11px] font-semibold">
-                <span className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={config.sellerflex_dates.future}
-                    onChange={(e) => {
-                      const next = {
-                        ...config,
-                        sellerflex_dates: { ...config.sellerflex_dates, future: e.target.checked },
-                      };
-                      persistConfig(next, undefined, { datesOnly: true });
-                    }}
-                    className="w-3.5 h-3.5 accent-orange-600"
-                  />
-                  Future
-                </span>
-                <span className="px-1.5 py-0.5 rounded bg-info-soft text-info text-[11px] font-mono-num">
-                  {sfFuture} ord
-                </span>
-              </label>
-              <input
-                type="date"
-                value={config.sellerflex_dates.future_date || ''}
-                onChange={(e) => {
-                  const next = {
-                    ...config,
-                    sellerflex_dates: { ...config.sellerflex_dates, future_date: e.target.value },
-                  };
-                  persistConfig(next, undefined, { datesOnly: true });
-                }}
-                title="Optional specific future date (leave blank for all ready future dates)"
-                className="w-full text-[11px] font-mono-num rounded border border-line bg-card px-1.5 py-0.5 text-fg-2"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5 pt-0.5">
-            <button
-              type="button"
-              disabled={busyAction !== null || !canDispatch || activeSfJob !== null}
-              onClick={triggerSyncFlexPanel}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg border border-accent/45 bg-accent-soft hover:bg-accent-soft disabled:opacity-50 text-accent-text text-[11px] font-bold cursor-pointer transition-colors"
-            >
-              <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'sellerflex_inspect' ? 'animate-spin' : ''}`} />
-              <span className="truncate">{busyAction === 'sellerflex_inspect' ? 'Syncing Flex...' : 'Dry Run (Counts)'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={
-                busyAction !== null ||
-                !canDispatch ||
-                activeSfJob !== null ||
-                (!config.sellerflex_dates.today &&
-                  !config.sellerflex_dates.tomorrow &&
-                  !config.sellerflex_dates.future)
-              }
-              onClick={() => setPendingConfirm({ kind: 'activate_sf' })}
-              className="w-full min-h-[36px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-accent hover:bg-accent/90 disabled:opacity-50 text-on-accent text-[11px] font-bold shadow-xs cursor-pointer transition-colors"
-            >
-              <Play className="w-3 h-3 shrink-0" />
-              <span className="truncate">
-                {busyAction === 'sellerflex_activate'
-                  ? 'Activating...'
-                  : `Activate${sfCheckedCount > 0 ? ` (${sfCheckedCount} ord)` : ' Picklist'}`}
-              </span>
-            </button>
-            <button
-              type="button"
-              disabled={
-                busyAction !== null ||
-                !canDispatch ||
-                activeSfJob !== null ||
-                (!config.sellerflex_dates.today &&
-                  !config.sellerflex_dates.tomorrow &&
-                  !config.sellerflex_dates.future)
-              }
-              onClick={() => setPendingConfirm({ kind: 'activate_chain' })}
-              className="w-full min-h-[36px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-warning hover:bg-amber-700 disabled:opacity-50 text-on-accent text-[11px] font-bold shadow-xs cursor-pointer transition-colors"
-              title="Runs Seller Flex Activate → waits for OMSGuru → processes & saves PDFs (auto-retries up to 90m)"
-            >
-              <Play className="w-3 h-3 shrink-0" />
-              <span className="truncate">
-                {busyAction === 'flex_chain'
-                  ? 'Queueing...'
-                  : `Activate & Process${sfCheckedCount > 0 ? ` (${sfCheckedCount})` : ''}`}
-              </span>
-            </button>
-          </div>
-        </section>
         </div>
       </div>
 
@@ -2177,7 +1769,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         busyId={busyAttentionId}
         onAction={handleAttentionAction}
         onRelogin={(target) => onOpenPhoneLogin(target)}
-        onFcDecision={handleFcDecision}
       />
 
       {/* 5. COLLAPSED-BY-DEFAULT SCHEDULE EDITOR */}
