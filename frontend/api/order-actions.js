@@ -767,7 +767,7 @@ export default async function handler(req, res) {
       }
       const buf = Buffer.from(await imgResp.arrayBuffer());
       res.setHeader('Content-Type', 'image/jpeg');
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'private, max-age=300');
       return res.status(200).send(buf);
     }
     const wantPrintQueue = req.query?.print_queue === '1' || reqUrl.includes('print_queue=1');

@@ -19,6 +19,9 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey)
   : null;
 
+const OMS_ORDER_LIST_COLS =
+  'brand,buyer_city,buyer_state,category_name,cgst_amount,channel_name,channel_order_id,channel_sku_raw,channel_sub_order_id,cost_of_goods,igst_amount,invoice_date,invoice_number,listing_sku_code,order_date,order_status,order_type,pack_qty,product_name,product_sku_code,qty,return_reason,return_sub_reason,sgst_amount,shipment_tracker,shipping_company,sla_date,synced_at,total,total_channel_fees';
+
 export async function fetchOrdersFromSupabase(days = 62): Promise<OmsOrder[]> {
   if (!supabase) return [];
   const since = new Date(Date.now() - days * 86400 * 1000).toISOString();
@@ -30,14 +33,14 @@ export async function fetchOrdersFromSupabase(days = 62): Promise<OmsOrder[]> {
     const to = from + pageSize - 1;
     const { data, error } = await supabase
       .from('oms_orders')
-      .select('*')
+      .select(OMS_ORDER_LIST_COLS)
       .gte('order_date', since)
       .order('order_date', { ascending: false })
       .order('channel_sub_order_id', { ascending: true })
       .range(from, to);
 
     if (error) throw error;
-    const chunk = (data as OmsOrder[]) || [];
+    const chunk = (data as unknown as OmsOrder[]) || [];
     for (const row of chunk) {
       if (row?.channel_sub_order_id) {
         byId.set(row.channel_sub_order_id, row);

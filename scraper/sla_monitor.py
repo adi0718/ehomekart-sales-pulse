@@ -520,7 +520,7 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
         "urgent_count": len(urgent_10m),
         "warning_count": len(warn_15m),
         "orders": items[:250],
-        "recent_orders": recent_items[:400],
+        "recent_orders": [{k: v for k, v in r.items() if k != "portal_url"} for r in recent_items[:120]],
     }
 
     try:
