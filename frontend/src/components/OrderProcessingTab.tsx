@@ -327,6 +327,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         unshipped_count?: number;
         note?: string;
       };
+      fc?: {
+        status?: string;
+        updated_at?: string;
+        proof_updated_at?: string;
+        pending?: number;
+        b2b?: number;
+        total?: number;
+        unshipped_count?: number;
+        note?: string;
+      };
     };
   } | null>(null);
   const [realtimeStatus, setRealtimeStatus] = useState<string>('SUBSCRIBED');
@@ -373,10 +383,11 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   useEffect(() => {
     if (isDemoMode || !session?.access_token || !portalAudit?.portals) return;
     let cancelled = false;
-    const targets: Array<{ ch: 'flex' | 'df' | 'flipkart'; ts?: string }> = [
+    const targets: Array<{ ch: 'flex' | 'df' | 'flipkart' | 'fc'; ts?: string }> = [
       { ch: 'flex', ts: portalAudit.portals.flex?.proof_updated_at },
       { ch: 'df', ts: portalAudit.portals.df?.proof_updated_at },
       { ch: 'flipkart', ts: portalAudit.portals.flipkart?.proof_updated_at },
+      { ch: 'fc', ts: portalAudit.portals.fc?.proof_updated_at || portalAudit.portals.fc?.updated_at },
     ];
     for (const t of targets) {
       if (!t.ts) continue;
@@ -1375,8 +1386,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             const fl = portalAudit?.portals?.flex;
             const df = portalAudit?.portals?.df;
             const fk = portalAudit?.portals?.flipkart;
+            const fc = portalAudit?.portals?.fc;
 
-            const proofUrl = meta.key === 'fc' ? '' : proofUrls[meta.key] || '';
+            const proofUrl = proofUrls[meta.key] || '';
             const proofTs =
               meta.key === 'flex'
                 ? fl?.proof_updated_at || fl?.updated_at || portalAudit?.updated_at || ''
@@ -1384,6 +1396,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 ? df?.proof_updated_at || df?.updated_at || portalAudit?.updated_at || ''
                 : meta.key === 'flipkart'
                 ? fk?.proof_updated_at || fk?.updated_at || portalAudit?.updated_at || ''
+                : meta.key === 'fc'
+                ? fc?.proof_updated_at || fc?.updated_at || portalAudit?.updated_at || ''
                 : '';
 
             const truthCells: { label: string; value: number; alert?: boolean }[] =
@@ -1487,7 +1501,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                       </>
                     ) : (
                       <span className="text-[11px] text-fg-muted px-2 text-center">
-                        {meta.key === 'fc' ? 'OMS-synced channel' : 'No screenshot yet'}
+                        No screenshot yet
                       </span>
                     )}
                   </div>
