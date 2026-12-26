@@ -1855,6 +1855,40 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               <Smartphone className="w-3 h-3 shrink-0" />
               <span className="truncate">Re-Login</span>
             </button>
+            <button
+              type="button"
+              disabled={busyAction !== null || !canDispatch}
+              onClick={() => callOrderApi('health_check', { action: 'health_check' })}
+              className="w-full min-h-[32px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-subtle hover:bg-card border border-line text-[11px] font-semibold text-fg-2 cursor-pointer disabled:opacity-50 touch-manipulation"
+              title="Fast zero-browser check: 8 lanes, locks, free RAM, Google Drive"
+            >
+              <Server className={`w-3 h-3 shrink-0 ${busyAction === 'health_check' ? 'animate-pulse' : ''}`} />
+              <span className="truncate">Health Check</span>
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null || !canDispatch}
+              onClick={() => callOrderApi('clear_locks', { action: 'clear_locks' })}
+              className="w-full min-h-[32px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-subtle hover:bg-card border border-line text-[11px] font-semibold text-fg-2 cursor-pointer disabled:opacity-50 touch-manipulation"
+              title="Remove stale unlocked .lock files (never breaks active jobs)"
+            >
+              <ShieldCheck className="w-3 h-3 shrink-0" />
+              <span className="truncate">Clear Locks</span>
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null || !canDispatch}
+              onClick={() => {
+                if (window.confirm('Restart all 8 worker lanes on office-pc now? (No UAC / PowerShell needed.)')) {
+                  callOrderApi('restart_workers', { action: 'restart_workers' });
+                }
+              }}
+              className="w-full min-h-[32px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-warning-soft hover:bg-warning-soft border border-warning/35 text-[11px] font-semibold text-warning cursor-pointer disabled:opacity-50 touch-manipulation"
+              title="Remote zero-UAC restart of all 8 lanes via restart_ops_worker_now.ps1"
+            >
+              <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'restart_workers' ? 'animate-spin' : ''}`} />
+              <span className="truncate">Restart Workers</span>
+            </button>
           </div>
 
           {(() => {

@@ -95,7 +95,7 @@ def classify_job_lane(job: dict[str, Any]) -> str:
         if channel in ("firstcry", "fc"):
             return "sync_firstcry"
         return "sync_oms"
-    if jtype == "scan" and channel in ("worker_reload", "", "oms", "omsguru"):
+    if jtype == "scan" and channel in ("worker_reload", "health_check", "clear_locks", "", "oms", "omsguru"):
         return "sync_oms"
     if jtype == "ads":
         return "background"
@@ -652,18 +652,45 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
     params_fast = job.get("params") if isinstance(job.get("params"), dict) else {}
 
     # Fast-path for local Print Queue filesystem actions & platform fallback (zero Chrome launch)
-    # Fast-path for remote zero-UAC worker self-reload (triggered from app or Supabase)
+    # Fast-path for remote zero-UAC 8-lane worker restart (inherits elevation on office-pc)
     if jtype_fast == "scan" and jch_fast == "worker_reload":
         global _RELOAD_REQUESTED, _RELOAD_REASON
         now_done = _now_iso()
         run_id = _create_run_row(client, job, host)
+        restart_ps1 = Path(r"C:\ehomekart-runner\restart_ops_worker_now.ps1")
+        spawn_note = "self-reload fallback"
+        spawned_ps1 = False
+        if os.name == "nt" and restart_ps1.is_file():
+            try:
+                creationflags = (
+                    getattr(subprocess, "DETACHED_PROCESS", 0)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    | _SUBPROC_NO_WINDOW
+                )
+                subprocess.Popen(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(restart_ps1),
+                    ],
+                    cwd=str(restart_ps1.parent),
+                    close_fds=True,
+                    creationflags=creationflags,
+                )
+                spawned_ps1 = True
+                spawn_note = f"spawned {restart_ps1.name} (all 8 lanes, zero-UAC)"
+            except Exception as _sp_exc:
+                spawn_note = f"ps1 spawn failed ({_sp_exc}); falling back to self-reload"
         if run_id is not None:
             _update_run_row(
                 client,
                 run_id,
                 {
                     "status": "ok",
-                    "current_step": "reloading worker",
+                    "current_step": spawn_note[:140],
                     "error_summary": "",
                     "finished_at": now_done,
                     "heartbeat_at": now_done,
@@ -673,10 +700,150 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             client.table("ops_jobs").update({"status": "ok", "finished_at": now_done}).eq("id", job_id).execute()
         except Exception:
             pass
-        _RELOAD_REASON = f"remote worker_reload job #{job_id}"
-        _RELOAD_REQUESTED = True
+        if not spawned_ps1:
+            _RELOAD_REASON = f"remote worker_reload job #{job_id}"
+            _RELOAD_REQUESTED = True
         with _LOG_LOCK:
-            print(f"[ops_worker:{host}] Remote reload requested via job #{job_id}; restarting cleanly when idle.", flush=True)
+            print(f"[ops_worker:{host}] Remote restart job #{job_id}: {spawn_note}", flush=True)
+        return
+
+    # Fast-path: zero-browser Health Check (heartbeats, locks, RAM, Google Drive TO_PRINT)
+    if jtype_fast == "scan" and jch_fast == "health_check":
+        now_done = _now_iso()
+        run_id = _create_run_row(client, job, host)
+        ram_free_mb = 0.0
+        ram_total_mb = 0.0
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                class _MEMSTAT(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", ctypes.c_ulong),
+                        ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                    ]
+
+                ms = _MEMSTAT()
+                ms.dwLength = ctypes.sizeof(_MEMSTAT)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                    ram_free_mb = round(ms.ullAvailPhys / (1024 * 1024), 1)
+                    ram_total_mb = round(ms.ullTotalPhys / (1024 * 1024), 1)
+            except Exception:
+                pass
+        busy_portals = probe_busy_portal_locks()
+        active_slots = probe_active_browser_slots()
+        drive_ok = False
+        try:
+            from print_queue import DAILY_SLIPS_ROOT
+            drive_ok = DAILY_SLIPS_ROOT.exists() and DAILY_SLIPS_ROOT.is_dir()
+        except Exception:
+            drive_ok = False
+        online_lanes = 0
+        try:
+            wk_rows = client.table("ops_workers").select("host,status,last_heartbeat_at").execute().data or []
+            now_dt = datetime.now(timezone.utc)
+            for w in wk_rows:
+                hb_s = w.get("last_heartbeat_at")
+                if not hb_s or w.get("status") == "offline":
+                    continue
+                hb_dt = datetime.fromisoformat(str(hb_s).replace("Z", "+00:00"))
+                if (now_dt - hb_dt).total_seconds() <= 120:
+                    online_lanes += 1
+        except Exception:
+            pass
+        summary_msg = (
+            f"lanes={online_lanes}/8 online | RAM={ram_free_mb:.0f}/{ram_total_mb:.0f} MB free | "
+            f"slots={len(active_slots)}/2 busy | portals_locked={','.join(busy_portals) or 'none'} | "
+            f"drive={'OK' if drive_ok else 'UNREACHABLE'}"
+        )
+        hc_payload = {
+            "online_lanes": online_lanes,
+            "ram_free_mb": ram_free_mb,
+            "ram_total_mb": ram_total_mb,
+            "busy_portals": busy_portals,
+            "active_browser_slots": active_slots,
+            "drive_ok": drive_ok,
+            "summary": summary_msg,
+            "steps": [
+                {"step": "claimed by worker", "ts": now_done},
+                {"step": summary_msg, "ts": now_done},
+            ],
+        }
+        final_st = "ok" if (drive_ok and online_lanes >= 1) else "partial"
+        if run_id is not None:
+            _update_run_row(
+                client,
+                run_id,
+                {
+                    "status": final_st,
+                    "current_step": summary_msg[:140],
+                    "error_summary": "" if drive_ok else "Google Drive TO_PRINT root unreachable",
+                    "progress_json": hc_payload,
+                    "finished_at": now_done,
+                    "heartbeat_at": now_done,
+                },
+            )
+        try:
+            client.table("ops_jobs").update({"status": final_st, "finished_at": now_done}).eq("id", job_id).execute()
+        except Exception:
+            pass
+        with _LOG_LOCK:
+            print(f"[ops_worker:{host}] health_check #{job_id}: {summary_msg}", flush=True)
+        return
+
+    # Fast-path: zero-browser safe Clear Locks (removes stale unlocked .lock files only)
+    if jtype_fast == "scan" and jch_fast == "clear_locks":
+        now_done = _now_iso()
+        run_id = _create_run_row(client, job, host)
+        from traffic_controller import FileLock, get_locks_dir
+        ldir = get_locks_dir()
+        cleared: list[str] = []
+        still_held: list[str] = []
+        if ldir.exists():
+            for lf in sorted(ldir.glob("*.lock")):
+                if FileLock.is_busy(lf):
+                    still_held.append(lf.name)
+                else:
+                    try:
+                        lf.unlink(missing_ok=True)
+                        cleared.append(lf.name)
+                    except OSError:
+                        still_held.append(lf.name)
+        msg = f"cleared={len(cleared)} ({','.join(cleared) or 'none'}) | held={','.join(still_held) or 'none'}"
+        if run_id is not None:
+            _update_run_row(
+                client,
+                run_id,
+                {
+                    "status": "ok",
+                    "current_step": msg[:140],
+                    "error_summary": "",
+                    "progress_json": {
+                        "cleared": cleared,
+                        "still_held": still_held,
+                        "summary": msg,
+                        "steps": [
+                            {"step": "claimed by worker", "ts": now_done},
+                            {"step": msg, "ts": now_done},
+                        ],
+                    },
+                    "finished_at": now_done,
+                    "heartbeat_at": now_done,
+                },
+            )
+        try:
+            client.table("ops_jobs").update({"status": "ok", "finished_at": now_done}).eq("id", job_id).execute()
+        except Exception:
+            pass
+        with _LOG_LOCK:
+            print(f"[ops_worker:{host}] clear_locks #{job_id}: {msg}", flush=True)
         return
 
     if jtype_fast == "scan" and jch_fast == "portal_audit":

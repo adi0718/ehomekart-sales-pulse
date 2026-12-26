@@ -1457,6 +1457,41 @@ export default async function handler(req, res) {
     });
   }
 
+  if (action === 'health_check' || action === 'clear_locks' || action === 'restart_workers') {
+    if (!useQueue) {
+      return res.status(400).json({ error: 'QUEUE_REQUIRED', message: `${action} requires the local worker queue.` });
+    }
+    const chMap = {
+      health_check: 'health_check',
+      clear_locks: 'clear_locks',
+      restart_workers: 'worker_reload',
+    };
+    const labelMap = {
+      health_check: 'Health Check',
+      clear_locks: 'Clear Locks',
+      restart_workers: 'Restart All 8 Workers',
+    };
+    const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+      type: 'scan',
+      channel: chMap[action],
+      params: {},
+      priority: 95,
+      requested_by: auth.email,
+    });
+    return res.status(200).json({
+      ok: true,
+      mode: 'queue',
+      action,
+      jobId: q.job.id,
+      job_id: q.job.id,
+      position: q.position,
+      deduped: q.deduped,
+      onlineWorkers: workerInfo.online.map((w) => w.host),
+      dispatchedAt: new Date().toISOString(),
+      message: `Queued #${q.job.id} (${labelMap[action]}) on office-pc:sync_oms.`,
+    });
+  }
+
   if (action === 'scan_oms') {
     if (useQueue) {
       const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
