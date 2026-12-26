@@ -480,6 +480,9 @@ def send_ntfy_card(
         prio = "max"
     elif eff_level == "alert" and prio == "default":
         prio = "high"
+    elif eff_level in ("routine", "ops", "ads_sales") and prio in ("default", "3", "low", "2"):
+        # Deliver non-critical ops/routine messages silently on ntfy (no sound/vibration).
+        prio = "min"
 
     cfg_topic, server, token = _load_ntfy_config(eff_level)
     topic = (topic_override or cfg_topic).strip()
