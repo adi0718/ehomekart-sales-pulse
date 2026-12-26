@@ -1310,6 +1310,17 @@ export default async function handler(req, res) {
       let jobId = null;
 
       if (useQueue) {
+        let syncJobId = null;
+        if (item.kind === 'portal_oms_mismatch') {
+          const sq = await enqueueOpsJob(supabaseUrl, serviceKey, {
+            type: 'sync',
+            channel: 'oms',
+            params: { days: 1, scan_counts: true },
+            priority: 110,
+            requested_by: auth.email,
+          });
+          syncJobId = sq?.job?.id || null;
+        }
         const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
           type: isPick ? 'pick' : 'process',
           channel: isPick ? 'sellerflex' : ['flex', 'df', 'fc', 'flipkart'].includes(ch) ? ch : 'flex',
@@ -1325,7 +1336,9 @@ export default async function handler(req, res) {
           requested_by: auth.email,
         });
         jobId = q.job.id;
-        dispatchMsg = `Queued retry #${jobId} (${hostSummary}).`;
+        dispatchMsg = syncJobId
+          ? `Queued OMS sync #${syncJobId} + retry #${jobId} (${hostSummary}).`
+          : `Queued retry #${jobId} (${hostSummary}).`;
       } else if (allowEmergencyFallback) {
         const wf = isPick ? 'sellerflex_pick.yml' : 'oms_order_process.yml';
         const inputs = isPick

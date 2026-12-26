@@ -2251,6 +2251,14 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
     return out
 
 
+def is_stale_oms_mismatch(mm: dict[str, Any]) -> bool:
+    """True when a portal shows unprocessed orders while OMSGuru New is still 0 (candidate for 1x OMS resync)."""
+    try:
+        return int(mm.get("platform_unshipped") or 0) > 0 and int(mm.get("oms_new") or 0) == 0
+    except (TypeError, ValueError):
+        return False
+
+
 def run_portal_oms_audit(
     *,
     channels: list[str] | None = None,
@@ -2258,6 +2266,7 @@ def run_portal_oms_audit(
     force_proof: bool = False,
     run_id: int | None = None,
     runner_host: str = "",
+    defer_stale_oms_alert: bool = False,
 ) -> dict[str, Any]:
     """Run independent read-only portal audit across configured channels and upload snapshot."""
     load_office_env()
@@ -2385,8 +2394,17 @@ def run_portal_oms_audit(
                 status="open",
             )
 
+    deferred_stale_chs: list[str] = []
     for mm in mismatches:
         ch = mm["channel"]
+        if defer_stale_oms_alert and is_stale_oms_mismatch(mm):
+            deferred_stale_chs.append(ch)
+            print(
+                f"[portal_truth] deferring alert for {ch.upper()} "
+                f"(portal={mm.get('platform_unshipped')} oms_new=0) pending 1x OMS resync + re-audit",
+                flush=True,
+            )
+            continue
         oid_txt = ", ".join(mm["missing_order_ids"][:5])
         summary = (
             f"PORTAL TRUTH: {ch.upper()} shows {mm['platform_unshipped']} unprocessed order(s) "
@@ -2431,6 +2449,7 @@ def run_portal_oms_audit(
         "portals": portal_results,
         "oms_new": oms_new,
         "mismatches": mismatches,
+        "deferred_stale_channels": deferred_stale_chs,
     }
     step(jr, "uploading audit result")
     heartbeat(jr)

@@ -545,13 +545,66 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         try:
             from portal_oms_audit import run_portal_oms_audit
             chs = params_fast.get("channels") if isinstance(params_fast.get("channels"), list) else None
+            notify_flag = not bool(params_fast.get("no_notify", False))
+            force_proof_flag = bool(params_fast.get("force_proof", False))
+            skip_auto_resync = bool(params_fast.get("auto_resync_done", False)) or bool(params_fast.get("no_auto_resync", False))
             aud_res = run_portal_oms_audit(
                 channels=chs,
-                notify=not bool(params_fast.get("no_notify", False)),
-                force_proof=bool(params_fast.get("force_proof", False)),
+                notify=notify_flag,
+                force_proof=force_proof_flag,
                 run_id=run_id,
                 runner_host=host,
+                defer_stale_oms_alert=not skip_auto_resync,
             )
+            stale_chs = [
+                str(c).strip().lower()
+                for c in (aud_res.get("deferred_stale_channels") or [])
+                if str(c).strip()
+            ]
+            if stale_chs and not skip_auto_resync:
+                ts_rs = _now_iso()
+                with _LOG_LOCK:
+                    print(
+                        f"[ops_worker:{host}] portal_audit #{job_id}: stale OMS New=0 mismatch on {stale_chs}; "
+                        f"running 1x sync_oms.py and re-auditing",
+                        flush=True,
+                    )
+                if run_id is not None:
+                    _update_run_row(
+                        client,
+                        run_id,
+                        {
+                            "current_step": f"resyncing OMS & retrying ({','.join(stale_chs)})",
+                            "heartbeat_at": ts_rs,
+                        },
+                    )
+                _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+                try:
+                    sync_proc = subprocess.run(
+                        [sys.executable, str(SCRAPER_DIR / "sync_oms.py"), "--days", "1", "--scan-counts"],
+                        cwd=str(ROOT_DIR),
+                        timeout=420,
+                        capture_output=True,
+                        text=True,
+                    )
+                    with _LOG_LOCK:
+                        print(
+                            f"[ops_worker:{host}] auto sync_oms finished rc={sync_proc.returncode}",
+                            flush=True,
+                        )
+                except Exception as _sync_exc:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] auto sync_oms error: {_sync_exc}", flush=True)
+                _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+                aud_res = run_portal_oms_audit(
+                    channels=stale_chs,
+                    notify=notify_flag,
+                    force_proof=force_proof_flag,
+                    run_id=run_id,
+                    runner_host=host,
+                    defer_stale_oms_alert=False,
+                )
+                aud_res["auto_resynced_channels"] = stale_chs
             # Immediately rebuild all_orders_cpt.json so CPT Channel Status reflects the fresh portal audit.
             try:
                 from sla_monitor import sync_all_orders_cpt_feed
