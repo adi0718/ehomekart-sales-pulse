@@ -397,8 +397,8 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
 
   return (
     <div className="space-y-2">
-      {/* Compact Live Office PC Worker Strip (hidden on Orders tab where Worker Lanes (8) grid shows it) */}
-      {category !== 'orders' && (
+      {/* Compact Live Office PC Worker Strip (hidden on Orders & Ads tabs) */}
+      {category !== 'orders' && category !== 'ads' && (
       <div className="bg-subtle/90 rounded-xl border border-line px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 font-semibold text-fg-2">
