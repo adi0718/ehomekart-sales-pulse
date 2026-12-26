@@ -715,22 +715,71 @@ def set_ads_date_range(page: Page, lookback_days: int) -> str:
 
 
 def read_campaign_acos_rows(page: Page) -> list[dict[str, Any]]:
-    """Read visible campaign rows with name and ACOS from Storm UI ARIA grid or HTML table."""
+    """Read visible campaign rows with name and ACOS from Amazon Ads AG Grid (supports horizontal scroll) or HTML table."""
     raw = page.evaluate(
-        """() => {
+        """async () => {
           const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+          const vp = document.querySelector('.ag-center-cols-viewport');
+          if (vp) {
+            // 1. Read campaign names while scrollLeft = 0
+            const namesMap = {};
+            for (const row of document.querySelectorAll('.ag-center-cols-container [row-index], .ag-pinned-left-cols-container [row-index]')) {
+              const ri = row.getAttribute('row-index');
+              const cell = row.querySelector('[col-id="name"]');
+              if (ri != null && cell) namesMap[ri] = norm(cell.innerText).slice(0, 80);
+            }
+            // 2. Sweep horizontally across AG Grid to find the virtualized ACOS column
+            const maxScroll = Math.max(0, vp.scrollWidth - vp.clientWidth);
+            const seenCols = {};
+            for (let x = 0; x <= maxScroll + 400; x += 400) {
+              vp.scrollLeft = Math.min(x, maxScroll);
+              await new Promise(r => setTimeout(r, 250));
+              const headers = Array.from(document.querySelectorAll('.ag-header-cell[col-id]'));
+              for (const h of headers) {
+                const cid = h.getAttribute('col-id');
+                if (cid) seenCols[cid] = norm(h.innerText || h.textContent);
+              }
+              const acosHeader = headers.find(h => {
+                const cid = (h.getAttribute('col-id') || '').toLowerCase();
+                const txt = norm(h.innerText || h.textContent).toLowerCase();
+                return cid === 'acos' || cid.includes('acos') || /^acos\\b|\\bacos\\b/.test(txt);
+              });
+              if (acosHeader) {
+                const acosCid = acosHeader.getAttribute('col-id');
+                const rows = [];
+                for (const row of document.querySelectorAll('.ag-center-cols-container [row-index]')) {
+                  const ri = row.getAttribute('row-index');
+                  const cell = row.querySelector(`[col-id="${acosCid}"]`);
+                  if (ri == null || !cell) continue;
+                  const idx = Number(ri);
+                  rows.push({
+                    row_index: idx,
+                    name: namesMap[ri] || `Row ${idx + 1}`,
+                    acos_text: norm(cell.innerText),
+                  });
+                }
+                vp.scrollLeft = 0;
+                await new Promise(r => setTimeout(r, 150));
+                return { mode: 'ag-grid', acosIdx: 0, acosCid, headers: Object.keys(seenCols), rows };
+              }
+              if (x >= maxScroll) break;
+            }
+            vp.scrollLeft = 0;
+            return { mode: 'ag-grid', acosIdx: -1, headers: Object.values(seenCols), colIds: Object.keys(seenCols), rows: [] };
+          }
+          // Fallback: plain ARIA grid or HTML table
           let headerCells = Array.from(document.querySelectorAll('[role="columnheader"]'));
           let rowEls = Array.from(document.querySelectorAll('[role="row"]')).filter(r => r.querySelector('[role="gridcell"], [role="cell"]'));
           if (headerCells.length === 0 || rowEls.length === 0) {
             const tbl = document.querySelector('table');
-            if (!tbl) return { acosIdx: -1, nameIdx: -1, rows: [] };
+            if (!tbl) return { mode: 'none', acosIdx: -1, nameIdx: -1, headers: [], rows: [] };
             headerCells = Array.from(tbl.querySelectorAll('thead th'));
             rowEls = Array.from(tbl.querySelectorAll('tbody tr'));
           }
           const headers = headerCells.map(h => norm(h.innerText || h.textContent));
           const acosIdx = headers.findIndex(h => /^acos\\b|\\bacos\\b/i.test(h));
           const nameIdx = headers.findIndex(h => /campaign/i.test(h));
-          if (acosIdx < 0) return { acosIdx: -1, nameIdx, headers, rows: [] };
+          if (acosIdx < 0) return { mode: 'table', acosIdx: -1, nameIdx, headers, rows: [] };
           const rows = [];
           rowEls.forEach((r, idx) => {
             const cells = Array.from(r.querySelectorAll('[role="gridcell"], [role="cell"], td'));
@@ -741,11 +790,11 @@ def read_campaign_acos_rows(page: Page) -> list[dict[str, Any]]:
             const acosText = norm(cells[acosIdx].innerText);
             rows.push({ row_index: idx, name: nameText.slice(0, 80), acos_text: acosText });
           });
-          return { acosIdx, nameIdx, headers: headers.slice(0, 20), rows };
+          return { mode: 'table', acosIdx, nameIdx, headers: headers.slice(0, 20), rows };
         }"""
     ) or {}
     if int(raw.get("acosIdx", -1)) < 0:
-        print(f"[STRATEGY] ACOS column not visible in table headers={raw.get('headers', [])}")
+        print(f"[STRATEGY] ACOS column not visible in table (mode={raw.get('mode')}, headers={raw.get('headers', [])})")
         return []
     out: list[dict[str, Any]] = []
     for item in raw.get("rows") or []:
@@ -772,6 +821,28 @@ def select_campaign_rows_by_indices(page: Page, row_indices: set[int]) -> int:
     checked = page.evaluate(
         """(indices) => {
           const wanted = new Set(indices);
+          // Support AG Grid rows matched by [row-index]
+          const agRows = Array.from(document.querySelectorAll('.ag-pinned-left-cols-container [row-index], .ag-center-cols-container [row-index]'))
+            .filter(r => r.querySelector('input[type="checkbox"]'));
+          if (agRows.length > 0) {
+            let count = 0;
+            for (const r of agRows) {
+              const ri = Number(r.getAttribute('row-index'));
+              const cb = r.querySelector('input[type="checkbox"]');
+              if (!cb || Number.isNaN(ri)) continue;
+              const isChecked = cb.checked || cb.getAttribute('aria-checked') === 'true';
+              const shouldCheck = wanted.has(ri);
+              if (shouldCheck && !isChecked) {
+                cb.click();
+                count++;
+              } else if (!shouldCheck && isChecked) {
+                cb.click();
+              } else if (shouldCheck && isChecked) {
+                count++;
+              }
+            }
+            return count;
+          }
           let rowEls = Array.from(document.querySelectorAll('[role="row"]')).filter(r => r.querySelector('[role="gridcell"], [role="cell"]'));
           if (rowEls.length === 0) {
             const tbl = document.querySelector('table');

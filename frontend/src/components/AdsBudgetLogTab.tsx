@@ -122,7 +122,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
     };
   }, []);
 
-  const runAdsInstant = async (mode: 'boost' | 'portfolio' | 'reset') => {
+  const runAdsInstant = async (mode: 'boost' | 'portfolio' | 'reset', dryRun = false) => {
     if (isDemoMode || !session?.access_token) {
       setOverrideMsg({ tone: 'err', text: 'Sign in with live Supabase mode to trigger Ads Bot.' });
       return;
@@ -154,7 +154,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({ action: 'ads_run', mode, dry_run: false }),
+        body: JSON.stringify({ action: 'ads_run', mode, dry_run: dryRun }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -634,6 +634,14 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               className="px-2 py-0.5 rounded border border-line bg-card text-fg font-semibold hover:bg-subtle cursor-pointer"
             >
               Save Thresholds
+            </button>
+            <button
+              type="button"
+              disabled={busyMode !== null}
+              onClick={() => runAdsInstant('boost', true)}
+              className="px-2 py-0.5 rounded border border-brand/50 bg-brand-soft text-brand font-semibold hover:bg-brand/15 cursor-pointer disabled:opacity-50"
+            >
+              {busyMode === 'boost' ? 'Running…' : 'Dry Run'}
             </button>
             {strategyMsg && <span className="text-fg-muted">{strategyMsg}</span>}
           </div>
