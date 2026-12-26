@@ -3869,7 +3869,12 @@ def main() -> None:
                         try:
                             print(f"[POST_PROCESS_AUDIT] Updating audit screenshot for {_pa_ch} only...", flush=True)
                             from portal_oms_audit import run_portal_oms_audit
-                            _pa_res = run_portal_oms_audit(channels=[_pa_ch], notify=False, force_proof=True)
+                            # Parent ops_worker:orders already holds this channel's portal lock.
+                            os.environ["EHK_SKIP_PORTAL_LOCK"] = "1"
+                            try:
+                                _pa_res = run_portal_oms_audit(channels=[_pa_ch], notify=False, force_proof=True)
+                            finally:
+                                os.environ.pop("EHK_SKIP_PORTAL_LOCK", None)
                             print(
                                 f"[POST_PROCESS_AUDIT] {_pa_ch} done: status={((_pa_res.get('portals') or {}).get(_pa_ch) or {}).get('status')}",
                                 flush=True,

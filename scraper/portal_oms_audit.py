@@ -2450,10 +2450,13 @@ def run_portal_oms_audit(
                     "note": f"Upload session via Re-Login ({obj})",
                 }
                 continue
+            import contextlib
             from traffic_controller import acquire_portal_lock
             step_owner = f"{runner_host or 'office-pc'}:portal_audit:{ch}"
             step_lock_portal = "amazon" if ch in ("flex", "df") else ("flipkart" if ch == "flipkart" else ("firstcry" if ch == "fc" else ch))
-            with acquire_portal_lock(step_lock_portal, owner=step_owner, timeout_sec=120.0):
+            _skip_lk = os.getenv("EHK_SKIP_PORTAL_LOCK", "").strip() == "1"
+            _lk_ctx = contextlib.nullcontext() if _skip_lk else acquire_portal_lock(step_lock_portal, owner=step_owner, timeout_sec=120.0)
+            with _lk_ctx:
                 if ch == "flex":
                     step(jr, "auditing Seller Flex")
                     heartbeat(jr)
