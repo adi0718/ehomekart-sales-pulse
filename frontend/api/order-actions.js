@@ -1497,7 +1497,8 @@ export default async function handler(req, res) {
 
   if (action === 'get_ads_strategy') {
     const defCfg = {
-      mode: 'hybrid',
+      mode: 'normal',
+      lookback_days: 10,
       acos_stop_pct: 35,
       acos_boost_pct: 15,
       dayparting_enabled: false,
@@ -1517,10 +1518,11 @@ export default async function handler(req, res) {
   }
 
   if (action === 'save_ads_strategy') {
-    const modeRaw = String(body.mode || 'hybrid').toLowerCase();
-    const mode = ['conservative', 'aggressive', 'hybrid'].includes(modeRaw) ? modeRaw : 'hybrid';
+    const modeRaw = String(body.mode || 'normal').toLowerCase();
+    const mode = ['normal', 'conservative', 'aggressive', 'hybrid'].includes(modeRaw) ? modeRaw : 'normal';
     const cfg = {
       mode,
+      lookback_days: Math.max(1, Math.min(60, Number(body.lookback_days) || 10)),
       acos_stop_pct: Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35)),
       acos_boost_pct: Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15)),
       dayparting_enabled: Boolean(body.dayparting_enabled),
@@ -1546,7 +1548,8 @@ export default async function handler(req, res) {
   if (action === 'ads_shadow_sim') {
     const stopPct = Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35));
     const boostPct = Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15));
-    const since = new Date(Date.now() - 7 * 86400 * 1000).toISOString();
+    const lookbackDays = Math.max(1, Math.min(60, Number(body.lookback_days) || 10));
+    const since = new Date(Date.now() - lookbackDays * 86400 * 1000).toISOString();
     try {
       const r = await fetch(
         `${supabaseUrl}/rest/v1/ads_budget_logs?select=budget_added,status,acos_7d,run_at&run_at=gte.${encodeURIComponent(since)}&limit=500`,

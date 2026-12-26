@@ -310,7 +310,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
     );
   };
 
-  const [strategyMode, setStrategyMode] = useState<'conservative' | 'aggressive' | 'hybrid'>('hybrid');
+  const [strategyMode, setStrategyMode] = useState<'normal' | 'conservative' | 'aggressive' | 'hybrid'>('normal');
   const [acosStopPct, setAcosStopPct] = useState<number>(35);
   const [acosBoostPct, setAcosBoostPct] = useState<number>(15);
   const [daypartingEnabled, setDaypartingEnabled] = useState<boolean>(false);
@@ -333,7 +333,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       .then((d) => {
         const c = d?.config;
         if (!c) return;
-        if (['conservative', 'aggressive', 'hybrid'].includes(c.mode)) setStrategyMode(c.mode);
+        if (['normal', 'conservative', 'aggressive', 'hybrid'].includes(c.mode)) setStrategyMode(c.mode);
         if (typeof c.acos_stop_pct === 'number') setAcosStopPct(c.acos_stop_pct);
         if (typeof c.acos_boost_pct === 'number') setAcosBoostPct(c.acos_boost_pct);
         if (typeof c.dayparting_enabled === 'boolean') setDaypartingEnabled(c.dayparting_enabled);
@@ -341,10 +341,11 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       .catch(() => {});
   }, [isDemoMode, session?.access_token]);
 
-  const saveAdsStrategy = async (overrides?: Partial<{ mode: 'conservative' | 'aggressive' | 'hybrid'; acos_stop_pct: number; acos_boost_pct: number; dayparting_enabled: boolean }>) => {
+  const saveAdsStrategy = async (overrides?: Partial<{ mode: 'normal' | 'conservative' | 'aggressive' | 'hybrid'; acos_stop_pct: number; acos_boost_pct: number; dayparting_enabled: boolean }>) => {
     if (!session?.access_token) return;
     const next = {
       mode: overrides?.mode ?? strategyMode,
+      lookback_days: 10,
       acos_stop_pct: overrides?.acos_stop_pct ?? acosStopPct,
       acos_boost_pct: overrides?.acos_boost_pct ?? acosBoostPct,
       dayparting_enabled: overrides?.dayparting_enabled ?? daypartingEnabled,
@@ -390,6 +391,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         },
         body: JSON.stringify({
           action: 'ads_shadow_sim',
+          lookback_days: 10,
           acos_stop_pct: acosStopPct,
           acos_boost_pct: acosBoostPct,
         }),
@@ -397,7 +399,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       const data = await resp.json().catch(() => null);
       if (resp.ok && data?.ok && data?.sim) {
         setShadowSim(data.sim);
-        setStrategyMsg(`Simulated ${data.sample_rows || 0} log row(s) from last 7d (read-only).`);
+        setStrategyMsg(`Simulated ${data.sample_rows || 0} log row(s) from last 10d (read-only).`);
       } else {
         setStrategyMsg(data?.message || 'Simulation failed.');
       }
@@ -562,7 +564,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               Ads Strategy Mode
             </h3>
             <div className="flex flex-wrap items-center gap-1.5">
-              {(['conservative', 'aggressive', 'hybrid'] as const).map((m) => (
+              {(['normal', 'conservative', 'aggressive', 'hybrid'] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
@@ -596,7 +598,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                 onClick={runShadowSim}
                 className="px-2.5 py-1 rounded-lg border border-info/40 bg-info-soft text-info text-[11px] font-semibold cursor-pointer disabled:opacity-50"
               >
-                {shadowBusy ? 'Simulating…' : 'Shadow Mode (7d)'}
+                {shadowBusy ? 'Simulating…' : 'Shadow Mode (10d)'}
               </button>
             </div>
           </div>

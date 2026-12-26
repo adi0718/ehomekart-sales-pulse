@@ -22,6 +22,11 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 class TestAdsStrategyAndDayparting(unittest.TestCase):
     def test_conservative_aggressive_hybrid_decisions(self) -> None:
+        # Normal mode (no strategy) always returns normal
+        self.assertEqual(ads.evaluate_ads_strategy(90.0, "normal")["action"], "normal")
+        self.assertEqual(ads.evaluate_ads_strategy(2.0, "normal")["action"], "normal")
+        self.assertEqual(ads.effective_strategy_mode("normal", dayparting_enabled=True), "normal")
+
         # High ACoS (>35%)
         self.assertEqual(ads.evaluate_ads_strategy(42.0, "conservative")["action"], "stop")
         self.assertEqual(ads.evaluate_ads_strategy(42.0, "hybrid")["action"], "stop")

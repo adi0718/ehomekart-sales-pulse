@@ -14,12 +14,13 @@ from typing import Any
 
 IST = timezone(timedelta(hours=5, minutes=30))
 STRATEGY_CONFIG_OBJECT = "ads_strategy_config.json"
-VALID_MODES = ("conservative", "aggressive", "hybrid")
+VALID_MODES = ("normal", "conservative", "aggressive", "hybrid")
 
 
 def default_strategy_config() -> dict[str, Any]:
     return {
-        "mode": "hybrid",
+        "mode": "normal",
+        "lookback_days": 10,
         "acos_stop_pct": 35.0,
         "acos_boost_pct": 15.0,
         "dayparting_enabled": False,
@@ -34,7 +35,11 @@ def normalize_strategy_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         return base
     mode = str(raw.get("mode") or base["mode"]).strip().lower()
     if mode not in VALID_MODES:
-        mode = "hybrid"
+        mode = "normal"
+    try:
+        lookback_days = max(1, min(60, int(raw.get("lookback_days", base["lookback_days"]))))
+    except (TypeError, ValueError):
+        lookback_days = base["lookback_days"]
     try:
         acos_stop = max(1.0, min(200.0, float(raw.get("acos_stop_pct", base["acos_stop_pct"]))))
     except (TypeError, ValueError):
@@ -53,6 +58,7 @@ def normalize_strategy_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         pk_end = base["peak_end_hour"]
     return {
         "mode": mode,
+        "lookback_days": lookback_days,
         "acos_stop_pct": acos_stop,
         "acos_boost_pct": acos_boost,
         "dayparting_enabled": bool(raw.get("dayparting_enabled", False)),
@@ -70,10 +76,10 @@ def effective_strategy_mode(
     now_ist: datetime | None = None,
 ) -> str:
     """Resolve effective mode accounting for IST peak-hour dayparting."""
-    norm = str(base_mode or "hybrid").strip().lower()
+    norm = str(base_mode or "normal").strip().lower()
     if norm not in VALID_MODES:
-        norm = "hybrid"
-    if not dayparting_enabled:
+        norm = "normal"
+    if norm == "normal" or not dayparting_enabled:
         return norm
     dt = (now_ist or datetime.now(IST)).astimezone(IST)
     hr = dt.hour
@@ -92,9 +98,11 @@ def evaluate_ads_strategy(
     acos_boost_pct: float = 15.0,
 ) -> dict[str, Any]:
     """Return {'action': 'stop'|'boost_2x'|'normal', 'multiplier': float, 'reason': str}."""
-    norm = str(mode or "hybrid").strip().lower()
+    norm = str(mode or "normal").strip().lower()
     if norm not in VALID_MODES:
-        norm = "hybrid"
+        norm = "normal"
+    if norm == "normal":
+        return {"action": "normal", "multiplier": 1.0, "reason": "strategy_normal"}
     if acos_7d_pct is None or acos_7d_pct < 0:
         return {"action": "normal", "multiplier": 1.0, "reason": "no_7d_acos"}
 
