@@ -1683,6 +1683,23 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 {/* 5. Actions */}
                 <div className="flex flex-col gap-1.5 min-w-0">
                   <div className="text-[11px] font-bold text-fg-2 hidden lg:block">Actions</div>
+                  {(() => {
+                    const dryRun = opsRuns.find(
+                      (r) =>
+                        r.job_type === 'process' &&
+                        (r.channel || '').toLowerCase() === meta.key &&
+                        Boolean((r.progress_json as Record<string, unknown> | undefined)?.dry_run)
+                    );
+                    const pj = (dryRun?.progress_json || {}) as Record<string, unknown>;
+                    const wouldPack = Number(pj.matched ?? pj.would_pack ?? pj.ready ?? 0);
+                    const skipped = Number(pj.skipped ?? pj.missing_dims ?? 0);
+                    if (!dryRun || (wouldPack === 0 && skipped === 0)) return null;
+                    return (
+                      <div className="px-2 py-0.5 rounded-md border border-line bg-subtle text-[10px] font-mono-num text-fg-2 truncate">
+                        Would pack: <b>{wouldPack}</b>{skipped > 0 ? <> | Skip: <b>{skipped}</b></> : null}
+                      </div>
+                    );
+                  })()}
                   <button
                     type="button"
                     disabled={isChBusy}
@@ -1841,6 +1858,36 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}
+              onClick={() => {
+                const dueChannels: ChannelKey[] = [];
+                if ((portalAudit?.portals?.flex?.new_orders ?? 0) > 0) dueChannels.push('flex');
+                if ((portalAudit?.portals?.df?.due_today ?? 0) > 0) dueChannels.push('df');
+                if (((portalAudit?.portals?.flipkart?.to_accept ?? 0) + (portalAudit?.portals?.flipkart?.to_pack ?? 0)) > 0) dueChannels.push('flipkart');
+                if ((portalAudit?.portals?.fc?.b2c_count ?? portalAudit?.portals?.fc?.pending ?? 0) > 0) dueChannels.push('fc');
+                if (dueChannels.length === 0) {
+                  setActionBanner({ tone: 'ok', text: 'All channels show 0 pending orders in Portal Truth.' });
+                  return;
+                }
+                if (!window.confirm(`Process all due channels now?\n\nChannels: ${dueChannels.map((c) => c.toUpperCase()).join(', ')}`)) {
+                  return;
+                }
+                dueChannels.forEach((ch) => {
+                  callOrderApi(`oms_process_${ch}`, {
+                    action: 'oms_process',
+                    channel: ch,
+                    dates: config.channels[ch].dates,
+                  });
+                });
+              }}
+              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-success-soft hover:bg-success-soft border border-success/35 text-[11px] font-semibold text-success cursor-pointer disabled:opacity-50 touch-manipulation"
+              title="Queue oms_process only for channels with > 0 pending orders in Portal Truth"
+            >
+              <CheckCircle2 className="w-3 h-3 shrink-0" />
+              <span className="truncate">Process All Due</span>
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null || !canDispatch}
               onClick={() => callOrderApi('oms_sync', { action: 'oms_sync' })}
               className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-accent-soft hover:bg-accent-soft border border-accent/35 text-[11px] font-semibold text-accent-text cursor-pointer disabled:opacity-50 touch-manipulation"
             >
@@ -1912,8 +1959,23 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             if (!laneRows.some((r) => r.wk)) return null;
             return (
               <div className="pt-1.5 border-t border-line space-y-1">
-                <div className="text-[10.5px] font-semibold text-fg-muted uppercase tracking-wide px-0.5">
-                  Worker Lanes (8)
+                <div className="flex items-center justify-between gap-1 px-0.5">
+                  <div className="text-[10.5px] font-semibold text-fg-muted uppercase tracking-wide">
+                    Worker Lanes (8)
+                  </div>
+                  {(() => {
+                    const ramWk = opsWorkers.find(
+                      (w) => typeof (w as unknown as { meta_json?: { ram_free_mb?: number } }).meta_json?.ram_free_mb === 'number'
+                    );
+                    const mb = ramWk
+                      ? Number((ramWk as unknown as { meta_json?: { ram_free_mb?: number } }).meta_json?.ram_free_mb)
+                      : NaN;
+                    return (
+                      <span className="text-[10px] font-mono-num text-fg-muted">
+                        RAM: {Number.isFinite(mb) ? `${(mb / 1024).toFixed(1)} GB` : '—'}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-1 gap-1">
                   {laneRows.map(({ id, label, state }) => (

@@ -748,6 +748,64 @@ export function App() {
   const pendingAccessCount = accessRequests.filter((r) => r.status === 'pending').length;
   const canViewProfit = (demoMode || isOwner) && profitUnlocked;
 
+  const touchStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
+  const visibleTabs = useMemo<DashboardTab[]>(() => {
+    const base: DashboardTab[] = ['sales', 'orders', 'cpt', 'print', 'ads', 'asin_health'];
+    if (SHOW_ACCOUNTING_CSV_TAB) base.splice(3, 0, 'accounting');
+    return base;
+  }, []);
+
+  const handleMainTouchStart = useCallback((e: React.TouchEvent<HTMLElement>) => {
+    if (e.touches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    let ignored = false;
+    let el = target;
+    while (el && el !== e.currentTarget) {
+      const tag = el.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        tag === 'BUTTON' ||
+        el.getAttribute('role') === 'slider' ||
+        el.classList.contains('recharts-wrapper') ||
+        (el.scrollWidth > el.clientWidth + 4 &&
+          ['auto', 'scroll'].includes(window.getComputedStyle(el).overflowX))
+      ) {
+        ignored = true;
+        break;
+      }
+      el = el.parentElement;
+    }
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      ignored,
+    };
+  }, []);
+
+  const handleMainTouchEnd = useCallback(
+    (e: React.TouchEvent<HTMLElement>) => {
+      const start = touchStartRef.current;
+      touchStartRef.current = null;
+      if (!start || start.ignored || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - start.x;
+      const dy = e.changedTouches[0].clientY - start.y;
+      if (Math.abs(dx) < 65) return;
+      if (Math.abs(dy) > Math.abs(dx) * 0.7) return;
+      const idx = visibleTabs.indexOf(activeTab);
+      if (idx === -1) return;
+      const nextIdx = dx < 0 ? idx + 1 : idx - 1;
+      if (nextIdx >= 0 && nextIdx < visibleTabs.length) {
+        setActiveTab(visibleTabs[nextIdx]);
+      }
+    },
+    [activeTab, visibleTabs]
+  );
+
   return (
     <div className="min-h-screen flex flex-col">
       <TopHeader
@@ -792,7 +850,11 @@ export function App() {
         isLoading={isLoading}
       />
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-3 space-y-3">
+      <main
+        onTouchStart={handleMainTouchStart}
+        onTouchEnd={handleMainTouchEnd}
+        className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-3 space-y-3"
+      >
         {errorBanner && (
           <div className="bg-danger-soft border border-danger/35 text-danger text-xs rounded-xl px-4 py-2.5 flex items-center justify-between">
             <span>{errorBanner}</span>
