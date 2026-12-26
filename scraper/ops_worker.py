@@ -2768,33 +2768,37 @@ def run_lane_worker_loop(
 
             if claimed is not None:
                 job_id = int(claimed["id"])
+                job_settled = False
+                lease = None
                 with _LOG_LOCK:
                     print(
                         f"[ops_worker:{lane_host}] Claimed job #{job_id} "
-                        f"({claimed.get('type')}/{claimed.get('channel') or '-'}, prio={claimed.get('priority')})",
+                        f"({claimed.get('type')}/{claimed.get('channel') or '-'}, prio={claimed.get('priority')}); "
+                        "waiting for browser/portal lock",
                         flush=True,
                     )
                 try:
-                    lease = acquire_job_locks(
-                        claimed,
-                        lane=norm_lane,
-                        owner=lane_host,
-                        wait_timeout_sec=min(browser_timeout_sec, 120.0),
-                        browser_timeout_sec=browser_timeout_sec,
-                    )
-                except TimeoutError as exc:
-                    with _LOG_LOCK:
-                        print(
-                            f"[ops_worker:{lane_host}] Lock busy for job #{job_id} ({exc}); requeueing.",
-                            flush=True,
+                    try:
+                        lease = acquire_job_locks(
+                            claimed,
+                            lane=norm_lane,
+                            owner=lane_host,
+                            wait_timeout_sec=min(browser_timeout_sec, 120.0),
+                            browser_timeout_sec=browser_timeout_sec,
                         )
-                    _requeue_job_cleanly(client, job_id)
-                    if once:
-                        break
-                    time.sleep(max(1.0, effective_poll))
-                    continue
+                    except TimeoutError as exc:
+                        with _LOG_LOCK:
+                            print(
+                                f"[ops_worker:{lane_host}] Lock busy for job #{job_id} ({exc}); requeueing.",
+                                flush=True,
+                            )
+                        _requeue_job_cleanly(client, job_id)
+                        job_settled = True
+                        if once:
+                            break
+                        time.sleep(max(1.0, effective_poll))
+                        continue
 
-                try:
                     _upsert_heartbeat(
                         client,
                         lane_host,
@@ -2804,12 +2808,39 @@ def run_lane_worker_loop(
                         lane=norm_lane,
                     )
                     _execute_claimed_job(client, lane_host, claimed)
+                    job_settled = True
+                except Exception as exc:
+                    with _LOG_LOCK:
+                        print(
+                            f"[ops_worker:{lane_host}] Unexpected error executing job #{job_id}: {exc}",
+                            flush=True,
+                        )
                 finally:
+                    if not job_settled:
+                        now_err = _now_iso()
+                        try:
+                            client.table("ops_jobs").update(
+                                {"status": "error", "finished_at": now_err}
+                            ).eq("id", job_id).eq("status", "running").execute()
+                        except Exception:
+                            pass
+                        try:
+                            client.table("ops_runs").update(
+                                {
+                                    "status": "error",
+                                    "current_step": "interrupted",
+                                    "error_summary": "Worker exited unexpectedly before job finished",
+                                    "finished_at": now_err,
+                                }
+                            ).eq("job_id", job_id).eq("status", "running").execute()
+                        except Exception:
+                            pass
                     with _PROC_LOCK:
                         procs = list(_ACTIVE_PROCS)
                     for p in procs:
                         _terminate_proc_tree(p)
-                    lease.release()
+                    if lease is not None:
+                        lease.release()
                     _upsert_heartbeat(
                         client,
                         lane_host,
