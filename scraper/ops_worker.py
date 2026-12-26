@@ -48,18 +48,32 @@ from traffic_controller import (
 
 IST = timezone(timedelta(hours=5, minutes=30))
 KNOWN_PROFILES = ("omsguru", "sellerflex", "amazon_ads_sc", "flipkart")
-LANE_NAMES = ("print", "orders", "audit", "sync", "background")
+LANE_NAMES = (
+    "print",
+    "orders",
+    "audit",
+    "sync_amazon",
+    "sync_flipkart",
+    "sync_firstcry",
+    "sync_oms",
+    "background",
+)
+SYNC_LANE_NAMES = ("sync_amazon", "sync_flipkart", "sync_firstcry", "sync_oms")
+PLANNER_OWNER_LANE = "sync_oms"
 LANE_POLL_SEC: dict[str, float] = {
     "print": 1.5,
     "orders": 2.0,
     "audit": 5.0,
-    "sync": 5.0,
+    "sync_amazon": 5.0,
+    "sync_flipkart": 5.0,
+    "sync_firstcry": 5.0,
+    "sync_oms": 5.0,
     "background": 15.0,
 }
 
 
 def classify_job_lane(job: dict[str, Any]) -> str:
-    """Route any ops_jobs row deterministically to one of the 5 functional worker lanes."""
+    """Route any ops_jobs row deterministically to one of the 8 functional worker lanes."""
     jtype = str(job.get("type") or "").strip().lower()
     channel = str(job.get("channel") or "").strip().lower()
 
@@ -72,12 +86,23 @@ def classify_job_lane(job: dict[str, Any]) -> str:
     if jtype == "scan" and channel == "asin_health_scan":
         return "background"
     if jtype == "sync":
-        return "sync"
-    if jtype == "scan" and channel in ("worker_reload", "", "oms"):
-        return "sync"
+        if channel in ("amazon", "amazon_sc", "amazon_flex", "flex", "sellerflex", "amazon_df", "df"):
+            return "sync_amazon"
+        if channel in ("flipkart", "fk"):
+            return "sync_flipkart"
+        if channel in ("firstcry", "fc"):
+            return "sync_firstcry"
+        return "sync_oms"
+    if jtype == "scan" and channel in ("worker_reload", "", "oms", "omsguru"):
+        return "sync_oms"
     if jtype == "ads":
         return "background"
     return "background"
+
+
+def lane_owns_planner(lane: str) -> bool:
+    """Only `sync_oms` runs the periodic schedule planner so jobs are never duplicated."""
+    return str(lane or "").strip().lower() == PLANNER_OWNER_LANE
 NATIVE_JOURNAL_SCRIPTS = {"oms_process_orders.py", "sellerflex_pick_bot.py", "ads_budget_bot.py"}
 PLANNER_INTERVAL_SEC = 60.0
 HEARTBEAT_INTERVAL_SEC = 30.0
@@ -2683,7 +2708,7 @@ def run_lane_worker_loop(
     except Exception as exc:
         print(f"[ops_worker:{lane_host}] startup ops_runs cleanup skipped ({exc})", flush=True)
 
-    run_planner = bool(enable_planner and norm_lane == "sync" and not once)
+    run_planner = bool(enable_planner and lane_owns_planner(norm_lane) and not once)
     print(
         f"[ops_worker:{lane_host}] Started lane='{norm_lane}' "
         f"(poll={effective_poll:.1f}s, max_browsers={get_max_concurrent_browsers()}, "
@@ -2715,7 +2740,7 @@ def run_lane_worker_loop(
                 )
                 last_hb = now_t
 
-            if norm_lane == "sync" and not once and now_t - last_reap >= 60.0:
+            if lane_owns_planner(norm_lane) and not once and now_t - last_reap >= 60.0:
                 last_reap = now_t
                 try:
                     reap_res = client.rpc("reap_stale_ops_jobs", {"p_stale_sec": 900}).execute()
@@ -2826,7 +2851,10 @@ def main() -> None:
         "--lane",
         choices=LANE_NAMES,
         default="",
-        help="Run as dedicated functional lane: print | orders | audit | sync | background",
+        help=(
+            "Run as dedicated functional lane: print | orders | audit | "
+            "sync_amazon | sync_flipkart | sync_firstcry | sync_oms | background"
+        ),
     )
     parser.add_argument("--poll-interval", type=float, default=None, help="Poll interval in seconds")
     parser.add_argument("--once", action="store_true", help="Claim/run at most one iteration and exit")

@@ -1832,29 +1832,38 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           </div>
 
           {(() => {
-            const laneNames = ['print', 'orders', 'audit', 'sync', 'background'] as const;
-            const laneRows = laneNames.map((ln) => {
-              const wk = opsWorkers.find((w) => w.host.endsWith(`:${ln}`));
+            const laneNames = [
+              { id: 'print', label: 'print' },
+              { id: 'orders', label: 'orders' },
+              { id: 'audit', label: 'audit' },
+              { id: 'sync_amazon', label: 'sync amz' },
+              { id: 'sync_flipkart', label: 'sync fk' },
+              { id: 'sync_firstcry', label: 'sync fc' },
+              { id: 'sync_oms', label: 'sync oms' },
+              { id: 'background', label: 'background' },
+            ] as const;
+            const laneRows = laneNames.map(({ id, label }) => {
+              const wk = opsWorkers.find((w) => w.host.endsWith(`:${id}`));
               const hb = wk?.last_heartbeat_at ? new Date(wk.last_heartbeat_at).getTime() : 0;
               const isOnline = Boolean(wk && hb > 0 && Date.now() - hb <= 120 * 1000 && wk.status !== 'offline');
               const state = !isOnline ? 'offline' : wk?.status === 'busy' || wk?.active_job_id ? 'busy' : 'idle';
-              return { ln, wk, state };
+              return { id, label, wk, state };
             });
             if (!laneRows.some((r) => r.wk)) return null;
             return (
               <div className="pt-1.5 border-t border-line space-y-1">
                 <div className="text-[10.5px] font-semibold text-fg-muted uppercase tracking-wide px-0.5">
-                  Worker Lanes
+                  Worker Lanes (8)
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 xl:grid-cols-1 gap-1">
-                  {laneRows.map(({ ln, state }) => (
+                <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-1 gap-1">
+                  {laneRows.map(({ id, label, state }) => (
                     <div
-                      key={ln}
+                      key={id}
                       className="flex items-center justify-between gap-1 px-2 py-0.5 rounded-md border border-line bg-subtle text-[10.5px]"
                     >
-                      <span className="font-semibold text-fg-2 capitalize">{ln}</span>
+                      <span className="font-semibold text-fg-2 capitalize truncate">{label}</span>
                       <span
-                        className={`inline-flex items-center gap-1 font-mono-num font-semibold ${
+                        className={`inline-flex items-center gap-1 font-mono-num font-semibold shrink-0 ${
                           state === 'busy'
                             ? 'text-warning'
                             : state === 'idle'

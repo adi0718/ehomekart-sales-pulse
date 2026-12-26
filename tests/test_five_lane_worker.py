@@ -18,12 +18,31 @@ import traffic_controller as tc  # noqa: E402
 
 class TestFiveLaneRouting(unittest.TestCase):
     def test_lane_names_and_poll_intervals(self) -> None:
-        self.assertEqual(ops_worker.LANE_NAMES, ("print", "orders", "audit", "sync", "background"))
+        self.assertEqual(
+            ops_worker.LANE_NAMES,
+            (
+                "print",
+                "orders",
+                "audit",
+                "sync_amazon",
+                "sync_flipkart",
+                "sync_firstcry",
+                "sync_oms",
+                "background",
+            ),
+        )
         self.assertEqual(ops_worker.LANE_POLL_SEC["print"], 1.5)
         self.assertEqual(ops_worker.LANE_POLL_SEC["orders"], 2.0)
         self.assertEqual(ops_worker.LANE_POLL_SEC["audit"], 5.0)
-        self.assertEqual(ops_worker.LANE_POLL_SEC["sync"], 5.0)
+        self.assertEqual(ops_worker.LANE_POLL_SEC["sync_amazon"], 5.0)
+        self.assertEqual(ops_worker.LANE_POLL_SEC["sync_flipkart"], 5.0)
+        self.assertEqual(ops_worker.LANE_POLL_SEC["sync_firstcry"], 5.0)
+        self.assertEqual(ops_worker.LANE_POLL_SEC["sync_oms"], 5.0)
         self.assertEqual(ops_worker.LANE_POLL_SEC["background"], 15.0)
+
+    def test_single_planner_owner_is_sync_oms(self) -> None:
+        owners = [ln for ln in ops_worker.LANE_NAMES if ops_worker.lane_owns_planner(ln)]
+        self.assertEqual(owners, ["sync_oms"])
 
     def test_classify_job_lane_all_job_types(self) -> None:
         self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": "print_queue"}), "print")
@@ -35,11 +54,17 @@ class TestFiveLaneRouting(unittest.TestCase):
         self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": "portal_audit"}), "audit")
         self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": "portal_canary"}), "audit")
         self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": "platform_fallback"}), "audit")
-        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "oms"}), "sync")
-        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "flipkart"}), "sync")
-        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "amazon_sc"}), "sync")
-        self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": "oms"}), "sync")
-        self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": ""}), "sync")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "oms"}), "sync_oms")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "omsguru"}), "sync_oms")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "flipkart"}), "sync_flipkart")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "fk"}), "sync_flipkart")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "firstcry"}), "sync_firstcry")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "fc"}), "sync_firstcry")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "amazon_sc"}), "sync_amazon")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "amazon_flex"}), "sync_amazon")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "sync", "channel": "df"}), "sync_amazon")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": "oms"}), "sync_oms")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": ""}), "sync_oms")
         self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": "asin_health_scan"}), "background")
         self.assertEqual(ops_worker.classify_job_lane({"type": "ads", "channel": "amazon_ads"}), "background")
 
