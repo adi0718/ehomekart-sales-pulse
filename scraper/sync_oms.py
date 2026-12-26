@@ -343,8 +343,8 @@ def fetch_omsguru_exports(
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(2)
         try:
-            from playwright_utils import block_heavy_assets
-            block_heavy_assets(context)
+            from playwright_utils import attach_fast_asset_blocking
+            attach_fast_asset_blocking(context, allow_visuals=False)
         except Exception:
             pass
         page = context.pages[0] if context.pages else context.new_page()

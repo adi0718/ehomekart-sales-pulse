@@ -193,6 +193,11 @@ def fetch_seller_central_orders(
         except FileNotFoundError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(2)
+        try:
+            from playwright_utils import attach_fast_asset_blocking
+            attach_fast_asset_blocking(context, allow_visuals=False)
+        except Exception:
+            pass
         page = context.pages[0] if context.pages else context.new_page()
         logged_in_ok = True
         try:
@@ -201,7 +206,14 @@ def fetch_seller_central_orders(
                 wait_until="domcontentloaded",
                 timeout=60000,
             )
-            page.wait_for_timeout(3500)
+            try:
+                page.wait_for_function(
+                    "() => ((document.body && document.body.innerText) || '').trim().length > 40",
+                    timeout=3500,
+                )
+            except Exception:
+                pass
+            page.wait_for_timeout(400)
 
             if "account-switcher" in page.url.lower():
                 try:
@@ -229,7 +241,14 @@ def fetch_seller_central_orders(
                         wait_until="domcontentloaded",
                         timeout=60000,
                     )
-                    page.wait_for_timeout(3500)
+                    try:
+                        page.wait_for_function(
+                            "() => ((document.body && document.body.innerText) || '').trim().length > 40",
+                            timeout=3500,
+                        )
+                    except Exception:
+                        pass
+                    page.wait_for_timeout(400)
                     if "account-switcher" in page.url.lower():
                         try:
                             ehk_btn = page.get_by_role("button", name="eHomeKart").first

@@ -1919,6 +1919,11 @@ def _process_channel_orders_impl(
             ephemeral=(dry_run and os.name != "nt"),
         )
         print(f"Loaded OMSGuru session from {source}")
+        try:
+            from playwright_utils import attach_fast_asset_blocking
+            attach_fast_asset_blocking(ctx, allow_visuals=False)
+        except Exception:
+            pass
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.on("dialog", lambda d: d.accept())
         logged_in_ok = True
@@ -2936,6 +2941,11 @@ def _process_batch_id_impl(
                 ephemeral=(dry_run and os.name != "nt"),
             )
             print(f"Loaded OMSGuru session from {source}")
+            try:
+                from playwright_utils import attach_fast_asset_blocking
+                attach_fast_asset_blocking(ctx, allow_visuals=False)
+            except Exception:
+                pass
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.on("dialog", lambda d: d.accept())
         else:

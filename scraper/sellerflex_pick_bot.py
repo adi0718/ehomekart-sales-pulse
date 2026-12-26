@@ -372,6 +372,11 @@ def run_pick_bot(
                     viewport={"width": 1440, "height": 900},
                 )
                 print(f"Loaded Seller Flex session from {source}")
+                try:
+                    from playwright_utils import attach_fast_asset_blocking
+                    attach_fast_asset_blocking(ctx, allow_visuals=False)
+                except Exception:
+                    pass
             except FileNotFoundError as exc:
                 msg = str(exc)
                 print(f"ERROR: {msg}")

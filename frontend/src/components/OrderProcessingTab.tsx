@@ -1549,47 +1549,65 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 </div>
 
                 {/* 2. Centered Portal Proof Thumbnail */}
-                <button
-                  type="button"
-                  disabled={!proofUrl}
-                  onClick={() =>
-                    proofUrl &&
-                    setProofModal({
-                      ch: meta.key,
-                      title: `${meta.title} · Portal Proof`,
-                      ts: proofTs,
-                      url: proofUrl,
-                    })
-                  }
-                  className="group relative rounded-lg border border-line bg-subtle overflow-hidden text-left hover:border-accent/50 transition-colors cursor-pointer disabled:cursor-default w-full"
-                >
+                <div className="relative rounded-lg border border-line bg-subtle overflow-hidden w-full">
                   <div className="px-2 py-1 border-b border-line text-[11px] font-semibold text-fg-2 flex items-center justify-between gap-1">
                     <span className="truncate">
                       Portal Proof{proofTs ? ` · ${formatIstTime(proofTs)} IST` : ''}
                     </span>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null || !canDispatch}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        callOrderApi(`portal_audit_${meta.key}`, {
+                          action: 'portal_audit',
+                          channels: [meta.key],
+                        });
+                      }}
+                      title={`Refresh ${meta.title} portal audit only`}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line bg-card hover:bg-accent-soft text-[10px] font-semibold text-fg-2 hover:text-accent-text cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `portal_audit_${meta.key}` ? 'animate-spin' : ''}`} />
+                      Audit
+                    </button>
                   </div>
-                  <div className="bg-card h-[84px] flex items-center justify-center overflow-hidden relative">
-                    {proofUrl ? (
-                      renderProofCrop(
-                        proofUrl,
-                        `${meta.title} portal proof`,
-                        PROOF_CROP_PRESETS[meta.key]
-                      )
-                    ) : (
-                      <span className="text-[11px] text-fg-muted px-2 text-center">
-                        No screenshot yet
-                      </span>
-                    )}
-                  </div>
-                  {proofUrl && (
-                    <div className="px-2 py-1 border-t border-line bg-subtle/80 flex items-center justify-end">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card border border-line text-[10px] font-semibold text-fg shadow-2xs group-hover:bg-accent group-hover:text-on-accent group-hover:border-accent transition-colors">
-                        <ZoomIn className="w-3 h-3" />
-                        View Full Proof
-                      </span>
+                  <button
+                    type="button"
+                    disabled={!proofUrl}
+                    onClick={() =>
+                      proofUrl &&
+                      setProofModal({
+                        ch: meta.key,
+                        title: `${meta.title} · Portal Proof`,
+                        ts: proofTs,
+                        url: proofUrl,
+                      })
+                    }
+                    className="group w-full text-left hover:border-accent/50 transition-colors cursor-pointer disabled:cursor-default"
+                  >
+                    <div className="bg-card h-[84px] flex items-center justify-center overflow-hidden relative">
+                      {proofUrl ? (
+                        renderProofCrop(
+                          proofUrl,
+                          `${meta.title} portal proof`,
+                          PROOF_CROP_PRESETS[meta.key]
+                        )
+                      ) : (
+                        <span className="text-[11px] text-fg-muted px-2 text-center">
+                          No screenshot yet
+                        </span>
+                      )}
                     </div>
-                  )}
-                </button>
+                    {proofUrl && (
+                      <div className="px-2 py-1 border-t border-line bg-subtle/80 flex items-center justify-end">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card border border-line text-[10px] font-semibold text-fg shadow-2xs group-hover:bg-accent group-hover:text-on-accent group-hover:border-accent transition-colors">
+                          <ZoomIn className="w-3 h-3" />
+                          View Full Proof
+                        </span>
+                      </div>
+                    )}
+                  </button>
+                </div>
 
                 {/* 3. Today's Portal Truth */}
                 <div className="min-w-0 space-y-1.5">
