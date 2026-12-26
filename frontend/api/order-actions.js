@@ -1498,7 +1498,7 @@ export default async function handler(req, res) {
   if (action === 'get_ads_strategy') {
     const defCfg = {
       mode: 'normal',
-      lookback_days: 10,
+      lookback_days: 7,
       acos_stop_pct: 35,
       acos_boost_pct: 15,
       boost_multiplier: 2,
@@ -1523,7 +1523,7 @@ export default async function handler(req, res) {
     const mode = ['normal', 'conservative', 'aggressive', 'hybrid'].includes(modeRaw) ? modeRaw : 'normal';
     const cfg = {
       mode,
-      lookback_days: Math.max(1, Math.min(60, Number(body.lookback_days) || 10)),
+      lookback_days: Math.max(1, Math.min(60, Number(body.lookback_days) || 7)),
       acos_stop_pct: Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35)),
       acos_boost_pct: Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15)),
       boost_multiplier: Math.max(1, Math.min(5, Number(body.boost_multiplier) || 2)),
@@ -1551,7 +1551,7 @@ export default async function handler(req, res) {
     const stopPct = Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35));
     const boostPct = Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15));
     const boostMult = Math.max(1, Math.min(5, Number(body.boost_multiplier) || 2));
-    const lookbackDays = Math.max(1, Math.min(60, Number(body.lookback_days) || 10));
+    const lookbackDays = Math.max(1, Math.min(60, Number(body.lookback_days) || 7));
     const since = new Date(Date.now() - lookbackDays * 86400 * 1000).toISOString();
     try {
       const r = await fetch(

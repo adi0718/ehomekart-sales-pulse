@@ -21,7 +21,7 @@ VALID_MODES = ("normal", "conservative", "aggressive", "hybrid")
 def default_strategy_config() -> dict[str, Any]:
     return {
         "mode": "normal",
-        "lookback_days": 10,
+        "lookback_days": 7,
         "acos_stop_pct": 35.0,
         "acos_boost_pct": 15.0,
         "boost_multiplier": 2.0,

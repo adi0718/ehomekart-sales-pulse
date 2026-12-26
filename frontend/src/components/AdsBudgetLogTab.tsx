@@ -347,7 +347,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
     if (!session?.access_token) return;
     const next = {
       mode: overrides?.mode ?? strategyMode,
-      lookback_days: 10,
+      lookback_days: 7,
       acos_stop_pct: overrides?.acos_stop_pct ?? acosStopPct,
       acos_boost_pct: overrides?.acos_boost_pct ?? acosBoostPct,
       boost_multiplier: overrides?.boost_multiplier ?? boostMultiplier,
@@ -395,7 +395,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         },
         body: JSON.stringify({
           action: 'ads_shadow_sim',
-          lookback_days: 10,
+          lookback_days: 7,
           acos_stop_pct: acosStopPct,
           acos_boost_pct: acosBoostPct,
           boost_multiplier: boostMultiplier,
