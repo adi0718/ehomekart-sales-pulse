@@ -249,29 +249,29 @@ function describeSelectedDates(d: DateSelection): string {
 }
 
 const PROOF_CROP_PRESET: Record<ChannelKey, React.CSSProperties> = {
-  // Focus tightly on Shipout time / Pending / New table rows (2:00 PM & 4:00 PM slots)
+  // Show Shipout time / Pending / New table rows cleanly from left edge
   flex: {
-    objectPosition: '12% 36%',
-    transformOrigin: '12% 36%',
-    transform: 'scale(1.55)',
+    objectPosition: '0% 0%',
+    transformOrigin: '0% 0%',
+    transform: 'scale(1.0)',
   },
-  // Focus tightly on TODAY status strip (NEW ORDERS, LABEL PRINTED / PACKED, SHIPPED, CANCELLED)
+  // Show DF - TODAY status strip (NEW ORDERS, LABEL PRINTED / PACKED, SHIPPED, CANCELLED)
   df: {
-    objectPosition: '14% 22%',
-    transformOrigin: '14% 22%',
-    transform: 'scale(1.5)',
+    objectPosition: '0% 0%',
+    transformOrigin: '0% 0%',
+    transform: 'scale(1.0)',
   },
-  // Focus tightly on orange Pending Orders [ B2C : X & B2B : Y ] banner & Scan Order ID bar
+  // Show orange Pending Orders [ B2C : X & B2B : Y ] banner & Scan Order ID bar
   fc: {
-    objectPosition: '18% 18%',
-    transformOrigin: '18% 18%',
-    transform: 'scale(1.5)',
+    objectPosition: '0% 0%',
+    transformOrigin: '0% 0%',
+    transform: 'scale(1.0)',
   },
-  // Focus tightly on To Accept and To Pack count cards
+  // Show both To Accept and To Pack count cards side by side
   flipkart: {
-    objectPosition: '16% 24%',
-    transformOrigin: '16% 24%',
-    transform: 'scale(1.55)',
+    objectPosition: '0% 0%',
+    transformOrigin: '0% 0%',
+    transform: 'scale(1.0)',
   },
 };
 
