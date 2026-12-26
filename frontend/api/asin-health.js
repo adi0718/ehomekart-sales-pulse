@@ -8,12 +8,12 @@ const DEFAULT_PINCODES = [
 const DEFAULT_SELLERS = ['ARK Traders', 'eHomeKart', 'RK World Infocom Pvt Ltd'];
 const STORAGE_BUCKET = 'bot-sessions';
 const PREV_SNAPSHOTS_OBJECT = 'asin_health_prev_snapshots.json';
-const ADS_CONFIG_OBJECT = 'ads_bot_config.json';
+const ASIN_RE = /\b(B0[A-Z0-9]{8})\b/i;
 
 const STORAGE_CACHE_TTL_MS = 5 * 60 * 1000;
-const AVG30D_CACHE_TTL_MS = 15 * 60 * 1000;
+const CATALOG_CACHE_TTL_MS = 15 * 60 * 1000;
 const _storageCache = new Map();
-let _avg30dCache = { ts: 0, url: '', map: new Map() };
+let _enrichmentCache = { ts: 0, url: '', data: null };
 
 async function readStorageJson(supabaseUrl, serviceKey, objectName) {
   const key = `${supabaseUrl}|${objectName}`;
@@ -31,27 +31,6 @@ async function readStorageJson(supabaseUrl, serviceKey, objectName) {
   } catch {
     return null;
   }
-}
-
-function buildAdsMatchTokens(adsCfg) {
-  const tokens = new Set();
-  if (!adsCfg || typeof adsCfg !== 'object') return tokens;
-  const collect = (val) => {
-    if (!val) return;
-    if (typeof val === 'string') {
-      const upper = val.toUpperCase();
-      for (const m of upper.match(/\bB0[A-Z0-9]{8}\b/g) || []) tokens.add(m);
-      const trimmed = upper.trim();
-      if (trimmed.length >= 4 && trimmed.length <= 40) tokens.add(trimmed);
-    } else if (Array.isArray(val)) {
-      for (const item of val) collect(item);
-    } else if (typeof val === 'object') {
-      if (val.enabled === false) return;
-      for (const v of Object.values(val)) collect(v);
-    }
-  };
-  collect(adsCfg.rules || adsCfg.campaigns || adsCfg.asins || adsCfg.skus || adsCfg);
-  return tokens;
 }
 
 function isSlowDeliveryRow(s) {
@@ -111,6 +90,179 @@ function normalizeSellerNames(raw) {
   return [...DEFAULT_SELLERS];
 }
 
+function isRealImageUrl(url) {
+  const s = String(url || '').trim();
+  return Boolean(s && /^https?:\/\//i.test(s) && !s.includes('placehold.co'));
+}
+
+async function fetchEnrichment(supabaseUrl, serviceKey, heroCount) {
+  if (_enrichmentCache.url === supabaseUrl && _enrichmentCache.data && Date.now() - _enrichmentCache.ts < CATALOG_CACHE_TTL_MS) {
+    return _enrichmentCache.data;
+  }
+
+  const hdr = sbHeaders(serviceKey);
+  const sinceIso = new Date(Date.now() - 30 * 86400 * 1000).toISOString();
+
+  // Fetch sku_mapping (974 rows), sku_catalog (358 rows), and paginated 30d oms_orders (~3.3k rows)
+  const [smResp, catResp] = await Promise.all([
+    fetch(`${supabaseUrl}/rest/v1/sku_mapping?select=channel_sku,fsn,base_ek_sku&limit=3000`, {
+      headers: hdr,
+      cache: 'no-store',
+    }).catch(() => null),
+    fetch(`${supabaseUrl}/rest/v1/sku_catalog?select=product_sku_code,display_name,image_url&limit=2000`, {
+      headers: hdr,
+      cache: 'no-store',
+    }).catch(() => null),
+  ]);
+
+  const skuToAsin = new Map();
+  if (smResp && smResp.ok) {
+    const smRows = await smResp.json().catch(() => []);
+    for (const r of Array.isArray(smRows) ? smRows : []) {
+      const fsn = String(r?.fsn || '').trim().toUpperCase();
+      const csku = String(r?.channel_sku || '').trim().toUpperCase();
+      if (ASIN_RE.test(fsn) && csku) skuToAsin.set(csku, fsn);
+    }
+  }
+
+  const catalogBySku = new Map();
+  if (catResp && catResp.ok) {
+    const catRows = await catResp.json().catch(() => []);
+    for (const r of Array.isArray(catRows) ? catRows : []) {
+      const k = String(r?.product_sku_code || '').trim().toUpperCase();
+      if (!k) continue;
+      catalogBySku.set(k, {
+        display_name: String(r?.display_name || '').trim(),
+        image_url: isRealImageUrl(r?.image_url) ? String(r.image_url).trim() : '',
+      });
+    }
+  }
+
+  // Paginate ALL 30d oms_orders (PostgREST caps each call at 1000 rows)
+  const allOrders = [];
+  for (let offset = 0; offset < 6000; offset += 1000) {
+    const r = await fetch(
+      `${supabaseUrl}/rest/v1/oms_orders?select=channel_name,order_status,order_date,product_sku_code,listing_sku_code,channel_sku_raw,product_name,qty,pack_qty,selling_price_per_item,total&order_date=gte.${encodeURIComponent(sinceIso)}&order=order_date.desc&limit=1000&offset=${offset}`,
+      { headers: hdr, cache: 'no-store' }
+    ).catch(() => null);
+    if (!r || !r.ok) break;
+    const chunk = await r.json().catch(() => []);
+    if (!Array.isArray(chunk) || chunk.length === 0) break;
+    allOrders.push(...chunk);
+    if (chunk.length < 1000) break;
+  }
+
+  const byAsin = new Map();
+  const avgBySku = new Map();
+
+  for (const o of allOrders) {
+    const ch = String(o?.channel_name || '').toLowerCase();
+    if (!ch.includes('amazon') && !ch.includes('amz') && !ch.includes('sellerflex') && !ch.includes('seller flex')) {
+      continue;
+    }
+    const st = String(o?.order_status || '').toLowerCase();
+    if (st.includes('cancel') || st.includes('return') || st.includes('rto') || st.includes('refund')) {
+      continue;
+    }
+    const isDf = ch.includes('direct') || /\bdf\b/.test(ch);
+    const ls = String(o?.listing_sku_code || '').trim().toUpperCase();
+    const raw = String(o?.channel_sku_raw || '').trim().toUpperCase();
+    const ps = String(o?.product_sku_code || '').trim().toUpperCase();
+    const baseSku = ps.includes('|') ? ps.split('|')[0].trim() : ps;
+
+    const unitQty = Math.max(0, Number(o?.qty) || 0);
+    const packQty = Math.max(1, Number(o?.pack_qty) || 1);
+    const lineTotal = Number(o?.total) || 0;
+    const unitPrice = Number(o?.selling_price_per_item) || (unitQty > 0 ? lineTotal / unitQty : 0);
+
+    if (unitPrice > 0) {
+      for (const k of [baseSku, ls]) {
+        if (!k) continue;
+        const cur = avgBySku.get(k) || { sum: 0, count: 0 };
+        cur.sum += unitPrice;
+        cur.count += 1;
+        avgBySku.set(k, cur);
+      }
+    }
+
+    const lsAsin = ASIN_RE.exec(ls)?.[1]?.toUpperCase();
+    const rawAsin = ASIN_RE.exec(raw)?.[1]?.toUpperCase();
+    const asin = lsAsin || rawAsin || skuToAsin.get(ls) || skuToAsin.get(raw) || skuToAsin.get(ps) || '';
+    if (!asin) continue;
+
+    let entry = byAsin.get(asin);
+    if (!entry) {
+      entry = {
+        asin,
+        sku: baseSku || ls || '',
+        title: String(o?.product_name || '').trim(),
+        revenue_30d: 0,
+        flex_revenue_30d: 0,
+        df_revenue_30d: 0,
+        units_30d: 0,
+        orders_30d: 0,
+        flex_orders: 0,
+        df_orders: 0,
+        price_sum: 0,
+        price_count: 0,
+      };
+      byAsin.set(asin, entry);
+    }
+    entry.revenue_30d += lineTotal;
+    if (isDf) {
+      entry.df_revenue_30d += lineTotal;
+      entry.df_orders += 1;
+    } else {
+      entry.flex_revenue_30d += lineTotal;
+      entry.flex_orders += 1;
+    }
+    entry.units_30d += unitQty * packQty > 0 ? unitQty : 0;
+    entry.orders_30d += 1;
+    if (unitPrice > 0) {
+      entry.price_sum += unitPrice;
+      entry.price_count += 1;
+    }
+    if (!entry.sku && (baseSku || ls)) entry.sku = baseSku || ls;
+    if (!entry.title && o?.product_name) entry.title = String(o.product_name).trim();
+  }
+
+  // Rank true Hero Top N across BOTH Flex (Seller Central) and DF (RK World)
+  const rankedList = Array.from(byAsin.values()).sort((a, b) => {
+    if (b.revenue_30d !== a.revenue_30d) return b.revenue_30d - a.revenue_30d;
+    if (b.units_30d !== a.units_30d) return b.units_30d - a.units_30d;
+    return a.asin.localeCompare(b.asin);
+  });
+
+  const cap = Math.max(10, Number(heroCount) || 100);
+  const rankMap = new Map();
+  rankedList.forEach((item, idx) => {
+    const rank = idx + 1;
+    const channel_tag = item.flex_orders > 0 && item.df_orders > 0 ? 'both' : item.flex_orders > 0 ? 'flex' : 'df';
+    const avg_30d_price = item.price_count > 0 ? Math.round(item.price_sum / item.price_count) : null;
+    rankMap.set(item.asin, {
+      ...item,
+      revenue_30d: Math.round(item.revenue_30d),
+      flex_revenue_30d: Math.round(item.flex_revenue_30d),
+      df_revenue_30d: Math.round(item.df_revenue_30d),
+      channel_tag,
+      avg_30d_price,
+      is_hero: rank <= cap,
+      hero_rank: rank <= cap ? rank : null,
+    });
+  });
+
+  const data = {
+    rankMap,
+    topHeroAsins: rankedList.slice(0, cap).map((x) => x.asin),
+    catalogBySku,
+    avgBySku: new Map(Array.from(avgBySku.entries()).map(([k, v]) => [k, Math.round(v.sum / v.count)])),
+    orders_scanned: allOrders.length,
+    sku_mappings_loaded: skuToAsin.size,
+  };
+  _enrichmentCache = { ts: Date.now(), url: supabaseUrl, data };
+  return data;
+}
+
 export default async function handler(req, res) {
   try {
     if (req.method === 'OPTIONS') return res.status(204).end();
@@ -152,13 +304,14 @@ export default async function handler(req, res) {
           hero_suppressed_count: Array.isArray(rows) ? rows.length : 0,
         });
       }
-      const [cfgResp, snapResp, runResp, jobResp, prevSnapMapRaw, adsCfgRaw] = await Promise.all([
+
+      const [cfgResp, snapResp, runResp, jobResp, prevSnapMapRaw] = await Promise.all([
         fetch(`${supabaseUrl}/rest/v1/asin_health_config?id=eq.1&select=*&limit=1`, {
           headers: sbHeaders(serviceKey),
           cache: 'no-store',
         }),
         fetch(
-          `${supabaseUrl}/rest/v1/asin_health_snapshots?select=*&order=is_hero.desc,hero_rank.asc.nullslast,asin.asc&limit=3000`,
+          `${supabaseUrl}/rest/v1/asin_health_snapshots?select=*&order=asin.asc&limit=3000`,
           { headers: sbHeaders(serviceKey), cache: 'no-store' }
         ),
         fetch(
@@ -170,7 +323,6 @@ export default async function handler(req, res) {
           { headers: sbHeaders(serviceKey), cache: 'no-store' }
         ),
         readStorageJson(supabaseUrl, serviceKey, PREV_SNAPSHOTS_OBJECT),
-        readStorageJson(supabaseUrl, serviceKey, ADS_CONFIG_OBJECT),
       ]);
 
       for (const r of [cfgResp, snapResp, runResp]) {
@@ -191,44 +343,20 @@ export default async function handler(req, res) {
       const snapshots = await snapResp.json().catch(() => []);
       const runs = await runResp.json().catch(() => []);
       const activeJobs = jobResp.ok ? await jobResp.json().catch(() => []) : [];
+      const activeJob = Array.isArray(activeJobs) && activeJobs[0] ? activeJobs[0] : null;
       const prevMap = prevSnapMapRaw && typeof prevSnapMapRaw === 'object' ? prevSnapMapRaw : {};
-      const adsTokens = buildAdsMatchTokens(adsCfgRaw);
 
-      // Compute 30-day average selling price per ASIN/SKU from oms_orders (15m cached to cut egress)
-      let avg30dMap = _avg30dCache.url === supabaseUrl && Date.now() - _avg30dCache.ts < AVG30D_CACHE_TTL_MS
-        ? _avg30dCache.map
-        : null;
-      if (!avg30dMap) {
-        avg30dMap = new Map();
+      // Fetch live progress for active job's ops_runs row (so UI shows live progress bar)
+      let activeRunProgress = null;
+      if (activeJob && activeJob.id) {
         try {
-          const sinceIso = new Date(Date.now() - 30 * 86400 * 1000).toISOString();
-          const oResp = await fetch(
-            `${supabaseUrl}/rest/v1/oms_orders?select=listing_sku_code,product_sku_code,selling_price_per_item,total,qty,channel_name,order_status&order_date=gte.${encodeURIComponent(sinceIso)}&limit=5000`,
+          const pr = await fetch(
+            `${supabaseUrl}/rest/v1/ops_runs?job_id=eq.${activeJob.id}&select=id,status,current_step,heartbeat_at,progress_json&order=id.desc&limit=1`,
             { headers: sbHeaders(serviceKey), cache: 'no-store' }
           );
-          if (oResp.ok) {
-            const oRows = await oResp.json().catch(() => []);
-            const sums = new Map();
-            for (const o of Array.isArray(oRows) ? oRows : []) {
-              const ch = String(o?.channel_name || '').toLowerCase();
-              if (!ch.includes('amazon') && !ch.includes('amz') && !ch.includes('sellerflex')) continue;
-              const st = String(o?.order_status || '').toLowerCase();
-              if (st.includes('cancel') || st.includes('return')) continue;
-              const unitP = Number(o?.selling_price_per_item) || ((Number(o?.total) || 0) / Math.max(1, Number(o?.qty) || 1));
-              if (!(unitP > 0)) continue;
-              for (const keyRaw of [o?.listing_sku_code, o?.product_sku_code]) {
-                const k = String(keyRaw || '').trim().toUpperCase();
-                if (!k) continue;
-                const cur = sums.get(k) || { sum: 0, count: 0 };
-                cur.sum += unitP;
-                cur.count += 1;
-                sums.set(k, cur);
-              }
-            }
-            for (const [k, v] of sums.entries()) {
-              if (v.count > 0) avg30dMap.set(k, Math.round(v.sum / v.count));
-            }
-            _avg30dCache = { ts: Date.now(), url: supabaseUrl, map: avg30dMap };
+          if (pr.ok) {
+            const prRows = await pr.json().catch(() => []);
+            if (Array.isArray(prRows) && prRows[0]) activeRunProgress = prRows[0];
           }
         } catch {
           // non-fatal
@@ -251,72 +379,154 @@ export default async function handler(req, res) {
         updated_at: cfgRow?.updated_at || null,
       };
 
-      const rawSnapList = Array.isArray(snapshots) ? snapshots : [];
-      const snapList = rawSnapList.map((s) => {
+      const enrichment = await fetchEnrichment(supabaseUrl, serviceKey, config.hero_count);
+      const { rankMap, topHeroAsins, catalogBySku, avgBySku } = enrichment;
+
+      const lookupCatalog = (skuRaw) => {
+        const k = String(skuRaw || '').trim().toUpperCase();
+        if (!k) return null;
+        const base = k.includes('|') ? k.split('|')[0].trim() : k;
+        return catalogBySku.get(k) || catalogBySku.get(base) || null;
+      };
+
+      const rawSnapByAsin = new Map();
+      for (const s of Array.isArray(snapshots) ? snapshots : []) {
         const asinKey = String(s?.asin || '').trim().toUpperCase();
-        const skuKey = String(s?.sku || '').trim().toUpperCase();
-        const prev = prevMap[asinKey] || null;
-        const currPrice = typeof s?.buy_box_price === 'number' && !Number.isNaN(s.buy_box_price) ? s.buy_box_price : null;
-        const prevPrice = prev && typeof prev.buy_box_price === 'number' && !Number.isNaN(prev.buy_box_price) ? prev.buy_box_price : null;
+        if (asinKey) rawSnapByAsin.set(asinKey, s);
+      }
+
+      // Union: all scanned snapshots + all TRUE Hero Top 100 ASINs from oms_orders + sku_mapping
+      const allAsins = new Set([...rawSnapByAsin.keys(), ...topHeroAsins]);
+      const items = [];
+
+      for (const asinKey of allAsins) {
+        const s = rawSnapByAsin.get(asinKey) || null;
+        const rankInfo = rankMap.get(asinKey) || null;
+        const skuVal = String(rankInfo?.sku || s?.sku || '').trim();
+        const skuKey = skuVal.toUpperCase();
+        const cat = lookupCatalog(skuKey);
+        const prevRaw = prevMap[asinKey] || null;
+        const prevValid =
+          prevRaw && (prevRaw.buy_box_price !== null || prevRaw.delivery_pin_1_days !== null) ? prevRaw : null;
+
+        const rawSeller = String(s?.buy_box_seller || '').trim();
+        const isJunkSeller = !rawSeller || /learn more about the seller/i.test(rawSeller);
+        const cleanSeller = isJunkSeller ? 'Unknown Seller' : rawSeller;
+        // Never report a false Lost Buy Box solely from a stale "Learn more about the seller" tooltip row
+        const buyBoxOurs =
+          s && s.status === 'active' && !isJunkSeller
+            ? typeof s.buy_box_ours === 'boolean'
+              ? s.buy_box_ours
+              : null
+            : null;
+
+        const currPrice =
+          s && typeof s.buy_box_price === 'number' && !Number.isNaN(s.buy_box_price) ? s.buy_box_price : null;
+        const prevPrice =
+          prevValid && typeof prevValid.buy_box_price === 'number' && !Number.isNaN(prevValid.buy_box_price)
+            ? prevValid.buy_box_price
+            : null;
         const priceDelta = currPrice !== null && prevPrice !== null ? Math.round(currPrice - prevPrice) : null;
-        const avg30dPrice = avg30dMap.get(asinKey) ?? (skuKey ? avg30dMap.get(skuKey) ?? null : null);
+        const avg30dPrice = rankInfo?.avg_30d_price ?? (skuKey ? avgBySku.get(skuKey) ?? null : null);
 
         const pinDelta = (curr, prevVal) =>
           typeof curr === 'number' && typeof prevVal === 'number' ? curr - prevVal : null;
-        const statusLow = String(s?.status || '').toLowerCase();
-        const sellerNorm = String(s?.buy_box_seller || '').trim();
-        const isAtRiskStatus = statusLow === 'out_of_stock' || statusLow === 'suppressed' || statusLow === 'inactive';
-        const matchedAds =
-          adsTokens.has(asinKey) || (skuKey && adsTokens.has(skuKey));
-        const wastingAds = Boolean(s?.is_hero && isAtRiskStatus && matchedAds);
 
-        return {
-          ...s,
-          buy_box_seller:
-            !sellerNorm || /learn more about the seller/i.test(sellerNorm) ? 'Unknown Seller' : sellerNorm,
+        items.push({
+          asin: asinKey,
+          sku: skuVal || asinKey,
+          title: String(cat?.display_name || s?.title || rankInfo?.title || '').trim(),
+          image_url: cat?.image_url || '',
+          scanned: Boolean(s),
+          is_hero: Boolean(rankInfo?.is_hero),
+          hero_rank: rankInfo?.hero_rank ?? null,
+          channel_tag: rankInfo?.channel_tag || 'df',
+          revenue_30d: rankInfo?.revenue_30d ?? 0,
+          flex_revenue_30d: rankInfo?.flex_revenue_30d ?? 0,
+          df_revenue_30d: rankInfo?.df_revenue_30d ?? 0,
+          units_30d: rankInfo?.units_30d ?? 0,
+          orders_30d: rankInfo?.orders_30d ?? 0,
+          status: s ? String(s.status || 'active') : 'unscanned',
+          suppression_reason: String(s?.suppression_reason || ''),
+          buy_box_price: currPrice,
+          buy_box_seller: s ? cleanSeller : '',
+          buy_box_ours: buyBoxOurs,
+          delivery_pin_1_days: s?.delivery_pin_1_days ?? null,
+          delivery_pin_1_text: String(s?.delivery_pin_1_text || ''),
+          delivery_pin_2_days: s?.delivery_pin_2_days ?? null,
+          delivery_pin_2_text: String(s?.delivery_pin_2_text || ''),
+          delivery_pin_3_days: s?.delivery_pin_3_days ?? null,
+          delivery_pin_3_text: String(s?.delivery_pin_3_text || ''),
+          scan_type: String(s?.scan_type || ''),
+          scanned_at: s?.scanned_at || null,
           prev_price: prevPrice,
           price_delta: priceDelta,
           avg_30d_price: avg30dPrice,
-          prev_pin_1_days: prev && typeof prev.delivery_pin_1_days === 'number' ? prev.delivery_pin_1_days : null,
-          prev_pin_2_days: prev && typeof prev.delivery_pin_2_days === 'number' ? prev.delivery_pin_2_days : null,
-          prev_pin_3_days: prev && typeof prev.delivery_pin_3_days === 'number' ? prev.delivery_pin_3_days : null,
-          pin_1_delta: pinDelta(s?.delivery_pin_1_days, prev?.delivery_pin_1_days),
-          pin_2_delta: pinDelta(s?.delivery_pin_2_days, prev?.delivery_pin_2_days),
-          pin_3_delta: pinDelta(s?.delivery_pin_3_days, prev?.delivery_pin_3_days),
-          wasting_ads: wastingAds,
-          wasting_ads_reason: wastingAds ? `Hero ${statusLow} with active Ads rule` : '',
-        };
+          prev_pin_1_days: prevValid?.delivery_pin_1_days ?? null,
+          prev_pin_2_days: prevValid?.delivery_pin_2_days ?? null,
+          prev_pin_3_days: prevValid?.delivery_pin_3_days ?? null,
+          pin_1_delta: pinDelta(s?.delivery_pin_1_days, prevValid?.delivery_pin_1_days),
+          pin_2_delta: pinDelta(s?.delivery_pin_2_days, prevValid?.delivery_pin_2_days),
+          pin_3_delta: pinDelta(s?.delivery_pin_3_days, prevValid?.delivery_pin_3_days),
+        });
+      }
+
+      // Default sort: Hero rank ascending, then 30d revenue descending
+      items.sort((a, b) => {
+        const ra = a.hero_rank ?? 999999;
+        const rb = b.hero_rank ?? 999999;
+        if (ra !== rb) return ra - rb;
+        if (b.revenue_30d !== a.revenue_30d) return b.revenue_30d - a.revenue_30d;
+        return a.asin.localeCompare(b.asin);
       });
 
       const runList = Array.isArray(runs) ? runs : [];
-      const currSuppressed = snapList.filter((s) => s?.status === 'suppressed' || s?.status === 'inactive').length;
-      const currLostBb = snapList.filter((s) => s?.buy_box_ours === false).length;
-      const currSlow = snapList.filter((s) => isSlowDeliveryRow(s)).length;
+      const heroItems = items.filter((i) => i.is_hero);
+      const heroScannedCount = heroItems.filter((i) => i.scanned).length;
+      const heroFlexCount = heroItems.filter((i) => i.channel_tag === 'flex').length;
+      const heroDfCount = heroItems.filter((i) => i.channel_tag === 'df').length;
+      const heroBothCount = heroItems.filter((i) => i.channel_tag === 'both').length;
 
-      let kpiDeltas = { suppressed: null, lost_bb: null, slow_delivery: null };
-      const prevRun = runList.length >= 2 ? runList[1] : null;
-      if (prevRun) {
-        kpiDeltas.suppressed = currSuppressed - Number(prevRun.suppressed_count || 0);
-        kpiDeltas.lost_bb = currLostBb - Number(prevRun.lost_bb_count || 0);
-      }
-      const prevValues = Object.values(prevMap);
-      if (prevValues.length > 0) {
-        const prevSlow = prevValues.filter((p) => isSlowDeliveryRow(p)).length;
-        kpiDeltas.slow_delivery = currSlow - prevSlow;
-      }
-
-      const heroSuppressedCount = snapList.filter(
-        (s) => s?.is_hero && (s?.status === 'suppressed' || s?.status === 'inactive')
+      const heroSuppressedCount = items.filter(
+        (s) => s.is_hero && (s.status === 'suppressed' || s.status === 'inactive')
       ).length;
+
+      // Honest deltas ONLY when previous snapshot map actually holds real scanned values
+      const validPrevEntries = Object.values(prevMap).filter(
+        (p) => p && (p.buy_box_price !== null || p.delivery_pin_1_days !== null)
+      );
+      const kpiDeltas = { suppressed: null, lost_bb: null, slow_delivery: null };
+      if (validPrevEntries.length >= 10) {
+        let prevSlow = 0;
+        let currSlowOverlap = 0;
+        for (const s of items) {
+          const p = prevMap[s.asin];
+          if (!p || (p.buy_box_price === null && p.delivery_pin_1_days === null)) continue;
+          if (isSlowDeliveryRow(p)) prevSlow++;
+          if (isSlowDeliveryRow(s)) currSlowOverlap++;
+        }
+        kpiDeltas.slow_delivery = currSlowOverlap - prevSlow;
+      }
 
       return res.status(200).json({
         ok: true,
         config,
-        snapshots: snapList,
+        snapshots: items,
         latest_run: runList[0] || null,
         runs: runList,
-        active_job: Array.isArray(activeJobs) && activeJobs[0] ? activeJobs[0] : null,
+        active_job: activeJob,
+        active_run_progress: activeRunProgress,
         hero_suppressed_count: heroSuppressedCount,
+        hero_coverage: {
+          total: heroItems.length,
+          scanned: heroScannedCount,
+          pending: heroItems.length - heroScannedCount,
+          flex: heroFlexCount,
+          df: heroDfCount,
+          both: heroBothCount,
+          orders_scanned: enrichment.orders_scanned,
+          sku_mappings_loaded: enrichment.sku_mappings_loaded,
+        },
         kpi_deltas: kpiDeltas,
       });
     }
@@ -364,8 +574,6 @@ export default async function handler(req, res) {
 
     if (action === 'trigger_scan') {
       const scanType = String(body.scan_type || 'hero').trim().toLowerCase() === 'full' ? 'full' : 'hero';
-
-      // Prevent duplicate concurrent manual scans
       const chkResp = await fetch(
         `${supabaseUrl}/rest/v1/ops_jobs?type=eq.scan&channel=eq.asin_health_scan&status=in.(queued,running)&select=id,status,params&limit=1`,
         { headers: sbHeaders(serviceKey), cache: 'no-store' }
@@ -380,7 +588,6 @@ export default async function handler(req, res) {
           });
         }
       }
-
       const jobPayload = {
         type: 'scan',
         channel: 'asin_health_scan',
@@ -403,7 +610,7 @@ export default async function handler(req, res) {
       return res.status(200).json({
         ok: true,
         job: Array.isArray(rows) && rows[0] ? rows[0] : jobPayload,
-        message: `Queued ${scanType === 'full' ? 'Full ASIN' : 'Hero Top 100'} scan at lowest queue priority.`,
+        message: `Queued ${scanType === 'full' ? 'Full ASIN' : 'Hero Top 100 (Flex + DF)'} scan at lowest queue priority.`,
       });
     }
 

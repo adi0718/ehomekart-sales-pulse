@@ -511,7 +511,7 @@ def _fetch_recent_amazon_orders(client: Any, days: int = 30) -> list[dict[str, A
         res = (
             client.table("oms_orders")
             .select(
-                "channel_name,order_status,order_date,product_sku_code,listing_sku_code,"
+                "channel_name,order_status,order_date,product_sku_code,listing_sku_code,channel_sku_raw,"
                 "product_name,qty,pack_qty,total"
             )
             .gte("order_date", cutoff_iso)
@@ -524,6 +524,29 @@ def _fetch_recent_amazon_orders(client: Any, days: int = 30) -> list[dict[str, A
         if len(rows) < page_size:
             break
     return out
+
+
+def _fetch_sku_mapping_asins(client: Any) -> dict[str, str]:
+    """Load MSKU -> ASIN pairs from public.sku_mapping so Seller Central/Flex orders rank accurately."""
+    mapping: dict[str, str] = {}
+    if client is None:
+        return mapping
+    for offset in range(0, 6000, 1000):
+        res = (
+            client.table("sku_mapping")
+            .select("channel_sku,fsn")
+            .range(offset, offset + 999)
+            .execute()
+        )
+        rows = res.data or []
+        for r in rows:
+            fsn = str(r.get("fsn") or "").strip().upper()
+            csku = str(r.get("channel_sku") or "").strip().upper()
+            if _ASIN_STRICT_RE.fullmatch(fsn) and csku:
+                mapping[csku] = fsn
+        if len(rows) < 1000:
+            break
+    return mapping
 
 
 def _scrape_seller_central_inventory(context: Any) -> list[dict[str, Any]]:
@@ -703,12 +726,24 @@ def normalize_seller_display(raw: Any) -> str:
 
 
 def _save_prev_snapshots_to_storage(client: Any, existing_snaps: dict[str, dict[str, Any]]) -> None:
-    """Persist previous snapshot values into Storage so UI/API can compute per-ASIN deltas."""
+    """Persist real previous snapshot values into Storage (merged, skipping blank rows)."""
     if client is None or not existing_snaps:
         return
     compact: dict[str, dict[str, Any]] = {}
+    try:
+        raw_prev = client.storage.from_(STORAGE_BUCKET).download(PREV_SNAPSHOTS_OBJECT)
+        if raw_prev:
+            loaded = json.loads(raw_prev.decode("utf-8"))
+            if isinstance(loaded, dict):
+                for k, v in loaded.items():
+                    if isinstance(v, dict) and (v.get("buy_box_price") is not None or v.get("delivery_pin_1_days") is not None):
+                        compact[str(k).upper()] = v
+    except Exception:
+        pass
     for asin, s in existing_snaps.items():
         if not asin:
+            continue
+        if s.get("buy_box_price") is None and s.get("delivery_pin_1_days") is None:
             continue
         compact[str(asin).upper()] = {
             "buy_box_price": s.get("buy_box_price"),
@@ -720,6 +755,8 @@ def _save_prev_snapshots_to_storage(client: Any, existing_snaps: dict[str, dict[
             "delivery_pin_3_days": s.get("delivery_pin_3_days"),
             "scanned_at": s.get("scanned_at") or "",
         }
+    if not compact:
+        return
     try:
         payload = json.dumps(compact, ensure_ascii=False).encode("utf-8")
         client.storage.from_(STORAGE_BUCKET).upload(
@@ -789,17 +826,23 @@ def run_asin_health_scan(
             print(f"[asin_health] run start log skipped ({exc})", flush=True)
 
     orders: list[dict[str, Any]] = []
+    sku_map_asins: dict[str, str] = {}
     if client is not None:
         try:
             orders = _fetch_recent_amazon_orders(client, days=30)
         except Exception as exc:
             print(f"[asin_health] oms_orders fetch skipped ({exc})", flush=True)
+        try:
+            sku_map_asins = _fetch_sku_mapping_asins(client)
+            print(f"[asin_health] loaded {len(sku_map_asins)} MSKU->ASIN pairs from sku_mapping", flush=True)
+        except Exception as exc:
+            print(f"[asin_health] sku_mapping fetch skipped ({exc})", flush=True)
 
-    # Seed from existing snapshots so previously discovered ASINs are never dropped
+    # Seed full existing snapshots so prev deltas and Pin 2/3 preservation actually work
     existing_snaps: dict[str, dict[str, Any]] = {}
     if client is not None:
         try:
-            res = client.table("asin_health_snapshots").select("asin,sku,title").limit(5000).execute()
+            res = client.table("asin_health_snapshots").select("*").limit(5000).execute()
             for r in res.data or []:
                 if r.get("asin"):
                     existing_snaps[str(r["asin"]).upper()] = r
@@ -825,6 +868,7 @@ def run_asin_health_scan(
     if dry_run:
         ranked = rank_hero_asins(
             orders,
+            asin_by_sku=sku_map_asins,
             inventory_rows=list(existing_snaps.values()),
             hero_count=hero_count,
             days=30,
@@ -874,6 +918,7 @@ def run_asin_health_scan(
             all_inv = list(inv_rows) + list(existing_snaps.values())
             ranked = rank_hero_asins(
                 orders,
+                asin_by_sku=sku_map_asins,
                 inventory_rows=all_inv,
                 hero_count=hero_count,
                 days=30,
