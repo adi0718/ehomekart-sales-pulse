@@ -31,7 +31,12 @@ from amazon_session_store import (
     open_portal_context,
 )
 from auto_relogin import try_auto_relogin
-from ops_journal import finish_run, record_attention, start_run, step
+from ops_journal import _get_client, finish_run, record_attention, start_run, step
+from ads_strategy import (
+    effective_strategy_mode,
+    evaluate_ads_strategy,
+    load_ads_strategy_config,
+)
 from profile_lock import LOCKS_DIR
 
 SCRAPER_DIR = Path(__file__).resolve().parent
@@ -1171,11 +1176,55 @@ def run(
 
     print(f"[{now_ist_str()}] Amazon Ads Bot | mode={mode} | rule='{rule_label}' | dry_run={dry_run}")
 
+    strategy_info: dict[str, Any] = {"base_mode": "normal", "effective_mode": "normal", "lookback_days": 10}
+    if mode == "boost":
+        try:
+            strat_cfg = load_ads_strategy_config(_get_client())
+            eff_strat = effective_strategy_mode(
+                strat_cfg["mode"],
+                dayparting_enabled=strat_cfg["dayparting_enabled"],
+                peak_start_hour=strat_cfg["peak_start_hour"],
+                peak_end_hour=strat_cfg["peak_end_hour"],
+            )
+            strategy_info = {
+                "base_mode": strat_cfg["mode"],
+                "effective_mode": eff_strat,
+                "lookback_days": strat_cfg["lookback_days"],
+                "acos_stop_pct": strat_cfg["acos_stop_pct"],
+                "acos_boost_pct": strat_cfg["acos_boost_pct"],
+                "dayparting_enabled": strat_cfg["dayparting_enabled"],
+            }
+            if eff_strat != "normal":
+                print(
+                    f"[STRATEGY] mode={eff_strat} (base={strat_cfg['mode']}, "
+                    f"lookback={strat_cfg['lookback_days']}d, "
+                    f"stop>{strat_cfg['acos_stop_pct']}%, boost<{strat_cfg['acos_boost_pct']}%)"
+                )
+                dec = evaluate_ads_strategy(
+                    None,
+                    eff_strat,
+                    acos_stop_pct=strat_cfg["acos_stop_pct"],
+                    acos_boost_pct=strat_cfg["acos_boost_pct"],
+                )
+                if eff_strat == "aggressive":
+                    new_pct = min(100.0, float(boost_pct) * 2.0)
+                    print(f"[STRATEGY] Aggressive mode active: scaling boost {int(boost_pct)}% -> {int(new_pct)}%")
+                    boost_pct = new_pct
+                    rule_label = f"{rule_label} [Aggressive 2x]"
+                elif eff_strat == "conservative":
+                    rule_label = f"{rule_label} [Conservative]"
+                elif eff_strat == "hybrid":
+                    rule_label = f"{rule_label} [Hybrid {strat_cfg['lookback_days']}d]"
+                strategy_info["decision"] = dec["action"]
+                strategy_info["reason"] = dec["reason"]
+        except Exception as strat_exc:
+            print(f"[STRATEGY] Warning: failed to load strategy config ({strat_exc}); continuing normal.")
+
     jr = start_run(
         "ads",
         channel="Amazon Ads",
         initial_step="queued",
-        progress={"mode": mode, "rule": rule_label, "dry_run": dry_run},
+        progress={"mode": mode, "rule": rule_label, "dry_run": dry_run, "strategy": strategy_info},
     )
     total_updated = 0
     logged_in_ok = False
