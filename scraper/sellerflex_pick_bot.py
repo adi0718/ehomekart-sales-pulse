@@ -844,7 +844,7 @@ def run_pick_bot(
                     persist_cloud=logged_in_ok,
                 )
 
-    should_notify = (not dry_run and activated_count > 0) or (dry_run and notify)
+    should_notify = bool(dry_run and notify)
     if should_notify:
         try:
             from notify_ntfy import send_ntfy_card

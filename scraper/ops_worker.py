@@ -2171,17 +2171,18 @@ def _planner_loop(host: str) -> None:
                             pq = scan_print_queue(dkey)
                             pending_files = len(pq.get("to_print") or [])
                             printed_files = len(pq.get("printed") or [])
-                            from notify_ntfy import send_ntfy_card
-                            send_ntfy_card(
-                                title=f"Day-Close Summary ({dkey})",
-                                subtitle=f"TO_PRINT remaining: {pending_files} | PRINTED today: {printed_files}",
-                                status="warning" if pending_files > 0 else "success",
-                                level="ops",
-                                priority="default",
-                                metrics=[("Pending", str(pending_files)), ("Printed", str(printed_files))],
-                                dedupe_key=f"dayclose|{dkey}",
-                                dedupe_sec=3600,
-                            )
+                            if pending_files > 0:
+                                from notify_ntfy import send_ntfy_card
+                                send_ntfy_card(
+                                    title=f"Day-Close Summary ({dkey})",
+                                    subtitle=f"TO_PRINT remaining: {pending_files} | PRINTED today: {printed_files}",
+                                    status="warning",
+                                    level="ops",
+                                    priority="low",
+                                    metrics=[("Pending", str(pending_files)), ("Printed", str(printed_files))],
+                                    dedupe_key=f"dayclose|{dkey}",
+                                    dedupe_sec=3600,
+                                )
                         except Exception as dc_exc:
                             print(f"[planner:{host}] day-close summary skipped ({dc_exc})", flush=True)
                 psched = load_print_schedule()

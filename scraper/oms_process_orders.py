@@ -2744,7 +2744,7 @@ def _process_channel_orders_impl(
         from notify_ntfy import send_ntfy_card
 
         ch_ok = locals().get("audit", {}).get("ok", bool(saved_files))
-        if not locals().get("suppress_ch_ntfy", False):
+        if not ch_ok and not locals().get("suppress_ch_ntfy", False):
             send_ntfy_card(
                 title=f"{'OMSGuru Dispatched' if ch_ok else 'Label Mismatch'}: {channel_label}",
                 subtitle=f"Batch {batch_name} • {len(matched_ids)} Order(s)",
@@ -3481,26 +3481,28 @@ def _process_batch_id_impl(
     try:
         from notify_ntfy import send_ntfy_card
 
-        if not should_emit_error_ntfy(
-            is_ok=bool(audit_result.get("ok")) and not batch_awb_mismatches,
-            silent_retry=suppress_batch_ntfy,
-            auto_reconciled=bool(batch_can_auto_resolve and not batch_inv_only),
-            invoice_only_missing_label=batch_inv_only,
-            awb_mismatch=bool(batch_awb_mismatches),
-            zero_docs_post_reconcile=(int(audit_result.get("label_pages", 0) or 0) == 0 and int(audit_result.get("invoice_pages", 0) or 0) == 0),
-        ) and not (bool(audit_result.get("ok")) and not batch_awb_mismatches):
-            pass
-        elif not suppress_batch_ntfy:
+        ntfy_ok = bool(audit_result.get("ok")) and not batch_awb_mismatches
+        if (
+            not ntfy_ok
+            and not suppress_batch_ntfy
+            and should_emit_error_ntfy(
+                is_ok=False,
+                silent_retry=suppress_batch_ntfy,
+                auto_reconciled=bool(batch_can_auto_resolve and not batch_inv_only),
+                invoice_only_missing_label=batch_inv_only,
+                awb_mismatch=bool(batch_awb_mismatches),
+                zero_docs_post_reconcile=(int(audit_result.get("label_pages", 0) or 0) == 0 and int(audit_result.get("invoice_pages", 0) or 0) == 0),
+            )
+        ):
             rows = [
                 ("Batch ID", channel_label, batch_name),
                 ("Post Status", "OMSGuru", post_status or "Submitted"),
                 ("Label Audit", "Docs Check", audit_result.get("summary") or f"{len(saved_files)} file(s)"),
             ]
-            ntfy_ok = bool(audit_result.get("ok")) and not batch_awb_mismatches
             send_ntfy_card(
-                title=f"{'DO NOT SHIP OLD LABEL' if batch_awb_mismatches else ('Dispatched' if ntfy_ok else 'Label Mismatch')}: {channel_label}",
-                subtitle=f"Batch {batch_name} • {'All Docs Verified' if ntfy_ok else 'Action Needed'}",
-                status="success" if ntfy_ok else "error",
+                title=f"{'DO NOT SHIP OLD LABEL' if batch_awb_mismatches else 'Label Mismatch'}: {channel_label}",
+                subtitle=f"Batch {batch_name} • Action Needed",
+                status="error",
                 metrics=[
                     ("Orders", str(processed_orders)),
                     ("Labels", f"{audit_result.get('label_pages', 0)}/{processed_orders}"),
@@ -3509,7 +3511,7 @@ def _process_batch_id_impl(
                 rows=rows,
                 footer=f"Folder: {target_drive_dir}",
                 click_url="https://ehomekart-sales-pulse.vercel.app/",
-                priority="max" if batch_awb_mismatches else ("default" if ntfy_ok else "high"),
+                priority="max" if batch_awb_mismatches else "high",
             )
     except Exception as exc:
         print(f"Note: ntfy card skipped ({exc})")
