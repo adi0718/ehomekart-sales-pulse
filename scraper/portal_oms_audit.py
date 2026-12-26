@@ -1723,11 +1723,22 @@ def _audit_firstcry(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             out["status"] = "ok"
             out["note"] = f"B2C={b2c_cnt} B2B={b2b_cnt}"
 
-        # Dismiss FirstCry's dimmed 'No Records Found' modal before capturing the proof screenshot
+        # Dismiss FirstCry's dimmed 'No Records Found' modal (SweetAlert/custom div/button) before screenshot
         try:
-            ok_btn = pg.locator("button:has-text('OK'), button:has-text('Ok')").first
-            if ok_btn.count() > 0 and ok_btn.is_visible():
-                ok_btn.click(timeout=3000)
+            for _ in range(3):
+                clicked = pg.evaluate(
+                    """() => {
+                        const els = [...document.querySelectorAll('button, a, div, span')];
+                        const ok = els.find(e => {
+                            const r = e.getBoundingClientRect();
+                            return r.width > 20 && r.width < 160 && r.height > 18 && r.height < 65 && /^(ok)$/i.test((e.innerText || '').trim());
+                        });
+                        if (ok) { ok.click(); return true; }
+                        return false;
+                    }"""
+                )
+                if not clicked:
+                    break
                 pg.wait_for_timeout(500)
         except Exception:
             pass
