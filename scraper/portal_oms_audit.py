@@ -707,7 +707,7 @@ def _upload_proof_screenshot(
             clip_box = pg.evaluate(
                 """() => {
                     const all = [...document.querySelectorAll('div, section, span, h1, h2, h3, h4')];
-                    const bar = all.find(e => /Pending\\s+Orders\\s*\\(\\s*B2C/i.test(e.innerText || '') && e.getBoundingClientRect().height < 120 && e.getBoundingClientRect().width > 300);
+                    const bar = all.find(e => /Pending\\s+Orders\\s*[\\(\\[]\\s*B2C/i.test(e.innerText || '') && e.getBoundingClientRect().height < 120 && e.getBoundingClientRect().width > 300);
                     if (!bar) return null;
                     const rb = bar.getBoundingClientRect();
                     const x = Math.max(0, rb.left - 6);
@@ -1723,6 +1723,14 @@ def _audit_firstcry(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             out["status"] = "ok"
             out["note"] = f"B2C={b2c_cnt} B2B={b2b_cnt}"
 
+        # Dismiss FirstCry's dimmed 'No Records Found' modal before capturing the proof screenshot
+        try:
+            ok_btn = pg.locator("button:has-text('OK'), button:has-text('Ok')").first
+            if ok_btn.count() > 0 and ok_btn.is_visible():
+                ok_btn.click(timeout=3000)
+                pg.wait_for_timeout(500)
+        except Exception:
+            pass
         proof_ts = _upload_proof_screenshot(sb, "fc", pg, clip_mode="fc", force=force_proof)
         if proof_ts:
             out["proof_updated_at"] = proof_ts
