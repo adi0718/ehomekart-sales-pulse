@@ -361,7 +361,10 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
   useEffect(() => {
     if (isDemoMode || !session?.access_token) return;
     const intervalMs = isFastPolling ? 2500 : onlineWorkers.length > 0 ? 60000 : 20000;
-    const timer = setInterval(fetchLive, intervalMs);
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchLive();
+    }, intervalMs);
     return () => clearInterval(timer);
   }, [fetchLive, isDemoMode, session, isFastPolling, onlineWorkers.length]);
 

@@ -22,7 +22,7 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
 const OMS_ORDER_LIST_COLS =
   'brand,buyer_city,buyer_state,category_name,cgst_amount,channel_name,channel_order_id,channel_sku_raw,channel_sub_order_id,cost_of_goods,igst_amount,invoice_date,invoice_number,listing_sku_code,order_date,order_status,order_type,pack_qty,product_name,product_sku_code,qty,return_reason,return_sub_reason,sgst_amount,shipment_tracker,shipping_company,sla_date,synced_at,total,total_channel_fees';
 
-export async function fetchOrdersFromSupabase(days = 62): Promise<OmsOrder[]> {
+export async function fetchOrdersFromSupabase(days = 30): Promise<OmsOrder[]> {
   if (!supabase) return [];
   const since = new Date(Date.now() - days * 86400 * 1000).toISOString();
   const byId = new Map<string, OmsOrder>();

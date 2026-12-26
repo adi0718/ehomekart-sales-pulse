@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import type { AdsBudgetLog, DashboardTab, DateRangePreset, OmsOrder, SkuCatalogItem, StatusFilterMode } from './types';
 import {
@@ -20,12 +20,45 @@ import { SummaryStrip } from './components/SummaryStrip';
 import { LatestOrdersFeed } from './components/LatestOrdersFeed';
 import { SkuTable } from './components/SkuTable';
 import { SkuModal } from './components/SkuModal';
-import { AdsBudgetLogTab } from './components/AdsBudgetLogTab';
-import { OrderProcessingTab } from './components/OrderProcessingTab';
-import { AllOrdersCptTab } from './components/AllOrdersCptTab';
+const AdsBudgetLogTab = React.lazy(() =>
+  import('./components/AdsBudgetLogTab').then((m) => ({ default: m.AdsBudgetLogTab }))
+);
+const OrderProcessingTab = React.lazy(() =>
+  import('./components/OrderProcessingTab').then((m) => ({ default: m.OrderProcessingTab }))
+);
+const AllOrdersCptTab = React.lazy(() =>
+  import('./components/AllOrdersCptTab').then((m) => ({ default: m.AllOrdersCptTab }))
+);
 import { OrdersPrintLogs } from './components/OrdersPrintLogs';
-import { AccountingCsvTab } from './components/AccountingCsvTab';
-import { AsinHealthTab } from './components/AsinHealthTab';
+const AccountingCsvTab = React.lazy(() =>
+  import('./components/AccountingCsvTab').then((m) => ({ default: m.AccountingCsvTab }))
+);
+const AsinHealthTab = React.lazy(() =>
+  import('./components/AsinHealthTab').then((m) => ({ default: m.AsinHealthTab }))
+);
+
+function mergeOrdersBySubId(prev: OmsOrder[], incoming: OmsOrder[], keepDays = 30): OmsOrder[] {
+  const cutoffMs = Date.now() - keepDays * 86400 * 1000;
+  const byId = new Map<string, OmsOrder>();
+  for (const row of prev) {
+    if (row?.channel_sub_order_id) byId.set(row.channel_sub_order_id, row);
+  }
+  for (const row of incoming) {
+    if (row?.channel_sub_order_id) byId.set(row.channel_sub_order_id, row);
+  }
+  const out: OmsOrder[] = [];
+  for (const row of byId.values()) {
+    const t = row.order_date ? new Date(row.order_date).getTime() : NaN;
+    if (Number.isFinite(t) && t < cutoffMs) continue;
+    out.push(row);
+  }
+  out.sort((a, b) => {
+    const ta = a.order_date ? new Date(a.order_date).getTime() : 0;
+    const tb = b.order_date ? new Date(b.order_date).getTime() : 0;
+    return tb - ta;
+  });
+  return out;
+}
 
 const SHOW_ACCOUNTING_CSV_TAB = import.meta.env.VITE_SHOW_ACCOUNTING_CSV === 'true';
 import { OrdersPrintQueue } from './components/OrdersPrintQueue';
@@ -190,9 +223,9 @@ export function App() {
       }
       setIsLoading(false);
 
-      // Stage 2: Backfill full 62d order history & 500 logs silently in background
+      // Stage 2: Backfill full 30d order history & 500 logs silently in background
       Promise.all([
-        fetchOrdersFromSupabase(62),
+        fetchOrdersFromSupabase(30),
         fetchAdsBudgetLogsFromSupabase(500),
       ])
         .then(([fullOrders, fullLogs]) => {
@@ -205,6 +238,15 @@ export function App() {
     } catch (err: unknown) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to fetch from Supabase');
       setIsLoading(false);
+    }
+  }, []);
+
+  const refreshRecentOrdersOnly = useCallback(async () => {
+    try {
+      const recent = await fetchOrdersFromSupabase(2);
+      setOrders((prev) => mergeOrdersBySubId(prev, recent, 30));
+    } catch {
+      // Keep existing 30d orders intact on transient realtime error
     }
   }, []);
 
@@ -231,7 +273,7 @@ export function App() {
         () => {
           if (ordersDebounceTimer) clearTimeout(ordersDebounceTimer);
           ordersDebounceTimer = setTimeout(() => {
-            loadFromSupabase();
+            refreshRecentOrdersOnly();
           }, 1500);
         }
       )
@@ -252,7 +294,7 @@ export function App() {
       if (logsDebounceTimer) clearTimeout(logsDebounceTimer);
       supabase?.removeChannel(channel);
     };
-  }, [demoMode, session, loadFromSupabase, refreshAdsLogsOnly]);
+  }, [demoMode, session, refreshRecentOrdersOnly, refreshAdsLogsOnly]);
 
   const handleUploadFile = async (file: File) => {
     setIsLoading(true);
@@ -774,20 +816,24 @@ export function App() {
         )}
 
         {activeTab === 'orders' ? (
-          <OrderProcessingTab
-            logs={orderProcessLogs}
-            orders={orders}
-            isLoading={isLoading}
-            isDemoMode={demoMode}
-            session={session}
-            onOpenPhoneLogin={(svc) => {
-              setPhoneLoginService(svc || 'amazon');
-              setPhoneLoginOpen(true);
-            }}
-            onRefreshLogs={refreshAdsLogsOnly}
-          />
+          <Suspense fallback={<div className="p-6 text-center text-xs text-fg-muted">Loading Orders…</div>}>
+            <OrderProcessingTab
+              logs={orderProcessLogs}
+              orders={orders}
+              isLoading={isLoading}
+              isDemoMode={demoMode}
+              session={session}
+              onOpenPhoneLogin={(svc) => {
+                setPhoneLoginService(svc || 'amazon');
+                setPhoneLoginOpen(true);
+              }}
+              onRefreshLogs={refreshAdsLogsOnly}
+            />
+          </Suspense>
         ) : activeTab === 'cpt' ? (
-          <AllOrdersCptTab session={session} />
+          <Suspense fallback={<div className="p-6 text-center text-xs text-fg-muted">Loading CPT…</div>}>
+            <AllOrdersCptTab session={session} />
+          </Suspense>
         ) : activeTab === 'print' ? (
           <div className="space-y-3">
             <OrdersPrintQueue
@@ -797,22 +843,28 @@ export function App() {
             <OrdersPrintLogs session={session} />
           </div>
         ) : SHOW_ACCOUNTING_CSV_TAB && activeTab === 'accounting' ? (
-          <AccountingCsvTab session={session} isDemoMode={demoMode} />
+          <Suspense fallback={<div className="p-6 text-center text-xs text-fg-muted">Loading Accounting…</div>}>
+            <AccountingCsvTab session={session} isDemoMode={demoMode} />
+          </Suspense>
         ) : activeTab === 'ads' ? (
-          <AdsBudgetLogTab
-            logs={onlyAdsLogs}
-            isLoading={isLoading}
-            isDemoMode={demoMode}
-            session={session}
-            onOpenPhoneLogin={() => setPhoneLoginOpen(true)}
-            onRefreshLogs={refreshAdsLogsOnly}
-          />
+          <Suspense fallback={<div className="p-6 text-center text-xs text-fg-muted">Loading Ads Bot…</div>}>
+            <AdsBudgetLogTab
+              logs={onlyAdsLogs}
+              isLoading={isLoading}
+              isDemoMode={demoMode}
+              session={session}
+              onOpenPhoneLogin={() => setPhoneLoginOpen(true)}
+              onRefreshLogs={refreshAdsLogsOnly}
+            />
+          </Suspense>
         ) : activeTab === 'asin_health' ? (
-          <AsinHealthTab
-            session={session}
-            isDemoMode={demoMode}
-            onHeroSuppressedCountChange={setHeroSuppressedCount}
-          />
+          <Suspense fallback={<div className="p-6 text-center text-xs text-fg-muted">Loading ASIN Health…</div>}>
+            <AsinHealthTab
+              session={session}
+              isDemoMode={demoMode}
+              onHeroSuppressedCountChange={setHeroSuppressedCount}
+            />
+          </Suspense>
         ) : (
           <>
             <ChannelHero

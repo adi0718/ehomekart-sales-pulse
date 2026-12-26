@@ -342,6 +342,11 @@ def fetch_omsguru_exports(
         except FileNotFoundError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(2)
+        try:
+            from playwright_utils import block_heavy_assets
+            block_heavy_assets(context)
+        except Exception:
+            pass
         page = context.pages[0] if context.pages else context.new_page()
         page.on("dialog", lambda dialog: dialog.accept())
         logged_in_ok = False

@@ -517,7 +517,7 @@ def clear_post_login_interstitials(
                         cbtn = page.locator(confirm_sel).first
                         if cbtn.count() > 0 and cbtn.is_visible():
                             cbtn.click(force=True, timeout=4000)
-                            page.wait_for_timeout(2500)
+                            page.wait_for_timeout(1500)
                             acted = True
                             break
                     except Exception:
@@ -530,7 +530,7 @@ def clear_post_login_interstitials(
         if "/df/orders" not in cur_url and target_url:
             try:
                 page.goto(target_url, wait_until="domcontentloaded", timeout=35000)
-                page.wait_for_timeout(2500)
+                page.wait_for_timeout(1500)
                 acted = True
             except Exception:
                 pass
@@ -739,13 +739,13 @@ def _select_df_due_filter(pg, label):
         for el in pg.locator("select").all():
             for idx, txt in enumerate(el.locator("option").all_inner_texts()):
                 if re.search(rf"^\s*{re.escape(label)}\s*$", txt, re.I):
-                    el.select_option(index=idx, timeout=4000); pg.wait_for_timeout(2500); return True
+                    el.select_option(index=idx, timeout=4000); pg.wait_for_timeout(1500); return True
         dd = pg.locator("button:has-text('Today'),button:has-text('Tomorrow'),button:has-text('All')").first
         if dd.count() > 0 and dd.is_visible():
             dd.click(timeout=4000); pg.wait_for_timeout(500)
             opt = pg.locator(f"[role='option']:has-text('{label}'),li:has-text('{label}')").first
             if opt.count() > 0 and opt.is_visible():
-                opt.click(timeout=4000); pg.wait_for_timeout(2500); return True
+                opt.click(timeout=4000); pg.wait_for_timeout(1500); return True
     except Exception: pass
     return False
 
@@ -1090,7 +1090,7 @@ def _extract_flex_all_orders_status_map(pg: Any) -> tuple[dict[str, str], str]:
                     break
                 before_n = len(smap)
                 next_btn.click(force=True, timeout=5000)
-                pg.wait_for_timeout(3000)
+                pg.wait_for_timeout(1500)
                 _scrape_dom_rows()
                 if len(smap) == before_n:
                     break
@@ -1221,7 +1221,7 @@ def _scrape_df_tab_orders(
             ):
                 try:
                     pg.goto(alt_url, wait_until="domcontentloaded", timeout=25000)
-                    pg.wait_for_timeout(3000)
+                    pg.wait_for_timeout(1500)
                     body_check = pg.evaluate("() => (document.body?.innerText || '')")
                     if _RE_AMZ_OID.search(body_check):
                         clicked = "url"
@@ -1233,7 +1233,7 @@ def _scrape_df_tab_orders(
     except Exception as exc:
         return {}, f"err:{str(exc)[:40]}"
 
-    pg.wait_for_timeout(3000)
+    pg.wait_for_timeout(1500)
     for _ in range(6):
         try:
             body_txt = pg.evaluate("() => (document.body?.innerText || '')")
@@ -1262,7 +1262,7 @@ def _scrape_df_tab_orders(
                 break
             before_n = len(collected)
             nxt.click(force=True, timeout=4000)
-            pg.wait_for_timeout(2500)
+            pg.wait_for_timeout(1500)
             page_map = _scrape_df_order_status_map(pg, default_status=default_status)
             if not page_map:
                 body_txt = pg.evaluate("() => (document.body?.innerText || '')")
@@ -1393,12 +1393,12 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         pg = c.pages[0] if c.pages else c.new_page()
         pg.set_viewport_size({"width": 1366, "height": 1100})
         pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=35000)
-        pg.wait_for_timeout(4000)
+        pg.wait_for_timeout(1800)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             relogin_ok, _ = try_auto_relogin(pg, "amazon_df")
             if relogin_ok:
                 pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=35000)
-                pg.wait_for_timeout(4000)
+                pg.wait_for_timeout(1800)
         if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
             out["status"] = "session_expired"
             return out
@@ -1428,7 +1428,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
                     for idx, txt in enumerate(opts):
                         if re.search(r"^\s*all\b", txt, re.I):
                             el.select_option(index=idx, timeout=4000)
-                            pg.wait_for_timeout(3000)
+                            pg.wait_for_timeout(1500)
                             break
                 body_txt = pg.evaluate("() => (document.body?.innerText || '')")
                 df_raw_oids = len(set(_RE_AMZ_OID.findall(body_txt)))
@@ -1453,7 +1453,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
                     break
                 before_df = len(df_status_map)
                 nxt.click(force=True, timeout=4000)
-                pg.wait_for_timeout(2500)
+                pg.wait_for_timeout(1500)
                 df_status_map.update(_scrape_df_order_status_map(pg))
                 if len(df_status_map) == before_df:
                     break
@@ -1463,7 +1463,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
         if len(df_status_map) > 0:
             try:
                 pg.goto(PORTAL_URLS["df"], wait_until="domcontentloaded", timeout=30000)
-                pg.wait_for_timeout(3000)
+                pg.wait_for_timeout(1500)
             except Exception:
                 pass
 
@@ -1497,7 +1497,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
                             opt_today.click(timeout=4000)
                             filtered_today = True
             if filtered_today:
-                pg.wait_for_timeout(3000)
+                pg.wait_for_timeout(1500)
                 body_txt = pg.evaluate("() => (document.body?.innerText || '')")
         except Exception:
             pass
@@ -1544,7 +1544,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
                 }"""
             ) or {}
             if switched.get("checked"):
-                pg.wait_for_timeout(3500)
+                pg.wait_for_timeout(1500)
                 # Bump per-page dropdown (10|25|50|75|100) -> 100 so all of today's shipped orders load together.
                 try:
                     bumped = pg.evaluate(
@@ -1563,7 +1563,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
                         }"""
                     )
                     if bumped:
-                        pg.wait_for_timeout(3500)
+                        pg.wait_for_timeout(1500)
                 except Exception:
                     pass
                 # Wait up to 8s for Shipped order IDs to render.
@@ -1590,7 +1590,7 @@ def _audit_amazon_df(p: Any, sb: Any = None, *, force_proof: bool = False) -> di
                         if nxt.count() == 0 or not nxt.is_visible() or nxt.is_disabled():
                             break
                         nxt.click(force=True, timeout=4000)
-                        pg.wait_for_timeout(2500)
+                        pg.wait_for_timeout(1500)
                     except Exception:
                         break
                 for oid_s in ship_oids:
@@ -1668,14 +1668,14 @@ def _audit_firstcry(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
     try:
         pg = c.pages[0] if c.pages else c.new_page()
         pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
-        pg.wait_for_timeout(4500)
+        pg.wait_for_timeout(1800)
         relogin_note = ""
         if _is_signin_url(pg.url) or _has_visible_password(pg):
             relogin_ok, relogin_reason = try_auto_relogin(pg, "firstcry")
             relogin_note = f"relogin={relogin_reason}"
             if relogin_ok:
                 pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
-                pg.wait_for_timeout(4500)
+                pg.wait_for_timeout(1800)
         if _is_signin_url(pg.url) or _has_visible_password(pg):
             out["status"] = "session_expired"
             out["note"] = f"url={pg.url[:100]} {relogin_note}".strip()
@@ -1710,7 +1710,7 @@ def _audit_firstcry(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                     btn = pg.locator(f"button:has-text('{target_tab}'), a:has-text('{target_tab}'), label:has-text('{target_tab}'), span:text-is('{target_tab}')").first
                     if btn.count() > 0 and btn.is_visible():
                         btn.click(timeout=4000)
-                        pg.wait_for_timeout(2500)
+                        pg.wait_for_timeout(1500)
                 except Exception:
                     pass
             body_txt = pg.evaluate("() => (document.body?.innerText || '')") or ""
@@ -2034,7 +2034,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
         _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or _fk_is_mkt
         if _fk_logged_out:
             pg.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=35000)
-            pg.wait_for_timeout(2500)
+            pg.wait_for_timeout(1500)
             _dismiss_fk_popups(pg)
             relogin_ok, relogin_reason = try_auto_relogin(pg, "flipkart")
             if not relogin_ok:
@@ -2072,7 +2072,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             _fk_b2 = pg.evaluate("() => (document.body?.innerText || '')") or ""
             if _is_fk_marketing_page(_fk_b2):
                 pg.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=35000)
-                pg.wait_for_timeout(2500)
+                pg.wait_for_timeout(1500)
                 _dismiss_fk_popups(pg)
                 _ok, _rsn = try_auto_relogin(pg, "flipkart")
                 if not _ok:
@@ -2080,7 +2080,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                     out["note"] = f"fk_marketing_page relogin={_rsn}"
                     return out
                 pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
-                pg.wait_for_timeout(6000)
+                pg.wait_for_timeout(1800)
                 _dismiss_fk_popups(pg)
                 _fk_b2 = pg.evaluate("() => (document.body?.innerText || '')") or ""
                 if _is_fk_marketing_page(_fk_b2):
@@ -2153,17 +2153,17 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                         wait_until="domcontentloaded",
                         timeout=30000,
                     )
-                    pg.wait_for_timeout(4500)
+                    pg.wait_for_timeout(1800)
                     now_cnt = sum(1 for v in fk_status_map.values() if v == q_label)
                     if now_cnt == before_cnt:
                         pg.reload(wait_until="domcontentloaded", timeout=30000)
-                        pg.wait_for_timeout(4500)
+                        pg.wait_for_timeout(1800)
                     now_cnt = sum(1 for v in fk_status_map.values() if v == q_label)
                     if now_cnt == before_cnt:
                         oid_btn = pg.locator("button:has-text('Order ID'), [role='button']:has-text('Order ID')").first
                         if oid_btn.count() > 0 and oid_btn.is_visible():
                             oid_btn.click(force=True, timeout=4000)
-                            pg.wait_for_timeout(2500)
+                            pg.wait_for_timeout(1500)
                     # If fewer than q_cnt mapped (e.g. pendingToAccept=5/10), try switching out of Smart Groups
                     # into Order ID view and/or clearing any pre-selected date chip.
                     cur_mapped = sum(1 for v in fk_status_map.values() if v == q_label) - before_cnt
@@ -2176,7 +2176,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                                 tloc = pg.locator(toggle_sel).first
                                 if tloc.count() > 0 and tloc.is_visible():
                                     tloc.click(force=True, timeout=4000)
-                                    pg.wait_for_timeout(3000)
+                                    pg.wait_for_timeout(1500)
                             except Exception:
                                 continue
                     # Paginate through remaining pages (Flipkart defaults to small page sizes or hasMore=true).
@@ -2198,7 +2198,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                         active_page_info["hasMore"] = False
                         next_btn.scroll_into_view_if_needed(timeout=4000)
                         next_btn.click(force=True, timeout=8000)
-                        pg.wait_for_timeout(3500)
+                        pg.wait_for_timeout(1500)
                         after_mapped = sum(1 for v in fk_status_map.values() if v == q_label)
                         if after_mapped == prev_mapped:
                             break
@@ -2229,7 +2229,7 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                                         continue
                                     clicked_coords.append((cx, cy))
                                     cl.click(force=True, timeout=3000)
-                                    pg.wait_for_timeout(3200)
+                                    pg.wait_for_timeout(1500)
                                 except Exception:
                                     continue
                         except Exception:

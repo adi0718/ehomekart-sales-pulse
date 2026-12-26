@@ -64,6 +64,11 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
         except FileNotFoundError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(2)
+        try:
+            from playwright_utils import block_heavy_assets
+            block_heavy_assets(context)
+        except Exception:
+            pass
         page = context.pages[0] if context.pages else context.new_page()
         logged_in_ok = True
 

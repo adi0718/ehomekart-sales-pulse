@@ -128,6 +128,7 @@ NIGHTTIME_SYNC_CADENCE_SEC = {
     "amazon_sc": 30 * 60,
 }
 _LAST_FULL_AMZ_SC_TS = 0.0
+_LAST_FULL_OMS_SYNC_TS = 0.0
 _LAST_EXCEL_SYNC_RETRY_TS = 0.0
 
 
@@ -1622,14 +1623,15 @@ def _planner_tick(client: Any, host: str) -> None:
                     if (now_utc - ref_dt).total_seconds() >= cadence_sec:
                         should_enqueue = True
             if should_enqueue:
-                global _LAST_FULL_AMZ_SC_TS
+                global _LAST_FULL_AMZ_SC_TS, _LAST_FULL_OMS_SYNC_TS
                 sync_bucket = int(now_utc.timestamp() // cadence_sec)
                 sync_slot_key = f"sync|{sync_ch}|{sync_bucket}"
                 if sync_ch == "amazon_sc":
                     is_full_due = (time.time() - _LAST_FULL_AMZ_SC_TS) >= 3600.0
                     sync_params = {"days": "3", "fast": False} if is_full_due else {"days": "1", "fast": True}
                 elif sync_ch == "oms":
-                    sync_params = {"days": "3", "scan_counts": True}
+                    is_oms_full_due = (time.time() - _LAST_FULL_OMS_SYNC_TS) >= 3600.0
+                    sync_params = {"days": "3" if is_oms_full_due else "1", "scan_counts": True}
                 else:
                     sync_params = {}
                 inserted_sync = _try_insert_slot_job(
@@ -1648,6 +1650,8 @@ def _planner_tick(client: Any, host: str) -> None:
                 if inserted_sync:
                     if sync_ch == "amazon_sc" and not sync_params.get("fast"):
                         _LAST_FULL_AMZ_SC_TS = time.time()
+                    elif sync_ch == "oms" and sync_params.get("days") == "3":
+                        _LAST_FULL_OMS_SYNC_TS = time.time()
                     print(f"[planner:{host}] Enqueued periodic sync {sync_slot_key}", flush=True)
         except Exception as exc:
             if "23505" not in str(exc):
