@@ -327,6 +327,15 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         unshipped_count?: number;
         note?: string;
       };
+      fc?: {
+        status?: string;
+        updated_at?: string;
+        proof_updated_at?: string;
+        b2c_count?: number;
+        b2b_count?: number;
+        unshipped_count?: number;
+        note?: string;
+      };
     };
   } | null>(null);
   const [realtimeStatus, setRealtimeStatus] = useState<string>('SUBSCRIBED');
@@ -373,10 +382,11 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   useEffect(() => {
     if (isDemoMode || !session?.access_token || !portalAudit?.portals) return;
     let cancelled = false;
-    const targets: Array<{ ch: 'flex' | 'df' | 'flipkart'; ts?: string }> = [
+    const targets: Array<{ ch: 'flex' | 'df' | 'flipkart' | 'fc'; ts?: string }> = [
       { ch: 'flex', ts: portalAudit.portals.flex?.proof_updated_at },
       { ch: 'df', ts: portalAudit.portals.df?.proof_updated_at },
       { ch: 'flipkart', ts: portalAudit.portals.flipkart?.proof_updated_at },
+      { ch: 'fc', ts: portalAudit.portals.fc?.proof_updated_at },
     ];
     for (const t of targets) {
       if (!t.ts) continue;
@@ -1725,7 +1735,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         </div>
 
         {/* Option A: Wide 3-column Portal Verification Proofs Strip (readable without zooming; click to zoom) */}
-        {(proofUrls.flex || proofUrls.df || proofUrls.flipkart) && (
+        {(proofUrls.flex || proofUrls.df || proofUrls.flipkart || proofUrls.fc) && (
           <div className="rounded-xl border border-line bg-card p-2.5 shadow-2xs space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
               <span className="text-[11px] font-bold text-fg uppercase tracking-wide">
@@ -1738,7 +1748,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-stretch">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 items-stretch">
               {([
                 {
                   ch: 'flex' as const,
@@ -1762,6 +1772,13 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   badge: `Acc ${portalAudit?.portals?.flipkart?.to_accept ?? 0} · Pack ${portalAudit?.portals?.flipkart?.to_pack ?? 0}`,
                   alert: (portalAudit?.portals?.flipkart?.to_accept ?? 0) + (portalAudit?.portals?.flipkart?.to_pack ?? 0) > 0,
                   ts: portalAudit?.portals?.flipkart?.proof_updated_at || portalAudit?.updated_at || '',
+                },
+                {
+                  ch: 'fc' as const,
+                  title: 'FirstCry · Pending Orders',
+                  badge: `B2C ${portalAudit?.portals?.fc?.b2c_count ?? 0} · B2B ${portalAudit?.portals?.fc?.b2b_count ?? 0}`,
+                  alert: (portalAudit?.portals?.fc?.unshipped_count ?? 0) > 0,
+                  ts: portalAudit?.portals?.fc?.proof_updated_at || portalAudit?.updated_at || '',
                 },
               ]).map((card) => (
                 <button
@@ -1910,7 +1927,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}
-              onClick={() => callOrderApi('portal_audit', { action: 'portal_audit', channels: ['flex', 'df', 'flipkart'] })}
+              onClick={() => callOrderApi('portal_audit', { action: 'portal_audit', channels: ['flex', 'df', 'flipkart', 'fc'] })}
               className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-success-soft hover:bg-success-soft border border-success/35 text-[11px] font-semibold text-success cursor-pointer disabled:opacity-50 touch-manipulation"
             >
               <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'portal_audit' ? 'animate-spin' : ''}`} />

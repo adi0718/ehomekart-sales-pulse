@@ -58,7 +58,7 @@ AUDIT_OBJECT_NAME = "portal_oms_audit.json"
 PORTAL_URLS = {
     "flex": "https://sellerflex.amazon.in/pick",
     "df": "https://www.vendorcentral.in/hz/vendor/members/df/orders",
-    "fc": "https://in-vcom.brainbees.com/#/",
+    "fc": "https://in-vcom.brainbees.com/#/ordermanagement/pendingorders",
     "flipkart": "https://seller.flipkart.com/index.html#dashboard/active-orders",
 }
 
@@ -700,6 +700,21 @@ def _upload_proof_screenshot(
                     const width = Math.min(window.innerWidth - x, r.width + 20);
                     const height = Math.min(window.innerHeight - y, r.height + 20);
                     if (width < 300 || height < 45) return null;
+                    return { x, y, width, height };
+                }"""
+            )
+        elif clip_mode == "fc":
+            clip_box = pg.evaluate(
+                """() => {
+                    const all = [...document.querySelectorAll('div, section, span, h1, h2, h3, h4')];
+                    const bar = all.find(e => /Pending\\s+Orders\\s*\\(\\s*B2C/i.test(e.innerText || '') && e.getBoundingClientRect().height < 120 && e.getBoundingClientRect().width > 300);
+                    if (!bar) return null;
+                    const rb = bar.getBoundingClientRect();
+                    const x = Math.max(0, rb.left - 6);
+                    const y = Math.max(0, rb.top - 6);
+                    const width = Math.min(window.innerWidth - x, Math.max(rb.width + 12, window.innerWidth - x - 8));
+                    const height = Math.min(window.innerHeight - y, 360);
+                    if (width < 300 || height < 120) return null;
                     return { x, y, width, height };
                 }"""
             )
@@ -1629,10 +1644,12 @@ def _has_visible_password(pg: Any) -> bool:
     return False
 
 
-def _audit_firstcry(p: Any) -> dict[str, Any]:
+def _audit_firstcry(p: Any, sb: Any = None, *, force_proof: bool = False) -> dict[str, Any]:
     out: dict[str, Any] = {
         "status": "error",
         "unshipped_count": 0,
+        "b2c_count": 0,
+        "b2b_count": 0,
         "order_ids": [],
         "portal_url": PORTAL_URLS["fc"],
         "note": "",
@@ -1651,24 +1668,64 @@ def _audit_firstcry(p: Any) -> dict[str, Any]:
     try:
         pg = c.pages[0] if c.pages else c.new_page()
         pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
-        pg.wait_for_timeout(3500)
+        pg.wait_for_timeout(4500)
         relogin_note = ""
         if _is_signin_url(pg.url) or _has_visible_password(pg):
             relogin_ok, relogin_reason = try_auto_relogin(pg, "firstcry")
             relogin_note = f"relogin={relogin_reason}"
             if relogin_ok:
                 pg.goto(PORTAL_URLS["fc"], wait_until="domcontentloaded", timeout=35000)
-                pg.wait_for_timeout(3500)
+                pg.wait_for_timeout(4500)
         if _is_signin_url(pg.url) or _has_visible_password(pg):
             out["status"] = "session_expired"
             out["note"] = f"url={pg.url[:100]} {relogin_note}".strip()
             return out
-        body_txt = pg.evaluate("() => (document.body?.innerText || '')")
-        m_pend = re.search(r"(?:Pending|New)\s+Orders?\s*[:\-]?\s*(\d+)", body_txt, re.I)
-        cnt = int(m_pend.group(1)) if m_pend else 0
-        out["status"] = "ok"
-        out["unshipped_count"] = cnt
-        out["note"] = f"Pending={cnt}"
+
+        # Wait briefly for Angular/SPA Pending Orders banner to render B2C & B2B counts
+        body_txt = ""
+        b2c_cnt = 0
+        b2b_cnt = 0
+        matched_banner = False
+        for _ in range(8):
+            body_txt = pg.evaluate("() => (document.body?.innerText || '')") or ""
+            m_both = re.search(r"B2C\s*:\s*(\d+)\s*&\s*B2B\s*:\s*(\d+)", body_txt, re.I)
+            if m_both:
+                b2c_cnt = int(m_both.group(1))
+                b2b_cnt = int(m_both.group(2))
+                matched_banner = True
+                break
+            pg.wait_for_timeout(1200)
+
+        if not matched_banner:
+            m_pend = re.search(r"(?:Pending|New)\s+Orders?\s*[:\-]?\s*(\d+)", body_txt, re.I)
+            cnt = int(m_pend.group(1)) if m_pend else 0
+            out["status"] = "ok"
+            out["unshipped_count"] = cnt
+            out["note"] = f"Pending={cnt}"
+        else:
+            # Switch to B2B tab if B2B has pending orders (shows the actual rows in the proof shot!)
+            target_tab = "B2B" if b2b_cnt > 0 else ("B2C" if b2c_cnt > 0 else "B2B")
+            if b2b_cnt > 0 or (b2c_cnt == 0 and b2b_cnt == 0):
+                try:
+                    btn = pg.locator(f"button:has-text('{target_tab}'), a:has-text('{target_tab}'), label:has-text('{target_tab}'), span:text-is('{target_tab}')").first
+                    if btn.count() > 0 and btn.is_visible():
+                        btn.click(timeout=4000)
+                        pg.wait_for_timeout(2500)
+                except Exception:
+                    pass
+            body_txt = pg.evaluate("() => (document.body?.innerText || '')") or ""
+            fc_oids = sorted(set(re.findall(r"\b\d{6}[A-Z0-9]{6,10}\b", body_txt)))
+            fc_oids = [x for x in fc_oids if any(ch.isalpha() for ch in x)]
+            out["b2c_count"] = b2c_cnt
+            out["b2b_count"] = b2b_cnt
+            out["unshipped_count"] = b2c_cnt + b2b_cnt
+            out["order_ids"] = fc_oids[:25]
+            out["status"] = "ok"
+            out["note"] = f"B2C={b2c_cnt} B2B={b2b_cnt}"
+
+        proof_ts = _upload_proof_screenshot(pg, sb, "fc", clip_mode="fc", force=force_proof)
+        if proof_ts:
+            out["proof_updated_at"] = proof_ts
     except Exception as exc:
         out["note"] = str(exc)[:200]
     finally:
@@ -2340,6 +2397,10 @@ def run_portal_oms_audit(
                 step(jr, "auditing Flipkart")
                 heartbeat(jr)
                 new_res = _audit_flipkart(p, sb, force_proof=force_proof)
+            elif ch == "fc":
+                step(jr, "auditing FirstCry")
+                heartbeat(jr)
+                new_res = _audit_firstcry(p, sb, force_proof=force_proof)
             else:
                 step(jr, f"auditing {ch}")
                 heartbeat(jr)

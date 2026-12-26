@@ -754,7 +754,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, audit });
     }
     const wantProof = String(req.query?.portal_proof || '').trim().toLowerCase();
-    if (['flex', 'df', 'flipkart'].includes(wantProof)) {
+    if (['flex', 'df', 'flipkart', 'fc'].includes(wantProof)) {
       const objUrl = `${supabaseUrl.replace(/\/$/, '')}/storage/v1/object/bot-sessions/portal_proof_${wantProof}.jpg`;
       const imgResp = await fetch(objUrl, {
         headers: {
@@ -1432,8 +1432,8 @@ export default async function handler(req, res) {
 
   if (action === 'portal_audit') {
     const chs = Array.isArray(body?.channels) && body.channels.length
-      ? body.channels.map((c) => String(c).trim().toLowerCase()).filter((c) => ['flex', 'df', 'flipkart'].includes(c))
-      : ['flex', 'df', 'flipkart'];
+      ? body.channels.map((c) => String(c).trim().toLowerCase()).filter((c) => ['flex', 'df', 'flipkart', 'fc'].includes(c))
+      : ['flex', 'df', 'flipkart', 'fc'];
     const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
       type: 'scan',
       channel: 'portal_audit',
