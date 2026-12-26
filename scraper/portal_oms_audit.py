@@ -2359,7 +2359,7 @@ def run_portal_oms_audit(
     heartbeat(jr)
     now_dt = _now_ist()
     date_str = now_dt.strftime("%Y-%m-%d")
-    wanted = [c.strip().lower() for c in (channels or ["flex", "df", "flipkart"]) if c.strip()]
+    wanted = [c.strip().lower() for c in (channels or ["flex", "df", "flipkart", "fc"]) if c.strip()]
     # After 4:00 PM IST, skip Amazon DF today-cutoff mismatch checks (orders roll to next day).
     if now_dt.hour >= 16 and "df" in wanted and channels is None:
         wanted = [c for c in wanted if c != "df"]
@@ -2547,7 +2547,7 @@ def run_portal_oms_audit(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Independent read-only Platform Truth vs. OMSGuru audit.")
-    parser.add_argument("--channels", default="flex,df,flipkart", help="Comma-separated channels to audit")
+    parser.add_argument("--channels", default="flex,df,flipkart,fc", help="Comma-separated channels to audit")
     parser.add_argument("--no-notify", action="store_true", help="Suppress ntfy notifications")
     args = parser.parse_args()
     chs = [c.strip().lower() for c in args.channels.split(",") if c.strip()]

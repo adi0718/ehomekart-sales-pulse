@@ -1618,6 +1618,36 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     );
                   })()}
 
+                  {meta.key === 'fc' && (() => {
+                    const fc = portalAudit?.portals?.fc;
+                    if (!fc || fc.status !== 'ok') {
+                      return (
+                        <div className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-fg-muted flex items-center justify-between gap-1.5">
+                          <span className="truncate">Portal: pending</span>
+                        </div>
+                      );
+                    }
+                    const b2c = fc.b2c_count ?? 0;
+                    const b2b = fc.b2b_count ?? 0;
+                    const isAlert = (fc.unshipped_count ?? b2c + b2b) > 0;
+                    return (
+                      <div
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-mono-num flex items-center justify-between gap-1.5 ${
+                          isAlert
+                            ? 'border-danger/45 bg-danger-soft text-danger font-bold'
+                            : 'border-success/35 bg-success-soft text-success'
+                        }`}
+                      >
+                        <span className="font-sans font-semibold truncate">
+                          ● B2C <b>{b2c}</b> · B2B <b>{b2b}</b>
+                        </span>
+                        <span className="text-[11px] opacity-75 shrink-0">
+                          {formatIstTime(fc.updated_at || portalAudit?.updated_at || '')}
+                        </span>
+                      </div>
+                    );
+                  })()}
+
                   {/* Tight Next / Last / Date Checkboxes */}
                   <div className="pt-1.5 border-t border-line space-y-0.5 text-[11px]">
                     <div className="flex items-center gap-1 min-w-0">

@@ -3844,13 +3844,14 @@ def main() -> None:
                 )
                 if rc != 0:
                     overall_rc = rc
-                # Update audit proof screenshot for THIS channel only after live processing (all channels except FirstCry)
+                # Update audit proof screenshot for THIS channel only after live processing (flex, flipkart, df, fc)
                 if not args.dry_run and not getattr(args, "scan_only", False):
                     _ch_l = str(ch_key or "").strip().lower()
                     _pa_ch = (
                         "flex" if _ch_l in ("flex", "amazon_flex", "sellerflex")
                         else ("flipkart" if _ch_l in ("flipkart", "fk")
-                        else ("df" if _ch_l in ("df", "amazon_df") else ""))
+                        else ("df" if _ch_l in ("df", "amazon_df")
+                        else ("fc" if _ch_l in ("fc", "firstcry") else "")))
                     )
                     if _pa_ch:
                         try:
