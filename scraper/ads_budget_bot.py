@@ -699,7 +699,7 @@ def set_ads_date_range(page: Page, lookback_days: int) -> str:
             page.keyboard.press("Escape")
 
         if applied_label:
-            page.wait_for_timeout(1800)
+            page.wait_for_timeout(3500)
             print(f"[STRATEGY] Date range set to: {applied_label}")
             return applied_label
         page.keyboard.press("Escape")
@@ -721,18 +721,19 @@ def read_campaign_acos_rows(page: Page) -> list[dict[str, Any]]:
           const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
           const vp = document.querySelector('.ag-center-cols-viewport');
           if (vp) {
-            // 1. Read campaign names while scrollLeft = 0
-            const namesMap = {};
-            for (const row of document.querySelectorAll('.ag-center-cols-container [row-index], .ag-pinned-left-cols-container [row-index]')) {
-              const ri = row.getAttribute('row-index');
-              const cell = row.querySelector('[col-id="name"]');
-              if (ri != null && cell) namesMap[ri] = norm(cell.innerText).slice(0, 80);
-            }
-            // 2. Sweep horizontally across AG Grid to find the virtualized ACOS column
-            const maxScroll = Math.max(0, vp.scrollWidth - vp.clientWidth);
+            const bvp = document.querySelector('.ag-body-viewport') || vp;
+            const maxX = Math.max(0, vp.scrollWidth - vp.clientWidth);
+            const maxY = Math.max(0, bvp.scrollHeight - bvp.clientHeight);
+            const yStep = Math.max(250, Math.floor((bvp.clientHeight || 500) * 0.8));
+            const maxSteps = 30;
+
+            // 1. Sweep horizontally once to discover the ACOS col-id & its scrollLeft
+            let acosCid = null;
+            let acosX = 0;
             const seenCols = {};
-            for (let x = 0; x <= maxScroll + 400; x += 400) {
-              vp.scrollLeft = Math.min(x, maxScroll);
+            for (let x = 0; x <= maxX + 400; x += 400) {
+              const targetX = Math.min(x, maxX);
+              vp.scrollLeft = targetX;
               await new Promise(r => setTimeout(r, 250));
               const headers = Array.from(document.querySelectorAll('.ag-header-cell[col-id]'));
               for (const h of headers) {
@@ -745,27 +746,73 @@ def read_campaign_acos_rows(page: Page) -> list[dict[str, Any]]:
                 return cid === 'acos' || cid.includes('acos') || /^acos\\b|\\bacos\\b/.test(txt);
               });
               if (acosHeader) {
-                const acosCid = acosHeader.getAttribute('col-id');
-                const rows = [];
-                for (const row of document.querySelectorAll('.ag-center-cols-container [row-index]')) {
-                  const ri = row.getAttribute('row-index');
-                  const cell = row.querySelector(`[col-id="${acosCid}"]`);
-                  if (ri == null || !cell) continue;
-                  const idx = Number(ri);
-                  rows.push({
-                    row_index: idx,
-                    name: namesMap[ri] || `Row ${idx + 1}`,
-                    acos_text: norm(cell.innerText),
-                  });
-                }
-                vp.scrollLeft = 0;
-                await new Promise(r => setTimeout(r, 150));
-                return { mode: 'ag-grid', acosIdx: 0, acosCid, headers: Object.keys(seenCols), rows };
+                acosCid = acosHeader.getAttribute('col-id');
+                acosX = targetX;
+                break;
               }
-              if (x >= maxScroll) break;
+              if (x >= maxX) break;
             }
+            if (!acosCid) {
+              vp.scrollLeft = 0;
+              bvp.scrollTop = 0;
+              return { mode: 'ag-grid', acosIdx: -1, headers: Object.values(seenCols), colIds: Object.keys(seenCols), rows: [] };
+            }
+
+            // 2. Sweep vertically at scrollLeft=0 to collect ALL campaign names by row-index
+            const namesMap = {};
             vp.scrollLeft = 0;
-            return { mode: 'ag-grid', acosIdx: -1, headers: Object.values(seenCols), colIds: Object.keys(seenCols), rows: [] };
+            bvp.scrollTop = 0;
+            await new Promise(r => setTimeout(r, 200));
+            for (let step = 0; step < maxSteps; step++) {
+              const targetY = Math.min(step * yStep, maxY);
+              bvp.scrollTop = targetY;
+              await new Promise(r => setTimeout(r, 200));
+              for (const row of document.querySelectorAll('.ag-center-cols-container [row-index], .ag-pinned-left-cols-container [row-index]')) {
+                const ri = row.getAttribute('row-index');
+                const cell = row.querySelector('[col-id="name"]');
+                if (ri != null && cell && !namesMap[ri]) {
+                  namesMap[ri] = norm(cell.innerText).slice(0, 80);
+                }
+              }
+              if (targetY >= maxY) break;
+            }
+
+            // 3. Sweep vertically at acosX to collect ALL ACOS cells by row-index
+            const acosMap = {};
+            vp.scrollLeft = acosX;
+            bvp.scrollTop = 0;
+            await new Promise(r => setTimeout(r, 250));
+            for (let step = 0; step < maxSteps; step++) {
+              const targetY = Math.min(step * yStep, maxY);
+              bvp.scrollTop = targetY;
+              await new Promise(r => setTimeout(r, 250));
+              for (const row of document.querySelectorAll('.ag-center-cols-container [row-index]')) {
+                const ri = row.getAttribute('row-index');
+                const cell = row.querySelector(`[col-id="${acosCid}"]`);
+                if (ri != null && cell) {
+                  acosMap[ri] = norm(cell.innerText);
+                }
+              }
+              if (targetY >= maxY) break;
+            }
+
+            vp.scrollLeft = 0;
+            bvp.scrollTop = 0;
+            await new Promise(r => setTimeout(r, 150));
+
+            const allIndices = Array.from(new Set([...Object.keys(namesMap), ...Object.keys(acosMap)]))
+              .map(Number)
+              .filter(n => !Number.isNaN(n))
+              .sort((a, b) => a - b);
+            const rows = allIndices.map(idx => {
+              const ri = String(idx);
+              return {
+                row_index: idx,
+                name: namesMap[ri] || `Row ${idx + 1}`,
+                acos_text: acosMap[ri] || '',
+              };
+            });
+            return { mode: 'ag-grid', acosIdx: 0, acosCid, headers: Object.keys(seenCols), rows };
           }
           // Fallback: plain ARIA grid or HTML table
           let headerCells = Array.from(document.querySelectorAll('[role="columnheader"]'));
