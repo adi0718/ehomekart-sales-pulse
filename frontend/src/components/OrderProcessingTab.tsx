@@ -401,6 +401,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         updated_at?: string;
         proof_updated_at?: string;
         pending?: number;
+        b2c_count?: number;
+        b2b_count?: number;
         b2b?: number;
         total?: number;
         unshipped_count?: number;
@@ -1488,11 +1490,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     ];
                   })()
                 : meta.key === 'fc'
-                ? [
-                    { label: 'Pending B2C', value: snap.today ?? 0, alert: (snap.today ?? 0) > 0 },
-                    { label: 'B2B', value: 0 },
-                    { label: 'Total', value: snap.total ?? 0 },
-                  ]
+                ? (() => {
+                    const fcB2c = fc?.b2c_count ?? fc?.pending ?? 0;
+                    const fcB2b = fc?.b2b_count ?? fc?.b2b ?? 0;
+                    const fcTotal = fc?.unshipped_count ?? fc?.total ?? fcB2c + fcB2b;
+                    return [
+                      { label: 'Pending B2C', value: fcB2c, alert: fcB2c > 0 },
+                      { label: 'B2B', value: fcB2b, alert: fcB2b > 0 },
+                      { label: 'Total', value: fcTotal },
+                    ];
+                  })()
                 : [
                     { label: 'Accepted', value: fk?.to_accept ?? 0, alert: (fk?.to_accept ?? 0) > 0 },
                     { label: 'Packed', value: fk?.to_pack ?? 0, alert: (fk?.to_pack ?? 0) > 0 },
@@ -1798,7 +1805,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}
-              onClick={() => callOrderApi('portal_audit', { action: 'portal_audit', channels: ['flex', 'df', 'flipkart'] })}
+              onClick={() => callOrderApi('portal_audit', { action: 'portal_audit', channels: ['flex', 'df', 'flipkart', 'fc'] })}
               className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-success-soft hover:bg-success-soft border border-success/35 text-[11px] font-semibold text-success cursor-pointer disabled:opacity-50 touch-manipulation"
             >
               <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'portal_audit' ? 'animate-spin' : ''}`} />
