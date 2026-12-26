@@ -615,21 +615,42 @@ def set_ads_date_range(page: Page, lookback_days: int) -> str:
         preset_candidates.append(("Last 14 days", re.compile(r"Last\s*14\s*days", re.I)))
 
     try:
-        date_btn = page.locator(
+        # Amazon Ads renders TWO date pickers: (1) top KPI summary bar, (2) Performance + Campaigns table toolbar.
+        # We MUST click the table toolbar's date picker (the LAST date button above the grid), not the top KPI bar.
+        date_candidates = page.locator(
             '[data-e2e-id*="date" i] button, button[data-e2e-id*="date" i], '
             'button[aria-label*="date" i], [data-testid*="date-range" i] button'
-        ).first
-        if date_btn.count() == 0:
-            date_btn = page.get_by_role(
+        )
+        if date_candidates.count() == 0:
+            date_candidates = page.get_by_role(
                 "button",
                 name=re.compile(
-                    r"(Today|Yesterday|Last\s+\d+\s+days|This\s+month|Last\s+month|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\b)",
+                    r"(Today|Yesterday|Last\s+\d+\s+days|This\s+month|Last\s+month|\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec),?\s+\d{4}\b|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\b)",
                     re.I,
                 ),
-            ).first
-        if date_btn.count() == 0:
+            )
+        if date_candidates.count() == 0:
             print("[STRATEGY] Date-range button not found; keeping current portal date range.")
             return "unchanged (button not found)"
+
+        # Pick the last visible date button that isn't a column header ("start date"/"end date")
+        date_btn = None
+        for idx in range(date_candidates.count() - 1, -1, -1):
+            cand = date_candidates.nth(idx)
+            try:
+                if not cand.is_visible():
+                    continue
+                txt = (cand.inner_text(timeout=1500) or "").strip()
+                if re.search(r"start\s+date|end\s+date", txt, re.I):
+                    continue
+                date_btn = cand
+                print(f"[STRATEGY] Clicking table date picker button: '{txt}'")
+                break
+            except Exception:
+                continue
+        if date_btn is None:
+            print("[STRATEGY] No visible table date-range button found; keeping current portal date range.")
+            return "unchanged (button not visible)"
 
         date_btn.scroll_into_view_if_needed(timeout=4000)
         date_btn.click(timeout=8000)
