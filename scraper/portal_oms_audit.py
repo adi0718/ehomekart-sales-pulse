@@ -1723,7 +1723,7 @@ def _audit_firstcry(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
             out["status"] = "ok"
             out["note"] = f"B2C={b2c_cnt} B2B={b2b_cnt}"
 
-        proof_ts = _upload_proof_screenshot(pg, sb, "fc", clip_mode="fc", force=force_proof)
+        proof_ts = _upload_proof_screenshot(sb, "fc", pg, clip_mode="fc", force=force_proof)
         if proof_ts:
             out["proof_updated_at"] = proof_ts
     except Exception as exc:

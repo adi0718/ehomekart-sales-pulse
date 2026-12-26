@@ -100,7 +100,10 @@ def slim_storage_state(
             ourl = str(orig.get("origin") or "")
             if flt and flt not in ourl.lower():
                 continue
-            ls = orig.get("localStorage") or []
+            ls = [
+                e for e in (orig.get("localStorage") or [])
+                if isinstance(e, dict) and len(str(e.get("value") or "")) <= 100_000
+            ]
             if ls:
                 origins_out.append({"origin": ourl, "localStorage": ls})
     return {"cookies": cleaned, "origins": origins_out}
