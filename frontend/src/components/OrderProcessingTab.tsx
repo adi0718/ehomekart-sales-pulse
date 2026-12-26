@@ -312,6 +312,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         updated_at?: string;
         proof_updated_at?: string;
         due_today?: number;
+        new_all?: number;
+        all_new?: number;
         total_unshipped?: number;
         unshipped_count?: number;
         filtered_today?: boolean;
@@ -1408,10 +1410,16 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     { label: 'Packed', value: packedToday },
                   ]
                 : meta.key === 'df'
-                ? [
-                    { label: 'Today', value: df?.due_today ?? 0, alert: (df?.due_today ?? 0) > 0 },
-                    { label: 'Total', value: df?.total_unshipped ?? df?.unshipped_count ?? 0 },
-                  ]
+                ? (() => {
+                    const dfDueToday = df?.due_today ?? 0;
+                    const dfNewAll = df?.new_all ?? df?.all_new ?? snap.total ?? 0;
+                    const dfTotal = df?.total_unshipped ?? df?.unshipped_count ?? 0;
+                    return [
+                      { label: 'Today', value: dfDueToday, alert: dfDueToday > 0 },
+                      { label: 'All', value: dfNewAll, alert: dfNewAll > 0 },
+                      { label: 'Total', value: dfTotal },
+                    ];
+                  })()
                 : meta.key === 'fc'
                 ? [
                     { label: 'Pending B2C', value: snap.today ?? 0, alert: (snap.today ?? 0) > 0 },
