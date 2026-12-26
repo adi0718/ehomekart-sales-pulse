@@ -310,6 +310,102 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
     );
   };
 
+  const [strategyMode, setStrategyMode] = useState<'conservative' | 'aggressive' | 'hybrid'>('hybrid');
+  const [acosStopPct, setAcosStopPct] = useState<number>(35);
+  const [acosBoostPct, setAcosBoostPct] = useState<number>(15);
+  const [daypartingEnabled, setDaypartingEnabled] = useState<boolean>(false);
+  const [strategySaving, setStrategySaving] = useState<boolean>(false);
+  const [strategyMsg, setStrategyMsg] = useState<string>('');
+  const [shadowSim, setShadowSim] = useState<Record<string, { stopped_count: number; boosted_count: number; spend_saved_inr: number; extra_boost_inr: number; net_delta_inr: number }> | null>(null);
+  const [shadowBusy, setShadowBusy] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (isDemoMode || !session?.access_token) return;
+    fetch('/api/order-actions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ action: 'get_ads_strategy' }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const c = d?.config;
+        if (!c) return;
+        if (['conservative', 'aggressive', 'hybrid'].includes(c.mode)) setStrategyMode(c.mode);
+        if (typeof c.acos_stop_pct === 'number') setAcosStopPct(c.acos_stop_pct);
+        if (typeof c.acos_boost_pct === 'number') setAcosBoostPct(c.acos_boost_pct);
+        if (typeof c.dayparting_enabled === 'boolean') setDaypartingEnabled(c.dayparting_enabled);
+      })
+      .catch(() => {});
+  }, [isDemoMode, session?.access_token]);
+
+  const saveAdsStrategy = async (overrides?: Partial<{ mode: 'conservative' | 'aggressive' | 'hybrid'; acos_stop_pct: number; acos_boost_pct: number; dayparting_enabled: boolean }>) => {
+    if (!session?.access_token) return;
+    const next = {
+      mode: overrides?.mode ?? strategyMode,
+      acos_stop_pct: overrides?.acos_stop_pct ?? acosStopPct,
+      acos_boost_pct: overrides?.acos_boost_pct ?? acosBoostPct,
+      dayparting_enabled: overrides?.dayparting_enabled ?? daypartingEnabled,
+      peak_start_hour: 10,
+      peak_end_hour: 22,
+    };
+    setStrategySaving(true);
+    setStrategyMsg('');
+    try {
+      const resp = await fetch('/api/order-actions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ action: 'save_ads_strategy', ...next }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.ok) {
+        setStrategyMode(next.mode);
+        setAcosStopPct(next.acos_stop_pct);
+        setAcosBoostPct(next.acos_boost_pct);
+        setDaypartingEnabled(next.dayparting_enabled);
+        setStrategyMsg(data.message || 'Saved.');
+      } else {
+        setStrategyMsg(data?.message || 'Save failed.');
+      }
+    } finally {
+      setStrategySaving(false);
+    }
+  };
+
+  const runShadowSim = async () => {
+    if (!session?.access_token) return;
+    setShadowBusy(true);
+    setStrategyMsg('');
+    try {
+      const resp = await fetch('/api/order-actions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          action: 'ads_shadow_sim',
+          acos_stop_pct: acosStopPct,
+          acos_boost_pct: acosBoostPct,
+        }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.ok && data?.sim) {
+        setShadowSim(data.sim);
+        setStrategyMsg(`Simulated ${data.sample_rows || 0} log row(s) from last 7d (read-only).`);
+      } else {
+        setStrategyMsg(data?.message || 'Simulation failed.');
+      }
+    } finally {
+      setShadowBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-3">
       {activeWaitingLog && (
@@ -456,6 +552,110 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           </p>
         </div>
       </section>
+
+      {/* Strategy Mode, Dayparting & 7d Shadow Simulator */}
+      {!isDemoMode && (
+        <section className="bg-card rounded-xl border border-line p-3.5 shadow-2xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-fg uppercase tracking-wide flex items-center gap-1.5">
+              <Zap className="w-3.5 h-3.5 text-fg-muted" />
+              Ads Strategy Mode
+            </h3>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['conservative', 'aggressive', 'hybrid'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={strategySaving}
+                  onClick={() => saveAdsStrategy({ mode: m })}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold capitalize cursor-pointer disabled:opacity-50 ${
+                    strategyMode === m
+                      ? 'bg-accent-soft border-accent/40 text-accent-text'
+                      : 'bg-subtle border-line text-fg-2 hover:text-fg'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={strategySaving}
+                onClick={() => saveAdsStrategy({ dayparting_enabled: !daypartingEnabled })}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
+                  daypartingEnabled
+                    ? 'bg-warning-soft border-warning/40 text-warning'
+                    : 'bg-subtle border-line text-fg-2 hover:text-fg'
+                }`}
+                title="Aggressive during 10–22 IST, Conservative outside peak hours"
+              >
+                Dayparting 10–22 IST: {daypartingEnabled ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                disabled={shadowBusy}
+                onClick={runShadowSim}
+                className="px-2.5 py-1 rounded-lg border border-info/40 bg-info-soft text-info text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {shadowBusy ? 'Simulating…' : 'Shadow Mode (7d)'}
+              </button>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-fg-2">
+            <label className="inline-flex items-center gap-1.5">
+              Stop boost &gt;
+              <input
+                type="number"
+                min={1}
+                max={200}
+                value={acosStopPct}
+                onChange={(e) => setAcosStopPct(Number(e.target.value) || 35)}
+                className="w-14 px-1.5 py-0.5 rounded border border-line bg-subtle text-fg font-mono-num"
+              />
+              % ACoS
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              2× boost &lt;
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={acosBoostPct}
+                onChange={(e) => setAcosBoostPct(Number(e.target.value) || 15)}
+                className="w-14 px-1.5 py-0.5 rounded border border-line bg-subtle text-fg font-mono-num"
+              />
+              % ACoS
+            </label>
+            <button
+              type="button"
+              disabled={strategySaving}
+              onClick={() => saveAdsStrategy()}
+              className="px-2 py-0.5 rounded border border-line bg-card text-fg font-semibold hover:bg-subtle cursor-pointer"
+            >
+              Save Thresholds
+            </button>
+            {strategyMsg && <span className="text-fg-muted">{strategyMsg}</span>}
+          </div>
+          {shadowSim && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              {(['conservative', 'aggressive', 'hybrid'] as const).map((m) => {
+                const s = shadowSim[m];
+                if (!s) return null;
+                return (
+                  <div key={m} className="rounded-lg border border-line bg-subtle px-3 py-2 text-[11px] space-y-0.5">
+                    <div className="font-bold text-fg capitalize">{m}</div>
+                    <div className="font-mono-num text-fg-2">
+                      Stop: <b>{s.stopped_count}</b> · 2× Boost: <b>{s.boosted_count}</b>
+                    </div>
+                    <div className="font-mono-num text-fg-2">
+                      Saved: <b>₹{s.spend_saved_inr}</b> · Extra: <b>₹{s.extra_boost_inr}</b>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Daily Automation Rule Schedule Bar */}
       <section className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">

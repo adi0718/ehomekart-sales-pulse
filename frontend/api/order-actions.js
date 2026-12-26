@@ -1457,6 +1457,132 @@ export default async function handler(req, res) {
     });
   }
 
+  if (action === 'pause_auto' || action === 'resume_auto') {
+    if (!useQueue) {
+      return res.status(400).json({ error: 'QUEUE_REQUIRED', message: `${action} requires the local worker queue.` });
+    }
+    const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+      type: 'scan',
+      channel: action,
+      params: {},
+      priority: 95,
+      requested_by: auth.email,
+    });
+    return res.status(200).json({
+      ok: true,
+      mode: 'queue',
+      action,
+      paused: action === 'pause_auto',
+      jobId: q.job.id,
+      job_id: q.job.id,
+      message:
+        action === 'pause_auto'
+          ? `Queued #${q.job.id} — pausing scheduled orders/sync (print & manual stay live).`
+          : `Queued #${q.job.id} — resuming scheduled automation.`,
+    });
+  }
+
+  if (action === 'get_auto_paused') {
+    try {
+      const r = await fetch(`${supabaseUrl}/storage/v1/object/bot-sessions/ops_auto_paused.json`, {
+        headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+      });
+      if (!r.ok) return res.status(200).json({ ok: true, paused: false });
+      const data = await r.json();
+      return res.status(200).json({ ok: true, paused: Boolean(data?.paused) });
+    } catch {
+      return res.status(200).json({ ok: true, paused: false });
+    }
+  }
+
+  if (action === 'get_ads_strategy') {
+    const defCfg = {
+      mode: 'hybrid',
+      acos_stop_pct: 35,
+      acos_boost_pct: 15,
+      dayparting_enabled: false,
+      peak_start_hour: 10,
+      peak_end_hour: 22,
+    };
+    try {
+      const r = await fetch(`${supabaseUrl}/storage/v1/object/bot-sessions/ads_strategy_config.json`, {
+        headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+      });
+      if (!r.ok) return res.status(200).json({ ok: true, config: defCfg });
+      const data = await r.json();
+      return res.status(200).json({ ok: true, config: { ...defCfg, ...data } });
+    } catch {
+      return res.status(200).json({ ok: true, config: defCfg });
+    }
+  }
+
+  if (action === 'save_ads_strategy') {
+    const modeRaw = String(body.mode || 'hybrid').toLowerCase();
+    const mode = ['conservative', 'aggressive', 'hybrid'].includes(modeRaw) ? modeRaw : 'hybrid';
+    const cfg = {
+      mode,
+      acos_stop_pct: Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35)),
+      acos_boost_pct: Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15)),
+      dayparting_enabled: Boolean(body.dayparting_enabled),
+      peak_start_hour: Math.max(0, Math.min(23, Number(body.peak_start_hour ?? 10))),
+      peak_end_hour: Math.max(0, Math.min(24, Number(body.peak_end_hour ?? 22))),
+    };
+    const up = await fetch(`${supabaseUrl}/storage/v1/object/bot-sessions/ads_strategy_config.json`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+        'x-upsert': 'true',
+      },
+      body: JSON.stringify(cfg),
+    });
+    if (!up.ok) {
+      return res.status(502).json({ error: 'SAVE_FAILED', message: 'Could not save ads strategy config.' });
+    }
+    return res.status(200).json({ ok: true, config: cfg, message: `Saved Ads strategy: ${mode.toUpperCase()}.` });
+  }
+
+  if (action === 'ads_shadow_sim') {
+    const stopPct = Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35));
+    const boostPct = Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15));
+    const since = new Date(Date.now() - 7 * 86400 * 1000).toISOString();
+    try {
+      const r = await fetch(
+        `${supabaseUrl}/rest/v1/ads_budget_logs?select=budget_added,status,acos_7d,run_at&run_at=gte.${encodeURIComponent(since)}&limit=500`,
+        { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
+      );
+      const rows = r.ok ? await r.json() : [];
+      const modes = ['conservative', 'aggressive', 'hybrid'];
+      const sim = {};
+      for (const m of modes) {
+        let stopped = 0, boosted = 0, saved = 0, extra = 0;
+        for (const row of Array.isArray(rows) ? rows : []) {
+          const spend = Math.max(0, Number(row?.budget_added || 0));
+          const acos = row?.acos_7d !== null && row?.acos_7d !== undefined ? Number(row.acos_7d) : null;
+          if (acos === null || Number.isNaN(acos)) continue;
+          if ((m === 'conservative' || m === 'hybrid') && acos > stopPct) {
+            stopped += 1;
+            saved += spend;
+          } else if ((m === 'aggressive' || m === 'hybrid') && acos < boostPct) {
+            boosted += 1;
+            extra += spend;
+          }
+        }
+        sim[m] = {
+          stopped_count: stopped,
+          boosted_count: boosted,
+          spend_saved_inr: Math.round(saved),
+          extra_boost_inr: Math.round(extra),
+          net_delta_inr: Math.round(extra - saved),
+        };
+      }
+      return res.status(200).json({ ok: true, sample_rows: Array.isArray(rows) ? rows.length : 0, acos_stop_pct: stopPct, acos_boost_pct: boostPct, sim });
+    } catch (err) {
+      return res.status(500).json({ error: 'SIM_FAILED', message: err instanceof Error ? err.message : 'Simulation failed' });
+    }
+  }
+
   if (action === 'health_check' || action === 'clear_locks' || action === 'restart_workers') {
     if (!useQueue) {
       return res.status(400).json({ error: 'QUEUE_REQUIRED', message: `${action} requires the local worker queue.` });

@@ -316,7 +316,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
 
   const runQueueAction = useCallback(
     async (
-      printAction: 'scan' | 'merge' | 'mark_printed' | 'delete' | 'print' | 'printer_prefs',
+      printAction: 'scan' | 'merge' | 'mark_printed' | 'delete' | 'print' | 'printer_prefs' | 'reprint_last_batch',
       files: string[] = [],
       extra: { printer?: string; confirmText?: string } = {}
     ) => {
@@ -716,6 +716,20 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
           >
             <Settings2 className="w-3.5 h-3.5" />
             {showPrinterSettings ? 'Hide Printer Settings' : 'Printer Settings (4)'}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              runQueueAction('reprint_last_batch', [], {
+                confirmText: 'Reprint the most recently printed batch from today\'s PRINTED/ folder?',
+              })
+            }
+            disabled={busyAction !== null}
+            className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg border border-warning/40 bg-warning-soft text-warning hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            title="One-tap reprint of the latest PDF in PRINTED/ (e.g. after a roll jam)"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Reprint Last
           </button>
           <button
             type="button"

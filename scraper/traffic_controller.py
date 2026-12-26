@@ -69,10 +69,17 @@ def _channel_to_portal(channel: str) -> str | None:
 
 
 def job_needs_browser(job: dict[str, Any]) -> bool:
-    """Return False for zero-browser fast paths (print queue, worker reload, health check, clear locks)."""
+    """Return False for zero-browser fast paths (print queue, worker reload, health check, clear locks, pause/resume)."""
     jtype = str(job.get("type") or "").strip().lower()
     channel = str(job.get("channel") or "").strip().lower()
-    if jtype == "scan" and channel in ("print_queue", "worker_reload", "health_check", "clear_locks"):
+    if jtype == "scan" and channel in (
+        "print_queue",
+        "worker_reload",
+        "health_check",
+        "clear_locks",
+        "pause_auto",
+        "resume_auto",
+    ):
         return False
     return True
 

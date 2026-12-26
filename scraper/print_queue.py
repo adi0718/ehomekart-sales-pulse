@@ -1965,6 +1965,53 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             "order_ids": [],
         })
         return res
+    if action == "reprint_last_batch":
+        tp_dir, pr_dir, _ = _get_day_dirs(date_str)
+        pdfs = sorted(
+            [p for p in pr_dir.glob("*.pdf") if p.is_file() and p.stat().st_size > 0],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if not pdfs:
+            raise RuntimeError(f"No printed PDFs found in PRINTED/ for {date_str}")
+        target = pdfs[0]
+        target_name = target.name
+        tmp_name = f"_REPRINT_LAST_{target_name}"
+        tmp_path = tp_dir / tmp_name
+        pgs = 1
+        try:
+            import fitz
+            with fitz.open(str(target)) as doc:
+                pgs = max(1, doc.page_count)
+        except Exception:
+            pass
+        shutil.copy2(str(target), str(tmp_path))
+        try:
+            res = print_items_on_pc(
+                date_str,
+                [tmp_name],
+                printer,
+                label_printer=label_printer,
+                invoice_printer=invoice_printer,
+                mrp_printer=mrp_printer,
+                label_settings=params.get("label_settings") if isinstance(params.get("label_settings"), dict) else None,
+                invoice_settings=params.get("invoice_settings") if isinstance(params.get("invoice_settings"), dict) else None,
+                auto_move_printed=False,
+            )
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        _append_print_log(date_str, {
+            "action": "reprint_last_batch",
+            "files": [target_name],
+            "pages": pgs,
+            "printer": label_printer or printer or "default",
+            "status": "ok",
+            "requested_by": str(params.get("requested_by") or "portal"),
+        })
+        return {"action": "reprint_last_batch", "file": target_name, "pages": pgs, "result": res}
     if action == "printer_prefs":
         return open_printer_preferences(printer or label_printer or invoice_printer)
     if action in ("reprint_df_order", "reprint_order"):

@@ -327,6 +327,24 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [config, setConfig] = useState<OrderAutomationConfig>(createDefaultConfig);
   const [hasGithubPat, setHasGithubPat] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [autoPaused, setAutoPaused] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (isDemoMode || !session?.access_token) return;
+    fetch('/api/order-actions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ action: 'get_auto_paused' }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && typeof d.paused === 'boolean') setAutoPaused(d.paused);
+      })
+      .catch(() => {});
+  }, [isDemoMode, session?.access_token]);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [pendingBaselineId, setPendingBaselineId] = useState<number>(0);
   const [dirtySchedule, setDirtySchedule] = useState<boolean>(false);
@@ -1667,6 +1685,39 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 {/* 4. Process Timeline */}
                 <div className="min-w-0 space-y-2 text-[11px]">
                   <div className="text-[11px] font-bold text-fg-2">Process Timeline</div>
+                  {(() => {
+                    const chFinRuns = opsRuns.filter(
+                      (r) =>
+                        r.job_type === 'process' &&
+                        r.status === 'ok' &&
+                        r.finished_at &&
+                        (r.channel || '').toLowerCase() === meta.key
+                    );
+                    const chMatch = meta.key === 'fc' ? 'firstcry' : meta.key;
+                    const chOrds = orders.filter((o) =>
+                      String(o.channel_name || '').toLowerCase().includes(chMatch) && o.order_date
+                    );
+                    let sumMin = 0;
+                    let cntMin = 0;
+                    for (const o of chOrds.slice(0, 40)) {
+                      const od = new Date(o.order_date!).getTime();
+                      if (!Number.isFinite(od)) continue;
+                      const matchRun = chFinRuns.find((r) => {
+                        const fin = new Date(r.finished_at!).getTime();
+                        return Number.isFinite(fin) && fin >= od && fin - od <= 24 * 3600 * 1000;
+                      });
+                      if (matchRun) {
+                        sumMin += (new Date(matchRun.finished_at!).getTime() - od) / 60000;
+                        cntMin += 1;
+                      }
+                    }
+                    const avgLabel = cntMin > 0 ? `${Math.round(sumMin / cntMin)}m` : '—';
+                    return (
+                      <div className="text-[10px] font-mono-num text-fg-muted truncate">
+                        Avg Order → Print: <b className="text-fg">{avgLabel}</b>
+                      </div>
+                    );
+                  })()}
                   <div className="flex items-start gap-1.5 text-fg-2 min-w-0">
                     <Clock className="w-3.5 h-3.5 text-fg-muted shrink-0 mt-0.5" />
                     <div className="min-w-0">
@@ -1937,6 +1988,24 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             >
               <ShieldCheck className="w-3 h-3 shrink-0" />
               <span className="truncate">Clear Locks</span>
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null || !canDispatch}
+              onClick={async () => {
+                const act = autoPaused ? 'resume_auto' : 'pause_auto';
+                await callOrderApi(act, { action: act });
+                setAutoPaused(!autoPaused);
+              }}
+              className={`w-full min-h-[32px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer disabled:opacity-50 touch-manipulation ${
+                autoPaused
+                  ? 'bg-danger-soft border-danger/40 text-danger'
+                  : 'bg-subtle hover:bg-card border-line text-fg-2'
+              }`}
+              title="Pause/resume scheduled orders & sync waves (print & manual stay live)"
+            >
+              <Clock className="w-3 h-3 shrink-0" />
+              <span className="truncate">{autoPaused ? 'Resume Auto' : 'Pause Auto'}</span>
             </button>
             <button
               type="button"

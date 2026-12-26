@@ -95,7 +95,7 @@ def classify_job_lane(job: dict[str, Any]) -> str:
         if channel in ("firstcry", "fc"):
             return "sync_firstcry"
         return "sync_oms"
-    if jtype == "scan" and channel in ("worker_reload", "health_check", "clear_locks", "", "oms", "omsguru"):
+    if jtype == "scan" and channel in ("worker_reload", "health_check", "clear_locks", "pause_auto", "resume_auto", "", "oms", "omsguru"):
         return "sync_oms"
     if jtype == "ads":
         return "background"
@@ -316,6 +316,55 @@ def probe_busy_profiles() -> list[str]:
     return busy
 
 
+_RAM_CACHE: dict[str, float] = {"ts": 0.0, "mb": 0.0}
+_AUTO_PAUSED_OBJECT = "ops_auto_paused.json"
+_GHOST_RESYNC_LAST_TS: dict[str, float] = {}
+
+
+def _get_ram_free_mb_cached() -> float:
+    now_t = time.time()
+    if now_t - _RAM_CACHE["ts"] < 30.0 and _RAM_CACHE["mb"] > 0:
+        return _RAM_CACHE["mb"]
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class _MEMSTAT(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            ms = _MEMSTAT()
+            ms.dwLength = ctypes.sizeof(_MEMSTAT)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                _RAM_CACHE["mb"] = round(ms.ullAvailPhys / (1024 * 1024), 1)
+                _RAM_CACHE["ts"] = now_t
+        except Exception:
+            pass
+    return _RAM_CACHE["mb"]
+
+
+def is_auto_paused(client: Any) -> bool:
+    """Return True if scheduled orders & sync waves are paused via ops_auto_paused.json."""
+    if client is None:
+        return False
+    try:
+        import json
+        raw = client.storage.from_("bot-sessions").download(_AUTO_PAUSED_OBJECT)
+        data = json.loads(raw.decode("utf-8"))
+        return bool(data.get("paused", False))
+    except Exception:
+        return False
+
+
 def _upsert_heartbeat(
     client: Any,
     host: str,
@@ -330,6 +379,9 @@ def _upsert_heartbeat(
         "busy_profiles": busy_profiles or [],
         "platform": os.name,
     }
+    ram_mb = _get_ram_free_mb_cached()
+    if ram_mb > 0:
+        meta["ram_free_mb"] = ram_mb
     if lane:
         meta["lane"] = lane
         if lane != "print":
@@ -707,6 +759,46 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             print(f"[ops_worker:{host}] Remote restart job #{job_id}: {spawn_note}", flush=True)
         return
 
+    # Fast-path: zero-browser Pause / Resume scheduled automation (keeps print & manual jobs live)
+    if jtype_fast == "scan" and jch_fast in ("pause_auto", "resume_auto"):
+        import json
+        paused_val = jch_fast == "pause_auto"
+        now_done = _now_iso()
+        run_id = _create_run_row(client, job, host)
+        err_msg = ""
+        final_st = "ok"
+        try:
+            payload = json.dumps({"paused": paused_val, "updated_at": now_done, "by": str(job.get("requested_by") or host)}).encode("utf-8")
+            client.storage.from_("bot-sessions").upload(
+                _AUTO_PAUSED_OBJECT,
+                payload,
+                {"content-type": "application/json", "x-upsert": "true"},
+            )
+        except Exception as exc:
+            final_st = "error"
+            err_msg = str(exc)[:300]
+        msg = "automation paused (print & manual jobs stay live)" if paused_val else "automation resumed"
+        if run_id is not None:
+            _update_run_row(
+                client,
+                run_id,
+                {
+                    "status": final_st,
+                    "current_step": msg,
+                    "error_summary": err_msg,
+                    "progress_json": {"paused": paused_val, "steps": [{"step": msg, "ts": now_done}]},
+                    "finished_at": now_done,
+                    "heartbeat_at": now_done,
+                },
+            )
+        try:
+            client.table("ops_jobs").update({"status": final_st, "finished_at": now_done}).eq("id", job_id).execute()
+        except Exception:
+            pass
+        with _LOG_LOCK:
+            print(f"[ops_worker:{host}] {jch_fast} #{job_id}: {msg}", flush=True)
+        return
+
     # Fast-path: zero-browser Health Check (heartbeats, locks, RAM, Google Drive TO_PRINT)
     if jtype_fast == "scan" and jch_fast == "health_check":
         now_done = _now_iso()
@@ -871,6 +963,11 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 for c in (aud_res.get("deferred_stale_channels") or [])
                 if str(c).strip()
             ]
+            if stale_chs and not skip_auto_resync:
+                now_ep_rs = time.time()
+                stale_chs = [c for c in stale_chs if (now_ep_rs - _GHOST_RESYNC_LAST_TS.get(c, 0.0)) >= 1800.0]
+                for c in stale_chs:
+                    _GHOST_RESYNC_LAST_TS[c] = now_ep_rs
             if stale_chs and not skip_auto_resync:
                 ts_rs = _now_iso()
                 with _LOG_LOCK:
@@ -1647,6 +1744,9 @@ def _try_insert_slot_job(client: Any, payload: dict[str, Any]) -> bool:
 
 def _planner_tick(client: Any, host: str) -> None:
     """Evaluate `ops_schedule` in IST and enqueue due slots, mark >45m missed slots, and schedule syncs."""
+    if is_auto_paused(client):
+        print(f"[planner:{host}] Automation paused (ops_auto_paused.json); skipping scheduled orders/sync.", flush=True)
+        return
     try:
         sched_res = client.table("ops_schedule").select("*").execute()
     except Exception as exc:
