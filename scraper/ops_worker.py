@@ -525,6 +525,27 @@ def _run_subprocess_monitored(
         creationflags=_SUBPROC_NO_WINDOW,
     )
 
+    base_prog: dict[str, Any] = {}
+    timeline_steps: list[dict[str, str]] = []
+    if worker_run_id is not None and disable_child_journal:
+        try:
+            _rr_init = _read_run_row(client, worker_run_id)
+            if _rr_init and isinstance(_rr_init.get("progress_json"), dict):
+                base_prog = dict(_rr_init["progress_json"])
+                if isinstance(base_prog.get("steps"), list):
+                    timeline_steps = [s for s in base_prog["steps"] if isinstance(s, dict)]
+        except Exception:
+            pass
+    timeline_lock = threading.Lock()
+    timeline_dirty = [False]
+
+    def _is_timeline_worthy(line: str) -> bool:
+        if not line or len(line) < 6:
+            return False
+        if set(line) <= set("-=_*. "):
+            return False
+        return True
+
     def _drain() -> None:
         if proc.stdout is None:
             return
@@ -538,6 +559,14 @@ def _run_subprocess_monitored(
             clean = _sanitize_text(raw.rstrip("\r\n").strip())
             if clean:
                 tail_buf.append(clean[:300])
+                if worker_run_id is not None and disable_child_journal and _is_timeline_worthy(clean):
+                    step_txt = clean[:140]
+                    with timeline_lock:
+                        if not timeline_steps or timeline_steps[-1].get("step") != step_txt:
+                            timeline_steps.append({"step": step_txt, "ts": _now_iso()})
+                            if len(timeline_steps) > 40:
+                                del timeline_steps[:-40]
+                            timeline_dirty[0] = True
 
     with _PROC_LOCK:
         _ACTIVE_PROCS.add(proc)
@@ -547,7 +576,32 @@ def _run_subprocess_monitored(
     start_ts = time.time()
     last_hb = 0.0
     last_run_hb = 0.0
+    last_step_flush = 0.0
     rc = 1
+
+    def _flush_timeline(force: bool = False) -> None:
+        nonlocal last_step_flush
+        if worker_run_id is None or not disable_child_journal:
+            return
+        with timeline_lock:
+            if not timeline_dirty[0] and not force:
+                return
+            if not timeline_steps:
+                return
+            steps_copy = list(timeline_steps)
+            timeline_dirty[0] = False
+        last_step_flush = time.time()
+        last_lbl = str(steps_copy[-1].get("step") or "")[:140]
+        _update_run_row(
+            client,
+            worker_run_id,
+            {
+                "current_step": last_lbl,
+                "progress_json": {**base_prog, "steps": steps_copy},
+                "heartbeat_at": _now_iso(),
+            },
+        )
+
     try:
         while True:
             polled = proc.poll()
@@ -576,7 +630,9 @@ def _run_subprocess_monitored(
                     active_job_id=job_id,
                     busy_profiles=busy_profiles,
                 )
-            if worker_run_id is not None and now - last_run_hb >= 20.0:
+            if worker_run_id is not None and disable_child_journal and (now - last_step_flush >= 3.0):
+                _flush_timeline(force=False)
+            elif worker_run_id is not None and now - last_run_hb >= 20.0:
                 last_run_hb = now
                 _update_run_row(client, worker_run_id, {"heartbeat_at": _now_iso()})
             time.sleep(1.0)
@@ -585,6 +641,7 @@ def _run_subprocess_monitored(
             _ACTIVE_PROCS.discard(proc)
 
     reader.join(timeout=3.0)
+    _flush_timeline(force=False)
     return rc, "\n".join(tail_buf)[-4000:]
 
 
