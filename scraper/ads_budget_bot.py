@@ -905,6 +905,7 @@ def _apply_strategy_boost_batches(
 
     stop_pct = float(strat_cfg.get("acos_stop_pct", 35.0))
     boost_pct_thr = float(strat_cfg.get("acos_boost_pct", 15.0))
+    boost_mult = max(1.0, min(5.0, float(strat_cfg.get("boost_multiplier", 2.0))))
     buckets = classify_campaign_rows_by_acos(
         rows,
         eff_strat,
@@ -918,20 +919,20 @@ def _apply_strategy_boost_batches(
     print(
         f"[STRATEGY:{eff_strat}] Scanned {len(rows)} campaigns | "
         f"stop(>{stop_pct:.1f}%)={len(stop_rows)} | "
-        f"boost_2x(<{boost_pct_thr:.1f}%)={len(boost2x_rows)} | "
+        f"boost_{boost_mult:g}x(<{boost_pct_thr:.1f}%)={len(boost2x_rows)} | "
         f"normal={len(normal_rows)}"
     )
     if stop_rows:
         print("[STRATEGY] Stopping (skipping boost): " + ", ".join(f"{r['name']} ({r['acos_text']})" for r in stop_rows[:15]))
     if boost2x_rows:
-        print("[STRATEGY] Boosting 2x: " + ", ".join(f"{r['name']} ({r['acos_text']})" for r in boost2x_rows[:15]))
+        print(f"[STRATEGY] Boosting {boost_mult:g}x: " + ", ".join(f"{r['name']} ({r['acos_text']})" for r in boost2x_rows[:15]))
 
     total_updated = 0
     if boost2x_rows:
-        pct_2x = min(100.0, float(base_boost_pct) * 2.0)
+        pct_boosted = min(100.0, round(float(base_boost_pct) * boost_mult, 2))
         sel = select_campaign_rows_by_indices(page, {r["row_index"] for r in boost2x_rows})
         if sel > 0:
-            apply_bulk_budget_change(page, "boost", pct_2x, 0.0, dry_run)
+            apply_bulk_budget_change(page, "boost", pct_boosted, 0.0, dry_run)
             total_updated += sel
             if not dry_run:
                 page.wait_for_timeout(1200)
@@ -1788,17 +1789,19 @@ def run(
                     if strat_summary is not None:
                         total_updated = strat_updated
                         strategy_info.update(strat_summary)
+                        mult_lbl = max(1.0, min(5.0, float(strat_cfg.get("boost_multiplier", 2.0))))
                         strategy_note = (
                             f" [stop={strat_summary['stop_count']}, "
-                            f"2x={strat_summary['boost_2x_count']}, "
+                            f"{mult_lbl:g}x={strat_summary['boost_2x_count']}, "
                             f"normal={strat_summary['normal_count']}, "
                             f"range={range_label}]"
                         )
-                        action_desc = f"Strategy {eff_strat}: {strat_summary['boost_2x_count']}x2x, {strat_summary['normal_count']}x1x, {strat_summary['stop_count']} stopped"
+                        action_desc = f"Strategy {eff_strat}: {strat_summary['boost_2x_count']}x{mult_lbl:g}x, {strat_summary['normal_count']}x1x, {strat_summary['stop_count']} stopped"
                     else:
                         print("[STRATEGY] ACOS column unavailable; falling back to bulk boost.")
                         if eff_strat == "aggressive":
-                            boost_pct = min(100.0, float(base_boost_pct) * 2.0)
+                            mult_fb = max(1.0, min(5.0, float(strat_cfg.get("boost_multiplier", 2.0))))
+                            boost_pct = min(100.0, round(float(base_boost_pct) * mult_fb, 2))
                         while True:
                             selected = select_all_and_open_budget_panel(page)
                             if selected == 0:

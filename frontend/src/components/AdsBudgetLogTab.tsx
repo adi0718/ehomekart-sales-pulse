@@ -313,6 +313,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const [strategyMode, setStrategyMode] = useState<'normal' | 'conservative' | 'aggressive' | 'hybrid'>('normal');
   const [acosStopPct, setAcosStopPct] = useState<number>(35);
   const [acosBoostPct, setAcosBoostPct] = useState<number>(15);
+  const [boostMultiplier, setBoostMultiplier] = useState<number>(2);
   const [daypartingEnabled, setDaypartingEnabled] = useState<boolean>(false);
   const [strategySaving, setStrategySaving] = useState<boolean>(false);
   const [strategyMsg, setStrategyMsg] = useState<string>('');
@@ -336,18 +337,20 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         if (['normal', 'conservative', 'aggressive', 'hybrid'].includes(c.mode)) setStrategyMode(c.mode);
         if (typeof c.acos_stop_pct === 'number') setAcosStopPct(c.acos_stop_pct);
         if (typeof c.acos_boost_pct === 'number') setAcosBoostPct(c.acos_boost_pct);
+        if (typeof c.boost_multiplier === 'number') setBoostMultiplier(c.boost_multiplier);
         if (typeof c.dayparting_enabled === 'boolean') setDaypartingEnabled(c.dayparting_enabled);
       })
       .catch(() => {});
   }, [isDemoMode, session?.access_token]);
 
-  const saveAdsStrategy = async (overrides?: Partial<{ mode: 'normal' | 'conservative' | 'aggressive' | 'hybrid'; acos_stop_pct: number; acos_boost_pct: number; dayparting_enabled: boolean }>) => {
+  const saveAdsStrategy = async (overrides?: Partial<{ mode: 'normal' | 'conservative' | 'aggressive' | 'hybrid'; acos_stop_pct: number; acos_boost_pct: number; boost_multiplier: number; dayparting_enabled: boolean }>) => {
     if (!session?.access_token) return;
     const next = {
       mode: overrides?.mode ?? strategyMode,
       lookback_days: 10,
       acos_stop_pct: overrides?.acos_stop_pct ?? acosStopPct,
       acos_boost_pct: overrides?.acos_boost_pct ?? acosBoostPct,
+      boost_multiplier: overrides?.boost_multiplier ?? boostMultiplier,
       dayparting_enabled: overrides?.dayparting_enabled ?? daypartingEnabled,
       peak_start_hour: 10,
       peak_end_hour: 22,
@@ -368,6 +371,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
         setStrategyMode(next.mode);
         setAcosStopPct(next.acos_stop_pct);
         setAcosBoostPct(next.acos_boost_pct);
+        setBoostMultiplier(next.boost_multiplier);
         setDaypartingEnabled(next.dayparting_enabled);
         setStrategyMsg(data.message || 'Saved.');
       } else {
@@ -394,6 +398,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           lookback_days: 10,
           acos_stop_pct: acosStopPct,
           acos_boost_pct: acosBoostPct,
+          boost_multiplier: boostMultiplier,
         }),
       });
       const data = await resp.json().catch(() => null);
@@ -616,7 +621,16 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               % ACoS
             </label>
             <label className="inline-flex items-center gap-1.5">
-              2× boost &lt;
+              <input
+                type="number"
+                step={0.1}
+                min={1}
+                max={5}
+                value={boostMultiplier}
+                onChange={(e) => setBoostMultiplier(Math.max(1, Math.min(5, Number(e.target.value) || 2)))}
+                className="w-12 px-1 py-0.5 rounded border border-line bg-subtle text-fg font-mono-num"
+              />
+              × boost &lt;
               <input
                 type="number"
                 min={1}
@@ -654,7 +668,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                   <div key={m} className="rounded-lg border border-line bg-subtle px-3 py-2 text-[11px] space-y-0.5">
                     <div className="font-bold text-fg capitalize">{m}</div>
                     <div className="font-mono-num text-fg-2">
-                      Stop: <b>{s.stopped_count}</b> · 2× Boost: <b>{s.boosted_count}</b>
+                      Stop: <b>{s.stopped_count}</b> · {boostMultiplier}× Boost: <b>{s.boosted_count}</b>
                     </div>
                     <div className="font-mono-num text-fg-2">
                       Saved: <b>₹{s.spend_saved_inr}</b> · Extra: <b>₹{s.extra_boost_inr}</b>

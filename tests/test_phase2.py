@@ -32,8 +32,11 @@ class TestAdsStrategyAndDayparting(unittest.TestCase):
         self.assertEqual(ads.evaluate_ads_strategy(42.0, "hybrid")["action"], "stop")
         self.assertEqual(ads.evaluate_ads_strategy(42.0, "aggressive")["action"], "normal")
 
-        # Low ACoS (<15%)
+        # Low ACoS (<15%) with custom boost_multiplier
         self.assertEqual(ads.evaluate_ads_strategy(10.0, "aggressive")["action"], "boost_2x")
+        self.assertEqual(ads.evaluate_ads_strategy(10.0, "aggressive", boost_multiplier=1.5)["multiplier"], 1.5)
+        self.assertEqual(ads.normalize_strategy_config({"boost_multiplier": 1.75})["boost_multiplier"], 1.75)
+        self.assertEqual(ads.normalize_strategy_config({"boost_multiplier": 99})["boost_multiplier"], 5.0)
         self.assertEqual(ads.evaluate_ads_strategy(10.0, "hybrid")["action"], "boost_2x")
         self.assertEqual(ads.evaluate_ads_strategy(10.0, "conservative")["action"], "normal")
 

@@ -1501,6 +1501,7 @@ export default async function handler(req, res) {
       lookback_days: 10,
       acos_stop_pct: 35,
       acos_boost_pct: 15,
+      boost_multiplier: 2,
       dayparting_enabled: false,
       peak_start_hour: 10,
       peak_end_hour: 22,
@@ -1525,6 +1526,7 @@ export default async function handler(req, res) {
       lookback_days: Math.max(1, Math.min(60, Number(body.lookback_days) || 10)),
       acos_stop_pct: Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35)),
       acos_boost_pct: Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15)),
+      boost_multiplier: Math.max(1, Math.min(5, Number(body.boost_multiplier) || 2)),
       dayparting_enabled: Boolean(body.dayparting_enabled),
       peak_start_hour: Math.max(0, Math.min(23, Number(body.peak_start_hour ?? 10))),
       peak_end_hour: Math.max(0, Math.min(24, Number(body.peak_end_hour ?? 22))),
@@ -1548,6 +1550,7 @@ export default async function handler(req, res) {
   if (action === 'ads_shadow_sim') {
     const stopPct = Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35));
     const boostPct = Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15));
+    const boostMult = Math.max(1, Math.min(5, Number(body.boost_multiplier) || 2));
     const lookbackDays = Math.max(1, Math.min(60, Number(body.lookback_days) || 10));
     const since = new Date(Date.now() - lookbackDays * 86400 * 1000).toISOString();
     try {
@@ -1569,7 +1572,7 @@ export default async function handler(req, res) {
             saved += spend;
           } else if ((m === 'aggressive' || m === 'hybrid') && acos < boostPct) {
             boosted += 1;
-            extra += spend;
+            extra += spend * Math.max(0, boostMult - 1);
           }
         }
         sim[m] = {

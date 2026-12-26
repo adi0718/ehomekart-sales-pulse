@@ -24,6 +24,7 @@ def default_strategy_config() -> dict[str, Any]:
         "lookback_days": 10,
         "acos_stop_pct": 35.0,
         "acos_boost_pct": 15.0,
+        "boost_multiplier": 2.0,
         "dayparting_enabled": False,
         "peak_start_hour": 10,
         "peak_end_hour": 22,
@@ -50,6 +51,10 @@ def normalize_strategy_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     except (TypeError, ValueError):
         acos_boost = base["acos_boost_pct"]
     try:
+        boost_mult = max(1.0, min(5.0, float(raw.get("boost_multiplier", base["boost_multiplier"]))))
+    except (TypeError, ValueError):
+        boost_mult = base["boost_multiplier"]
+    try:
         pk_start = max(0, min(23, int(raw.get("peak_start_hour", base["peak_start_hour"]))))
     except (TypeError, ValueError):
         pk_start = base["peak_start_hour"]
@@ -62,6 +67,7 @@ def normalize_strategy_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         "lookback_days": lookback_days,
         "acos_stop_pct": acos_stop,
         "acos_boost_pct": acos_boost,
+        "boost_multiplier": round(boost_mult, 2),
         "dayparting_enabled": bool(raw.get("dayparting_enabled", False)),
         "peak_start_hour": pk_start,
         "peak_end_hour": pk_end,
@@ -97,6 +103,7 @@ def evaluate_ads_strategy(
     *,
     acos_stop_pct: float = 35.0,
     acos_boost_pct: float = 15.0,
+    boost_multiplier: float = 2.0,
 ) -> dict[str, Any]:
     """Return {'action': 'stop'|'boost_2x'|'normal', 'multiplier': float, 'reason': str}."""
     norm = str(mode or "normal").strip().lower()
@@ -107,6 +114,7 @@ def evaluate_ads_strategy(
     if acos_7d_pct is None or acos_7d_pct < 0:
         return {"action": "normal", "multiplier": 1.0, "reason": "no_7d_acos"}
 
+    mult = max(1.0, min(5.0, float(boost_multiplier or 2.0)))
     if norm in ("conservative", "hybrid") and acos_7d_pct > acos_stop_pct:
         return {
             "action": "stop",
@@ -116,8 +124,8 @@ def evaluate_ads_strategy(
     if norm in ("aggressive", "hybrid") and acos_7d_pct < acos_boost_pct:
         return {
             "action": "boost_2x",
-            "multiplier": 2.0,
-            "reason": f"acos_7d {acos_7d_pct:.1f}% < boost {acos_boost_pct:.1f}%",
+            "multiplier": mult,
+            "reason": f"acos_7d {acos_7d_pct:.1f}% < boost {acos_boost_pct:.1f}% ({mult:g}x)",
         }
     return {"action": "normal", "multiplier": 1.0, "reason": "within_band"}
 
