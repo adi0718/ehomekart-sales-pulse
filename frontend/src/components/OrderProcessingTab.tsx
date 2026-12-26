@@ -1830,6 +1830,55 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               <span className="truncate">Re-Login</span>
             </button>
           </div>
+
+          {(() => {
+            const laneNames = ['print', 'orders', 'audit', 'sync', 'background'] as const;
+            const laneRows = laneNames.map((ln) => {
+              const wk = opsWorkers.find((w) => w.host.endsWith(`:${ln}`));
+              const hb = wk?.last_heartbeat_at ? new Date(wk.last_heartbeat_at).getTime() : 0;
+              const isOnline = Boolean(wk && hb > 0 && Date.now() - hb <= 120 * 1000 && wk.status !== 'offline');
+              const state = !isOnline ? 'offline' : wk?.status === 'busy' || wk?.active_job_id ? 'busy' : 'idle';
+              return { ln, wk, state };
+            });
+            if (!laneRows.some((r) => r.wk)) return null;
+            return (
+              <div className="pt-1.5 border-t border-line space-y-1">
+                <div className="text-[10.5px] font-semibold text-fg-muted uppercase tracking-wide px-0.5">
+                  Worker Lanes
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 xl:grid-cols-1 gap-1">
+                  {laneRows.map(({ ln, state }) => (
+                    <div
+                      key={ln}
+                      className="flex items-center justify-between gap-1 px-2 py-0.5 rounded-md border border-line bg-subtle text-[10.5px]"
+                    >
+                      <span className="font-semibold text-fg-2 capitalize">{ln}</span>
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono-num font-semibold ${
+                          state === 'busy'
+                            ? 'text-warning'
+                            : state === 'idle'
+                            ? 'text-success'
+                            : 'text-danger'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            state === 'busy'
+                              ? 'bg-warning animate-pulse'
+                              : state === 'idle'
+                              ? 'bg-success'
+                              : 'bg-danger'
+                          }`}
+                        />
+                        {state}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </aside>
         </div>
       </div>

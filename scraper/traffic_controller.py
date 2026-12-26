@@ -1,0 +1,347 @@
+"""
+traffic_controller.py - Lightweight local file-lock traffic controller for the
+5-lane office-pc worker architecture.
+
+Provides:
+  1. Per-portal session locks (amazon.lock, flipkart.lock, firstcry.lock, oms.lock)
+     so no two workers ever collide on the same portal/Chrome profile.
+  2. Global browser concurrency gate (browser_slot_1.lock .. browser_slot_N.lock,
+     default MAX_CONCURRENT_BROWSERS=2) to protect 8 GB RAM hosts.
+  3. Print-lane bypass: TSPL / label printing jobs NEVER acquire browser or portal locks.
+  4. Hard per-job browser timeout helper and guaranteed finally cleanup.
+
+Locks live in `C:\\ehomekart-runner\\locks\\` on Windows (overridable via `EHK_LOCKS_DIR`).
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import time
+from typing import Any, IO
+
+DEFAULT_LOCKS_DIR = (
+    Path(r"C:\ehomekart-runner\locks") if os.name == "nt" else Path("/tmp/ehk-runner-locks")
+)
+PORTAL_LOCK_NAMES = ("amazon", "flipkart", "firstcry", "oms")
+DEFAULT_MAX_CONCURRENT_BROWSERS = 2
+DEFAULT_BROWSER_TIMEOUT_SEC = 180.0
+
+
+def get_locks_dir() -> Path:
+    override = os.getenv("EHK_LOCKS_DIR", "").strip()
+    if override:
+        return Path(override)
+    return DEFAULT_LOCKS_DIR
+
+
+def get_max_concurrent_browsers() -> int:
+    raw = os.getenv("MAX_CONCURRENT_BROWSERS", "").strip()
+    if not raw:
+        return DEFAULT_MAX_CONCURRENT_BROWSERS
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return DEFAULT_MAX_CONCURRENT_BROWSERS
+
+
+def get_browser_timeout_sec() -> float:
+    raw = os.getenv("EHK_BROWSER_TIMEOUT_SEC", "").strip()
+    if not raw:
+        return DEFAULT_BROWSER_TIMEOUT_SEC
+    try:
+        return max(10.0, float(raw))
+    except ValueError:
+        return DEFAULT_BROWSER_TIMEOUT_SEC
+
+
+def _channel_to_portal(channel: str) -> str | None:
+    ch = str(channel or "").strip().lower()
+    if ch in ("amazon", "flex", "df", "amazon_flex", "amazon_df", "sellerflex", "amazon_sc", "amazon_ads"):
+        return "amazon"
+    if ch in ("flipkart", "fk"):
+        return "flipkart"
+    if ch in ("firstcry", "fc"):
+        return "firstcry"
+    if ch in ("oms", "omsguru"):
+        return "oms"
+    return None
+
+
+def job_needs_browser(job: dict[str, Any]) -> bool:
+    """Return False for zero-browser fast paths (print queue, worker reload)."""
+    jtype = str(job.get("type") or "").strip().lower()
+    channel = str(job.get("channel") or "").strip().lower()
+    if jtype == "scan" and channel in ("print_queue", "worker_reload"):
+        return False
+    return True
+
+
+def resolve_portals_for_job(job: dict[str, Any]) -> tuple[str, ...]:
+    """Return canonical sorted tuple of portal lock names required by `job`."""
+    if not job_needs_browser(job):
+        return ()
+
+    jtype = str(job.get("type") or "").strip().lower()
+    channel = str(job.get("channel") or "").strip().lower()
+    params = job.get("params") if isinstance(job.get("params"), dict) else {}
+    portals: set[str] = set()
+
+    if jtype == "scan" and channel == "portal_audit":
+        raw_chs = params.get("channels")
+        if isinstance(raw_chs, list) and raw_chs:
+            for c in raw_chs:
+                p = _channel_to_portal(str(c))
+                if p:
+                    portals.add(p)
+        else:
+            portals.update(("amazon", "flipkart"))
+        portals.add("oms")
+    elif jtype == "scan" and channel == "portal_canary":
+        portals.update(("amazon", "flipkart", "oms"))
+    elif jtype == "scan" and channel == "platform_fallback":
+        p = _channel_to_portal(str(params.get("channel") or "flex"))
+        if p:
+            portals.add(p)
+        portals.add("oms")
+    elif jtype == "scan" and channel == "asin_health_scan":
+        portals.add("amazon")
+    elif jtype == "scan":
+        portals.add("oms")
+    elif jtype == "pick":
+        p = _channel_to_portal(channel or "sellerflex")
+        portals.add(p or "amazon")
+    elif jtype == "process":
+        p = _channel_to_portal(channel or "flex")
+        if p:
+            portals.add(p)
+        portals.add("oms")
+    elif jtype == "sync":
+        p = _channel_to_portal(channel or "oms")
+        portals.add(p or "oms")
+    elif jtype == "ads":
+        portals.add("amazon")
+    else:
+        p = _channel_to_portal(channel)
+        if p:
+            portals.add(p)
+
+    return tuple(sorted(portals))
+
+
+class FileLock:
+    """Cross-process exclusive lock backed by msvcrt.locking (Windows) or fcntl.flock (POSIX)."""
+
+    def __init__(self, path: Path, owner: str = "") -> None:
+        self.path = path
+        self.owner = owner
+        self._fh: IO[Any] | None = None
+
+    def try_acquire(self) -> bool:
+        if self._fh is not None:
+            return True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(self.path, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fh.seek(0)
+            fh.truncate()
+            meta = f"pid={os.getpid()} owner={self.owner} ts={int(time.time())}\n"
+            fh.write(meta.encode("utf-8"))
+            fh.flush()
+            self._fh = fh
+            return True
+        except OSError:
+            try:
+                fh.close()
+            except Exception:
+                pass
+            return False
+
+    def acquire(self, timeout_sec: float = 180.0, poll_sec: float = 0.25) -> None:
+        deadline = time.monotonic() + max(0.0, timeout_sec)
+        while True:
+            if self.try_acquire():
+                return
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out after {timeout_sec:.1f}s waiting for lock {self.path.name}")
+            time.sleep(max(0.05, poll_sec))
+
+    def release(self) -> None:
+        fh = self._fh
+        if fh is None:
+            return
+        self._fh = None
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        finally:
+            try:
+                fh.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def is_busy(path: Path) -> bool:
+        if not path.exists():
+            return False
+        probe = FileLock(path, owner="probe")
+        if probe.try_acquire():
+            probe.release()
+            return False
+        return True
+
+
+class BrowserSlotGate:
+    """Global browser slot gate capping concurrent Chromium instances across the PC."""
+
+    def __init__(self, max_slots: int | None = None, locks_dir: Path | None = None) -> None:
+        self.max_slots = max(1, int(max_slots if max_slots is not None else get_max_concurrent_browsers()))
+        self.locks_dir = locks_dir or get_locks_dir()
+
+    def slot_path(self, slot_index: int) -> Path:
+        return self.locks_dir / f"browser_slot_{slot_index}.lock"
+
+    def try_acquire(self, owner: str = "") -> tuple[int, FileLock] | None:
+        for idx in range(1, self.max_slots + 1):
+            lk = FileLock(self.slot_path(idx), owner=owner)
+            if lk.try_acquire():
+                return idx, lk
+        return None
+
+    def acquire(
+        self,
+        timeout_sec: float = 180.0,
+        owner: str = "",
+        poll_sec: float = 0.25,
+    ) -> tuple[int, FileLock]:
+        deadline = time.monotonic() + max(0.0, timeout_sec)
+        while True:
+            got = self.try_acquire(owner=owner)
+            if got is not None:
+                return got
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Timed out after {timeout_sec:.1f}s waiting for a browser slot "
+                    f"(MAX_CONCURRENT_BROWSERS={self.max_slots})"
+                )
+            time.sleep(max(0.05, poll_sec))
+
+
+class TrafficLease:
+    """Holds per-portal session locks + one global browser slot for a single job."""
+
+    def __init__(
+        self,
+        *,
+        portals: tuple[str, ...] = (),
+        portal_locks: list[FileLock] | None = None,
+        browser_slot: int | None = None,
+        browser_lock: FileLock | None = None,
+        bypassed: bool = False,
+        timeout_sec: float = DEFAULT_BROWSER_TIMEOUT_SEC,
+    ) -> None:
+        self.portals = portals
+        self._portal_locks = portal_locks or []
+        self.browser_slot = browser_slot
+        self._browser_lock = browser_lock
+        self.bypassed = bypassed
+        self.timeout_sec = timeout_sec
+        self._released = False
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        if self._browser_lock is not None:
+            self._browser_lock.release()
+            self._browser_lock = None
+        for lk in reversed(self._portal_locks):
+            lk.release()
+        self._portal_locks.clear()
+
+    def __enter__(self) -> "TrafficLease":
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.release()
+
+
+def acquire_job_locks(
+    job: dict[str, Any],
+    *,
+    lane: str = "",
+    owner: str = "",
+    wait_timeout_sec: float = 180.0,
+    max_browsers: int | None = None,
+    locks_dir: Path | None = None,
+    browser_timeout_sec: float | None = None,
+) -> TrafficLease:
+    """
+    Acquire per-portal session locks and a global browser slot for `job`.
+    If `lane == 'print'` or the job does not need a browser, returns a no-op bypass lease.
+    """
+    norm_lane = str(lane or "").strip().lower()
+    if norm_lane == "print" or not job_needs_browser(job):
+        return TrafficLease(bypassed=True, timeout_sec=0.0)
+
+    ldir = locks_dir or get_locks_dir()
+    portals = resolve_portals_for_job(job)
+    b_timeout = float(browser_timeout_sec if browser_timeout_sec is not None else get_browser_timeout_sec())
+    deadline = time.monotonic() + max(0.0, wait_timeout_sec)
+    acquired_portals: list[FileLock] = []
+    browser_lock: FileLock | None = None
+    browser_slot: int | None = None
+
+    try:
+        for portal in portals:
+            rem = max(0.0, deadline - time.monotonic())
+            lk = FileLock(ldir / f"{portal}.lock", owner=owner)
+            lk.acquire(timeout_sec=rem)
+            acquired_portals.append(lk)
+
+        rem = max(0.0, deadline - time.monotonic())
+        gate = BrowserSlotGate(max_slots=max_browsers, locks_dir=ldir)
+        browser_slot, browser_lock = gate.acquire(timeout_sec=rem, owner=owner)
+
+        return TrafficLease(
+            portals=portals,
+            portal_locks=acquired_portals,
+            browser_slot=browser_slot,
+            browser_lock=browser_lock,
+            bypassed=False,
+            timeout_sec=b_timeout,
+        )
+    except Exception:
+        if browser_lock is not None:
+            browser_lock.release()
+        for lk in reversed(acquired_portals):
+            lk.release()
+        raise
+
+
+def probe_busy_portal_locks(locks_dir: Path | None = None) -> list[str]:
+    ldir = locks_dir or get_locks_dir()
+    return [p for p in PORTAL_LOCK_NAMES if FileLock.is_busy(ldir / f"{p}.lock")]
+
+
+def probe_active_browser_slots(max_slots: int | None = None, locks_dir: Path | None = None) -> list[int]:
+    gate = BrowserSlotGate(max_slots=max_slots, locks_dir=locks_dir)
+    return [i for i in range(1, gate.max_slots + 1) if FileLock.is_busy(gate.slot_path(i))]

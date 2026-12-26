@@ -38,9 +38,46 @@ sys.path.insert(0, str(SCRAPER_DIR))
 from amazon_session_store import load_office_env
 from ops_journal import _get_client, _sanitize_text, prune_old_ops_runs, record_attention, resolve_attention
 from profile_lock import LOCKS_DIR
+from traffic_controller import (
+    acquire_job_locks,
+    get_browser_timeout_sec,
+    get_max_concurrent_browsers,
+    probe_active_browser_slots,
+    probe_busy_portal_locks,
+)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 KNOWN_PROFILES = ("omsguru", "sellerflex", "amazon_ads_sc", "flipkart")
+LANE_NAMES = ("print", "orders", "audit", "sync", "background")
+LANE_POLL_SEC: dict[str, float] = {
+    "print": 1.5,
+    "orders": 2.0,
+    "audit": 5.0,
+    "sync": 5.0,
+    "background": 15.0,
+}
+
+
+def classify_job_lane(job: dict[str, Any]) -> str:
+    """Route any ops_jobs row deterministically to one of the 5 functional worker lanes."""
+    jtype = str(job.get("type") or "").strip().lower()
+    channel = str(job.get("channel") or "").strip().lower()
+
+    if jtype == "scan" and channel == "print_queue":
+        return "print"
+    if jtype in ("pick", "process"):
+        return "orders"
+    if jtype == "scan" and channel in ("portal_audit", "portal_canary", "platform_fallback"):
+        return "audit"
+    if jtype == "scan" and channel == "asin_health_scan":
+        return "background"
+    if jtype == "sync":
+        return "sync"
+    if jtype == "scan" and channel in ("worker_reload", "", "oms"):
+        return "sync"
+    if jtype == "ads":
+        return "background"
+    return "background"
 NATIVE_JOURNAL_SCRIPTS = {"oms_process_orders.py", "sellerflex_pick_bot.py", "ads_budget_bot.py"}
 PLANNER_INTERVAL_SEC = 60.0
 HEARTBEAT_INTERVAL_SEC = 30.0
@@ -111,6 +148,7 @@ LANE_B_PROFILES = ("amazon_ads_sc", "flipkart")
 WATCHED_RELOAD_FILES = (
     "ops_worker.py",
     "ops_journal.py",
+    "traffic_controller.py",
     "sla_monitor.py",
     "portal_oms_audit.py",
     "amazon_session_store.py",
@@ -257,7 +295,19 @@ def _upsert_heartbeat(
     status: str,
     active_job_id: int | None = None,
     busy_profiles: list[str] | None = None,
+    lane: str | None = None,
 ) -> None:
+    meta: dict[str, Any] = {
+        "pid": os.getpid(),
+        "busy_profiles": busy_profiles or [],
+        "platform": os.name,
+    }
+    if lane:
+        meta["lane"] = lane
+        if lane != "print":
+            meta["busy_portals"] = probe_busy_portal_locks()
+            meta["active_browser_slots"] = probe_active_browser_slots()
+            meta["max_browsers"] = get_max_concurrent_browsers()
     try:
         client.table("ops_workers").upsert(
             {
@@ -265,11 +315,7 @@ def _upsert_heartbeat(
                 "last_heartbeat_at": _now_iso(),
                 "active_job_id": active_job_id,
                 "status": status,
-                "meta_json": {
-                    "pid": os.getpid(),
-                    "busy_profiles": busy_profiles or [],
-                    "platform": os.name,
-                },
+                "meta_json": meta,
             },
             on_conflict="host",
         ).execute()
@@ -2500,7 +2546,7 @@ def run_print_sniper_loop(*, host: str, poll_sec: float = 1.5, once: bool = Fals
         while not _STOP_REQUESTED:
             now_t = time.time()
             if now_t - last_hb >= HEARTBEAT_INTERVAL_SEC:
-                _upsert_heartbeat(client, sniper_host, status="idle", active_job_id=None, busy_profiles=[])
+                _upsert_heartbeat(client, sniper_host, status="idle", active_job_id=None, busy_profiles=[], lane="print")
                 last_hb = now_t
 
             claimed: dict[str, Any] | None = None
@@ -2547,26 +2593,260 @@ def run_print_sniper_loop(*, host: str, poll_sec: float = 1.5, once: bool = Fals
     return 0
 
 
+def _claim_next_job_for_lane(client: Any, lane_host: str, lane: str) -> dict[str, Any] | None:
+    """Fetch queued jobs in priority order and atomically claim the first matching `lane`."""
+    res = (
+        client.table("ops_jobs")
+        .select("*")
+        .eq("status", "queued")
+        .order("priority", desc=True)
+        .order("id", desc=False)
+        .limit(20)
+        .execute()
+    )
+    rows = res.data or []
+    for cand in rows:
+        if not isinstance(cand, dict):
+            continue
+        if classify_job_lane(cand) != lane:
+            continue
+        upd = (
+            client.table("ops_jobs")
+            .update({"status": "running", "worker_host": lane_host, "started_at": _now_iso()})
+            .eq("id", cand["id"])
+            .eq("status", "queued")
+            .execute()
+        )
+        if upd.data and isinstance(upd.data[0], dict):
+            return upd.data[0]
+    return None
+
+
+def _requeue_job_cleanly(client: Any, job_id: int) -> None:
+    try:
+        client.table("ops_jobs").update(
+            {"status": "queued", "worker_host": None, "started_at": None}
+        ).eq("id", job_id).eq("status", "running").execute()
+    except Exception:
+        pass
+
+
+def run_lane_worker_loop(
+    *,
+    host: str,
+    lane: str,
+    poll_sec: float | None = None,
+    once: bool = False,
+    enable_planner: bool = True,
+) -> int:
+    """Run a dedicated single-lane worker process heartbeating as `<host>:<lane>`."""
+    norm_lane = str(lane or "").strip().lower()
+    if norm_lane not in LANE_NAMES:
+        print(f"ERROR: Unsupported lane '{lane}'. Expected one of {LANE_NAMES}.", file=sys.stderr)
+        return 2
+
+    if norm_lane == "print":
+        return run_print_sniper_loop(
+            host=host,
+            poll_sec=poll_sec if poll_sec is not None else LANE_POLL_SEC["print"],
+            once=once,
+        )
+
+    load_office_env(ROOT_DIR / ".env")
+    client = _get_client()
+    if client is None:
+        print("ERROR: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set.", file=sys.stderr)
+        return 2
+
+    effective_poll = float(poll_sec if poll_sec is not None else LANE_POLL_SEC[norm_lane])
+    base_host = host.split(":", 1)[0]
+    lane_host = f"{base_host}:{norm_lane}"
+    browser_timeout_sec = get_browser_timeout_sec()
+
+    # Clean up any stale rows previously owned by this exact lane_host
+    now_restart = _now_iso()
+    try:
+        client.table("ops_jobs").update(
+            {"status": "error", "finished_at": now_restart}
+        ).eq("worker_host", lane_host).eq("status", "running").execute()
+    except Exception as exc:
+        print(f"[ops_worker:{lane_host}] startup ops_jobs cleanup skipped ({exc})", flush=True)
+    try:
+        client.table("ops_runs").update(
+            {
+                "status": "error",
+                "current_step": "worker restarted",
+                "error_summary": "Worker restarted",
+                "finished_at": now_restart,
+            }
+        ).eq("runner_host", lane_host).eq("status", "running").execute()
+    except Exception as exc:
+        print(f"[ops_worker:{lane_host}] startup ops_runs cleanup skipped ({exc})", flush=True)
+
+    run_planner = bool(enable_planner and norm_lane == "sync" and not once)
+    print(
+        f"[ops_worker:{lane_host}] Started lane='{norm_lane}' "
+        f"(poll={effective_poll:.1f}s, max_browsers={get_max_concurrent_browsers()}, "
+        f"browser_timeout={browser_timeout_sec:.0f}s, planner={run_planner})",
+        flush=True,
+    )
+    if run_planner:
+        threading.Thread(
+            target=_planner_loop,
+            args=(base_host,),
+            daemon=True,
+            name=f"planner-{lane_host}",
+        ).start()
+
+    last_hb = 0.0
+    last_reap = 0.0
+    last_prune = 0.0
+    try:
+        while not _STOP_REQUESTED and not _RELOAD_REQUESTED:
+            now_t = time.time()
+            if now_t - last_hb >= HEARTBEAT_INTERVAL_SEC or once:
+                _upsert_heartbeat(
+                    client,
+                    lane_host,
+                    status="idle",
+                    active_job_id=None,
+                    busy_profiles=probe_busy_profiles(),
+                    lane=norm_lane,
+                )
+                last_hb = now_t
+
+            if norm_lane == "sync" and not once and now_t - last_reap >= 60.0:
+                last_reap = now_t
+                try:
+                    reap_res = client.rpc("reap_stale_ops_jobs", {"p_stale_sec": 900}).execute()
+                    reaped_cnt = int(reap_res.data or 0)
+                    if reaped_cnt > 0:
+                        with _LOG_LOCK:
+                            print(f"[ops_worker:{lane_host}] Reaped {reaped_cnt} stale running job(s).", flush=True)
+                except Exception as exc:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{lane_host}] reap_stale_ops_jobs skipped ({exc})", flush=True)
+
+            if norm_lane == "background" and not once and now_t - last_prune >= 86400.0:
+                last_prune = now_t
+                pruned = prune_old_ops_runs(30)
+                if pruned > 0:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{lane_host}] Pruned {pruned} finished ops_runs row(s) >30d.", flush=True)
+
+            claimed: dict[str, Any] | None = None
+            try:
+                claimed = _claim_next_job_for_lane(client, lane_host, norm_lane)
+            except Exception as exc:
+                with _LOG_LOCK:
+                    print(f"[ops_worker:{lane_host}] claim error ({exc})", flush=True)
+
+            if claimed is not None:
+                job_id = int(claimed["id"])
+                with _LOG_LOCK:
+                    print(
+                        f"[ops_worker:{lane_host}] Claimed job #{job_id} "
+                        f"({claimed.get('type')}/{claimed.get('channel') or '-'}, prio={claimed.get('priority')})",
+                        flush=True,
+                    )
+                try:
+                    lease = acquire_job_locks(
+                        claimed,
+                        lane=norm_lane,
+                        owner=lane_host,
+                        wait_timeout_sec=min(browser_timeout_sec, 120.0),
+                        browser_timeout_sec=browser_timeout_sec,
+                    )
+                except TimeoutError as exc:
+                    with _LOG_LOCK:
+                        print(
+                            f"[ops_worker:{lane_host}] Lock busy for job #{job_id} ({exc}); requeueing.",
+                            flush=True,
+                        )
+                    _requeue_job_cleanly(client, job_id)
+                    if once:
+                        break
+                    time.sleep(max(1.0, effective_poll))
+                    continue
+
+                try:
+                    _upsert_heartbeat(
+                        client,
+                        lane_host,
+                        status="busy",
+                        active_job_id=job_id,
+                        busy_profiles=probe_busy_profiles(),
+                        lane=norm_lane,
+                    )
+                    _execute_claimed_job(client, lane_host, claimed)
+                finally:
+                    with _PROC_LOCK:
+                        procs = list(_ACTIVE_PROCS)
+                    for p in procs:
+                        _terminate_proc_tree(p)
+                    lease.release()
+                    _upsert_heartbeat(
+                        client,
+                        lane_host,
+                        status="idle",
+                        active_job_id=None,
+                        busy_profiles=probe_busy_profiles(),
+                        lane=norm_lane,
+                    )
+
+                if once:
+                    break
+                continue
+
+            if once:
+                break
+            time.sleep(max(0.5, effective_poll))
+    finally:
+        with _PROC_LOCK:
+            procs = list(_ACTIVE_PROCS)
+        for p in procs:
+            _terminate_proc_tree(p)
+        _upsert_heartbeat(
+            client,
+            lane_host,
+            status="offline",
+            active_job_id=None,
+            busy_profiles=[],
+            lane=norm_lane,
+        )
+        print(f"[ops_worker:{lane_host}] Stopped cleanly.", flush=True)
+    return 0
+
+
 def main() -> None:
     load_office_env(ROOT_DIR / ".env")
     parser = argparse.ArgumentParser(description="Local Windows Supabase queue worker for eHomeKart Sales Pulse.")
     parser.add_argument("--host", default="", help="Override worker hostname (default: RUNNER_NAME / COMPUTERNAME)")
-    parser.add_argument("--poll-interval", type=float, default=5.0, help="Poll interval in seconds (default: 5.0)")
+    parser.add_argument(
+        "--lane",
+        choices=LANE_NAMES,
+        default="",
+        help="Run as dedicated functional lane: print | orders | audit | sync | background",
+    )
+    parser.add_argument("--poll-interval", type=float, default=None, help="Poll interval in seconds")
     parser.add_argument("--once", action="store_true", help="Claim/run at most one iteration and exit")
     parser.add_argument("--no-planner", action="store_true", help="Disable scheduled slot planner ticks")
-    parser.add_argument("--print-only", action="store_true", help="Run as dedicated sniper fast-path print lane only")
+    parser.add_argument("--print-only", action="store_true", help="Alias for --lane print (zero-browser TSPL print lane)")
     args = parser.parse_args()
     host = _resolve_host(args.host)
-    if args.print_only:
-        rc = run_print_sniper_loop(
+    lane = "print" if args.print_only else str(args.lane or "").strip().lower()
+    if lane:
+        rc = run_lane_worker_loop(
             host=host,
-            poll_sec=min(args.poll_interval, 2.0),
+            lane=lane,
+            poll_sec=args.poll_interval,
             once=args.once,
+            enable_planner=not args.no_planner,
         )
     else:
         rc = run_worker_loop(
             host=host,
-            poll_sec=args.poll_interval,
+            poll_sec=args.poll_interval if args.poll_interval is not None else 5.0,
             once=args.once,
             enable_planner=not args.no_planner,
         )
