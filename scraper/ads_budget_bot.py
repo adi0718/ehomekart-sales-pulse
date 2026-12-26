@@ -33,9 +33,12 @@ from amazon_session_store import (
 from auto_relogin import try_auto_relogin
 from ops_journal import _get_client, finish_run, record_attention, start_run, step
 from ads_strategy import (
+    classify_campaign_rows_by_acos,
+    compute_lookback_date_range,
     effective_strategy_mode,
     evaluate_ads_strategy,
     load_ads_strategy_config,
+    parse_acos_value,
 )
 from profile_lock import LOCKS_DIR
 
@@ -594,6 +597,290 @@ def select_all_and_open_budget_panel(page: Page) -> int:
     menu.get_by_role("menuitem", name=re.compile(r"^Budget$", re.I)).first.click()
     page.get_by_text(re.compile(r"^Change budget$", re.I)).first.wait_for(state="visible", timeout=10000)
     return selected_count
+
+
+def set_ads_date_range(page: Page, lookback_days: int) -> str:
+    """Best-effort switch of Amazon Ads Campaign Manager date range to last N days (e.g., 10d)."""
+    start_d, end_d = compute_lookback_date_range(lookback_days)
+    # Closest preset fallback order when custom date inputs aren't directly fillable
+    preset_candidates = []
+    if lookback_days == 7:
+        preset_candidates.append(("Last 7 days", re.compile(r"Last\s*7\s*days", re.I)))
+    elif lookback_days == 14:
+        preset_candidates.append(("Last 14 days", re.compile(r"Last\s*14\s*days", re.I)))
+    elif lookback_days == 30:
+        preset_candidates.append(("Last 30 days", re.compile(r"Last\s*30\s*days", re.I)))
+    else:
+        preset_candidates.append(("Last 7 days", re.compile(r"Last\s*7\s*days", re.I)))
+        preset_candidates.append(("Last 14 days", re.compile(r"Last\s*14\s*days", re.I)))
+
+    try:
+        date_btn = page.locator(
+            '[data-e2e-id*="date" i] button, button[data-e2e-id*="date" i], '
+            'button[aria-label*="date" i], [data-testid*="date-range" i] button'
+        ).first
+        if date_btn.count() == 0:
+            date_btn = page.get_by_role(
+                "button",
+                name=re.compile(
+                    r"(Today|Yesterday|Last\s+\d+\s+days|This\s+month|Last\s+month|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\b)",
+                    re.I,
+                ),
+            ).first
+        if date_btn.count() == 0:
+            print("[STRATEGY] Date-range button not found; keeping current portal date range.")
+            return "unchanged (button not found)"
+
+        date_btn.scroll_into_view_if_needed(timeout=4000)
+        date_btn.click(timeout=8000)
+        page.wait_for_timeout(900)
+
+        applied_label = ""
+        # 1. Try exact preset if lookback matches a standard Amazon Ads preset
+        if lookback_days in (7, 14, 30):
+            for label, pat in preset_candidates:
+                opt = (
+                    page.get_by_role("option", name=pat)
+                    .or_(page.get_by_role("menuitem", name=pat))
+                    .or_(page.get_by_role("button", name=pat))
+                    .first
+                )
+                if opt.count() > 0 and opt.is_visible():
+                    opt.click(timeout=5000)
+                    applied_label = label
+                    break
+
+        # 2. For custom lookback (e.g. 10d), try custom start/end date inputs first
+        if not applied_label:
+            start_inp = page.locator(
+                'input[aria-label*="start date" i], input[placeholder*="start" i], input[name*="start" i]'
+            ).first
+            end_inp = page.locator(
+                'input[aria-label*="end date" i], input[placeholder*="end" i], input[name*="end" i]'
+            ).first
+            if start_inp.count() > 0 and end_inp.count() > 0 and start_inp.is_visible() and end_inp.is_visible():
+                fmt_candidates = [
+                    (start_d.strftime("%d/%m/%Y"), end_d.strftime("%d/%m/%Y")),
+                    (start_d.strftime("%Y-%m-%d"), end_d.strftime("%Y-%m-%d")),
+                ]
+                for s_str, e_str in fmt_candidates:
+                    try:
+                        start_inp.fill(s_str)
+                        end_inp.fill(e_str)
+                        end_inp.press("Tab")
+                        applied_label = f"Custom {s_str} -> {e_str} ({lookback_days}d)"
+                        break
+                    except Exception:
+                        continue
+
+        # 3. Fallback to closest standard preset (e.g., Last 7 days)
+        if not applied_label:
+            for label, pat in preset_candidates:
+                opt = (
+                    page.get_by_role("option", name=pat)
+                    .or_(page.get_by_role("menuitem", name=pat))
+                    .or_(page.get_by_role("button", name=pat))
+                    .or_(page.get_by_text(pat))
+                    .first
+                )
+                if opt.count() > 0 and opt.is_visible():
+                    opt.click(timeout=5000)
+                    applied_label = f"{label} (fallback for {lookback_days}d)"
+                    break
+
+        # Click Save / Apply if shown
+        save_btn = page.get_by_role("button", name=re.compile(r"^(Save|Apply|Done)$", re.I)).first
+        if save_btn.count() > 0 and save_btn.is_visible():
+            try:
+                save_btn.click(timeout=5000)
+            except Exception:
+                pass
+        else:
+            page.keyboard.press("Escape")
+
+        if applied_label:
+            page.wait_for_timeout(1800)
+            print(f"[STRATEGY] Date range set to: {applied_label}")
+            return applied_label
+        page.keyboard.press("Escape")
+        print("[STRATEGY] Could not match date range option; keeping current portal date range.")
+        return "unchanged (option not matched)"
+    except Exception as exc:
+        print(f"[STRATEGY] Warning: failed to switch date range ({exc}); continuing.")
+        try:
+            page.keyboard.press("Escape")
+        except Exception:
+            pass
+        return f"unchanged ({exc})"
+
+
+def read_campaign_acos_rows(page: Page) -> list[dict[str, Any]]:
+    """Read visible campaign rows with name and ACOS from Storm UI ARIA grid or HTML table."""
+    raw = page.evaluate(
+        """() => {
+          const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+          let headerCells = Array.from(document.querySelectorAll('[role="columnheader"]'));
+          let rowEls = Array.from(document.querySelectorAll('[role="row"]')).filter(r => r.querySelector('[role="gridcell"], [role="cell"]'));
+          if (headerCells.length === 0 || rowEls.length === 0) {
+            const tbl = document.querySelector('table');
+            if (!tbl) return { acosIdx: -1, nameIdx: -1, rows: [] };
+            headerCells = Array.from(tbl.querySelectorAll('thead th'));
+            rowEls = Array.from(tbl.querySelectorAll('tbody tr'));
+          }
+          const headers = headerCells.map(h => norm(h.innerText || h.textContent));
+          const acosIdx = headers.findIndex(h => /^acos\\b|\\bacos\\b/i.test(h));
+          const nameIdx = headers.findIndex(h => /campaign/i.test(h));
+          if (acosIdx < 0) return { acosIdx: -1, nameIdx, headers, rows: [] };
+          const rows = [];
+          rowEls.forEach((r, idx) => {
+            const cells = Array.from(r.querySelectorAll('[role="gridcell"], [role="cell"], td'));
+            if (cells.length <= acosIdx) return;
+            const cb = r.querySelector('input[type="checkbox"]');
+            if (!cb) return;
+            const nameText = nameIdx >= 0 && cells[nameIdx] ? norm(cells[nameIdx].innerText) : `Row ${idx + 1}`;
+            const acosText = norm(cells[acosIdx].innerText);
+            rows.push({ row_index: idx, name: nameText.slice(0, 80), acos_text: acosText });
+          });
+          return { acosIdx, nameIdx, headers: headers.slice(0, 20), rows };
+        }"""
+    ) or {}
+    if int(raw.get("acosIdx", -1)) < 0:
+        print(f"[STRATEGY] ACOS column not visible in table headers={raw.get('headers', [])}")
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw.get("rows") or []:
+        out.append(
+            {
+                "row_index": int(item["row_index"]),
+                "name": str(item.get("name") or ""),
+                "acos_text": str(item.get("acos_text") or ""),
+                "acos_pct": parse_acos_value(item.get("acos_text")),
+            }
+        )
+    return out
+
+
+def select_campaign_rows_by_indices(page: Page, row_indices: set[int]) -> int:
+    """Uncheck select-all, check only the specified row indices, and open Bulk actions -> Budget."""
+    if not row_indices:
+        return 0
+    select_all = _get_select_all_checkbox(page)
+    if select_all.count() > 0 and select_all.get_attribute("aria-checked") == "true":
+        select_all.click(force=True)
+        page.wait_for_timeout(400)
+
+    checked = page.evaluate(
+        """(indices) => {
+          const wanted = new Set(indices);
+          let rowEls = Array.from(document.querySelectorAll('[role="row"]')).filter(r => r.querySelector('[role="gridcell"], [role="cell"]'));
+          if (rowEls.length === 0) {
+            const tbl = document.querySelector('table');
+            if (!tbl) return 0;
+            rowEls = Array.from(tbl.querySelectorAll('tbody tr'));
+          }
+          let count = 0;
+          rowEls.forEach((r, idx) => {
+            const cb = r.querySelector('input[type="checkbox"]');
+            if (!cb) return;
+            const isChecked = cb.checked || cb.getAttribute('aria-checked') === 'true';
+            const shouldCheck = wanted.has(idx);
+            if (shouldCheck && !isChecked) {
+              cb.click();
+              count++;
+            } else if (!shouldCheck && isChecked) {
+              cb.click();
+            } else if (shouldCheck && isChecked) {
+              count++;
+            }
+          });
+          return count;
+        }""",
+        sorted(row_indices),
+    ) or 0
+    page.wait_for_timeout(700)
+    if checked == 0:
+        return 0
+
+    bulk_btn = page.get_by_role("button", name=re.compile(r"Bulk actions\s*\(\d+\s*selected\)", re.I)).first
+    bulk_btn.wait_for(state="visible", timeout=10000)
+    m = re.search(r"\((\d+)\s*selected\)", bulk_btn.inner_text(), re.I)
+    selected_count = int(m.group(1)) if m else int(checked)
+    if selected_count == 0:
+        return 0
+
+    print(f"[STRATEGY] Selected {selected_count} targeted campaign(s) -> opening Bulk actions -> Budget...")
+    bulk_btn.click()
+    menu = page.get_by_role("menu").first
+    menu.wait_for(state="visible", timeout=10000)
+    menu.get_by_role("menuitem", name=re.compile(r"^Budget$", re.I)).first.click()
+    page.get_by_text(re.compile(r"^Change budget$", re.I)).first.wait_for(state="visible", timeout=10000)
+    return selected_count
+
+
+def _apply_strategy_boost_batches(
+    page: Page,
+    *,
+    eff_strat: str,
+    base_boost_pct: float,
+    strat_cfg: dict[str, Any],
+    dry_run: bool,
+) -> tuple[int, dict[str, Any] | None]:
+    """Read ACOS rows, split into stop/boost_2x/normal, and apply per-bucket budget changes.
+    Returns (total_updated, summary_dict) or (0, None) if ACOS column is unavailable (caller falls back to bulk).
+    """
+    rows = read_campaign_acos_rows(page)
+    if not rows:
+        return 0, None
+
+    stop_pct = float(strat_cfg.get("acos_stop_pct", 35.0))
+    boost_pct_thr = float(strat_cfg.get("acos_boost_pct", 15.0))
+    buckets = classify_campaign_rows_by_acos(
+        rows,
+        eff_strat,
+        acos_stop_pct=stop_pct,
+        acos_boost_pct=boost_pct_thr,
+    )
+    stop_rows = buckets["stop"]
+    boost2x_rows = buckets["boost_2x"]
+    normal_rows = buckets["normal"]
+
+    print(
+        f"[STRATEGY:{eff_strat}] Scanned {len(rows)} campaigns | "
+        f"stop(>{stop_pct:.1f}%)={len(stop_rows)} | "
+        f"boost_2x(<{boost_pct_thr:.1f}%)={len(boost2x_rows)} | "
+        f"normal={len(normal_rows)}"
+    )
+    if stop_rows:
+        print("[STRATEGY] Stopping (skipping boost): " + ", ".join(f"{r['name']} ({r['acos_text']})" for r in stop_rows[:15]))
+    if boost2x_rows:
+        print("[STRATEGY] Boosting 2x: " + ", ".join(f"{r['name']} ({r['acos_text']})" for r in boost2x_rows[:15]))
+
+    total_updated = 0
+    if boost2x_rows:
+        pct_2x = min(100.0, float(base_boost_pct) * 2.0)
+        sel = select_campaign_rows_by_indices(page, {r["row_index"] for r in boost2x_rows})
+        if sel > 0:
+            apply_bulk_budget_change(page, "boost", pct_2x, 0.0, dry_run)
+            total_updated += sel
+            if not dry_run:
+                page.wait_for_timeout(1200)
+
+    if normal_rows and not (dry_run and boost2x_rows):
+        sel = select_campaign_rows_by_indices(page, {r["row_index"] for r in normal_rows})
+        if sel > 0:
+            apply_bulk_budget_change(page, "boost", float(base_boost_pct), 0.0, dry_run)
+            total_updated += sel
+
+    summary = {
+        "scanned": len(rows),
+        "stop_count": len(stop_rows),
+        "boost_2x_count": len(boost2x_rows),
+        "normal_count": len(normal_rows),
+        "stop_campaigns": [{"name": r["name"], "acos": r["acos_text"]} for r in stop_rows[:30]],
+        "boost_2x_campaigns": [{"name": r["name"], "acos": r["acos_text"]} for r in boost2x_rows[:30]],
+        "normal_campaigns": [{"name": r["name"], "acos": r["acos_text"]} for r in normal_rows[:30]],
+    }
+    return total_updated, summary
 
 
 def apply_bulk_budget_change(
@@ -1177,6 +1464,9 @@ def run(
     print(f"[{now_ist_str()}] Amazon Ads Bot | mode={mode} | rule='{rule_label}' | dry_run={dry_run}")
 
     strategy_info: dict[str, Any] = {"base_mode": "normal", "effective_mode": "normal", "lookback_days": 10}
+    strat_cfg: dict[str, Any] = {}
+    eff_strat = "normal"
+    base_boost_pct = float(boost_pct)
     if mode == "boost":
         try:
             strat_cfg = load_ads_strategy_config(_get_client())
@@ -1200,23 +1490,12 @@ def run(
                     f"lookback={strat_cfg['lookback_days']}d, "
                     f"stop>{strat_cfg['acos_stop_pct']}%, boost<{strat_cfg['acos_boost_pct']}%)"
                 )
-                dec = evaluate_ads_strategy(
-                    None,
-                    eff_strat,
-                    acos_stop_pct=strat_cfg["acos_stop_pct"],
-                    acos_boost_pct=strat_cfg["acos_boost_pct"],
-                )
                 if eff_strat == "aggressive":
-                    new_pct = min(100.0, float(boost_pct) * 2.0)
-                    print(f"[STRATEGY] Aggressive mode active: scaling boost {int(boost_pct)}% -> {int(new_pct)}%")
-                    boost_pct = new_pct
-                    rule_label = f"{rule_label} [Aggressive 2x]"
+                    rule_label = f"{rule_label} [Aggressive {strat_cfg['lookback_days']}d]"
                 elif eff_strat == "conservative":
-                    rule_label = f"{rule_label} [Conservative]"
+                    rule_label = f"{rule_label} [Conservative {strat_cfg['lookback_days']}d]"
                 elif eff_strat == "hybrid":
                     rule_label = f"{rule_label} [Hybrid {strat_cfg['lookback_days']}d]"
-                strategy_info["decision"] = dec["action"]
-                strategy_info["reason"] = dec["reason"]
         except Exception as strat_exc:
             print(f"[STRATEGY] Warning: failed to load strategy config ({strat_exc}); continuing normal.")
 
@@ -1424,29 +1703,70 @@ def run(
                     return
 
                 page_num = 1
-                while True:
-                    selected = select_all_and_open_budget_panel(page)
-                    if selected == 0:
-                        break
-                    action_desc = apply_bulk_budget_change(page, mode, boost_pct, reset_amount, dry_run)
-                    total_updated += selected
-                    if dry_run:
-                        break
-                    next_btn = page.get_by_role("button", name=re.compile(r"Navigate to next page", re.I)).first
-                    if next_btn.count() > 0 and not next_btn.is_disabled():
-                        next_btn.click()
-                        page.wait_for_timeout(2000)
-                        page_num += 1
+                strategy_note = ""
+                if mode == "boost" and eff_strat != "normal" and strat_cfg:
+                    range_label = set_ads_date_range(page, int(strat_cfg.get("lookback_days", 10)))
+                    strategy_info["date_range"] = range_label
+                    strat_updated, strat_summary = _apply_strategy_boost_batches(
+                        page,
+                        eff_strat=eff_strat,
+                        base_boost_pct=base_boost_pct,
+                        strat_cfg=strat_cfg,
+                        dry_run=dry_run,
+                    )
+                    if strat_summary is not None:
+                        total_updated = strat_updated
+                        strategy_info.update(strat_summary)
+                        strategy_note = (
+                            f" [stop={strat_summary['stop_count']}, "
+                            f"2x={strat_summary['boost_2x_count']}, "
+                            f"normal={strat_summary['normal_count']}, "
+                            f"range={range_label}]"
+                        )
+                        action_desc = f"Strategy {eff_strat}: {strat_summary['boost_2x_count']}x2x, {strat_summary['normal_count']}x1x, {strat_summary['stop_count']} stopped"
                     else:
-                        break
+                        print("[STRATEGY] ACOS column unavailable; falling back to bulk boost.")
+                        if eff_strat == "aggressive":
+                            boost_pct = min(100.0, float(base_boost_pct) * 2.0)
+                        while True:
+                            selected = select_all_and_open_budget_panel(page)
+                            if selected == 0:
+                                break
+                            action_desc = apply_bulk_budget_change(page, mode, boost_pct, reset_amount, dry_run)
+                            total_updated += selected
+                            if dry_run:
+                                break
+                            next_btn = page.get_by_role("button", name=re.compile(r"Navigate to next page", re.I)).first
+                            if next_btn.count() > 0 and not next_btn.is_disabled():
+                                next_btn.click()
+                                page.wait_for_timeout(2000)
+                                page_num += 1
+                            else:
+                                break
+                else:
+                    while True:
+                        selected = select_all_and_open_budget_panel(page)
+                        if selected == 0:
+                            break
+                        action_desc = apply_bulk_budget_change(page, mode, boost_pct, reset_amount, dry_run)
+                        total_updated += selected
+                        if dry_run:
+                            break
+                        next_btn = page.get_by_role("button", name=re.compile(r"Navigate to next page", re.I)).first
+                        if next_btn.count() > 0 and not next_btn.is_disabled():
+                            next_btn.click()
+                            page.wait_for_timeout(2000)
+                            page_num += 1
+                        else:
+                            break
 
                 ist_hhmm = now_ist().strftime("%I:%M %p IST").lstrip("0")
                 msg = (
                     f"Midnight reset done at {ist_hhmm} — set {total_updated} enabled campaigns to ₹{int(reset_amount)}.{reset_drop_note}"
                     if mode == "reset"
-                    else f"{rule_label} applied at {ist_hhmm} — boosted {total_updated} out-of-budget campaigns by +{int(boost_pct)}%."
+                    else f"{rule_label} applied at {ist_hhmm} — updated {total_updated} out-of-budget campaigns (+{int(boost_pct)}% base).{strategy_note}"
                 )
-                step(jr, "applied budget changes", {"campaigns": total_updated})
+                step(jr, "applied budget changes", {"campaigns": total_updated, "strategy": strategy_info})
                 if not dry_run or record_log:
                     log_to_supabase(
                         mode=mode,

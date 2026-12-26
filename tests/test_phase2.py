@@ -71,6 +71,36 @@ class TestAdsStrategyAndDayparting(unittest.TestCase):
         self.assertEqual(sim["hybrid"]["spend_saved_inr"], 200.0)
         self.assertEqual(sim["hybrid"]["extra_boost_inr"], 150.0)
 
+    def test_parse_acos_and_lookback_range(self) -> None:
+        self.assertEqual(ads.parse_acos_value("18.5%"), 18.5)
+        self.assertEqual(ads.parse_acos_value("1,234.2%"), 1234.2)
+        self.assertIsNone(ads.parse_acos_value("—"))
+        self.assertIsNone(ads.parse_acos_value("N/A"))
+        self.assertIsNone(ads.parse_acos_value(""))
+        from datetime import date
+        s, e = ads.compute_lookback_date_range(10, today=date(2026, 12, 27))
+        self.assertEqual((s, e), (date(2026, 12, 17), date(2026, 12, 26)))
+
+    def test_classify_campaign_rows_by_acos(self) -> None:
+        rows = [
+            {"row_index": 0, "name": "High", "acos_text": "48.2%"},
+            {"row_index": 1, "name": "Low", "acos_text": "9.4%"},
+            {"row_index": 2, "name": "Mid", "acos_text": "24.0%"},
+            {"row_index": 3, "name": "NoData", "acos_text": "—"},
+        ]
+        hyb = ads.classify_campaign_rows_by_acos(rows, "hybrid", acos_stop_pct=35.0, acos_boost_pct=15.0)
+        self.assertEqual([r["name"] for r in hyb["stop"]], ["High"])
+        self.assertEqual([r["name"] for r in hyb["boost_2x"]], ["Low"])
+        self.assertEqual([r["name"] for r in hyb["normal"]], ["Mid", "NoData"])
+
+        cons = ads.classify_campaign_rows_by_acos(rows, "conservative", acos_stop_pct=35.0, acos_boost_pct=15.0)
+        self.assertEqual([r["name"] for r in cons["stop"]], ["High"])
+        self.assertEqual(cons["boost_2x"], [])
+
+        agg = ads.classify_campaign_rows_by_acos(rows, "aggressive", acos_stop_pct=35.0, acos_boost_pct=15.0)
+        self.assertEqual(agg["stop"], [])
+        self.assertEqual([r["name"] for r in agg["boost_2x"]], ["Low"])
+
 
 class TestPauseAutoAndFastPaths(unittest.TestCase):
     def test_pause_resume_auto_bypass_browser_locks(self) -> None:

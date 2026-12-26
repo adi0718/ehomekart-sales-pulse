@@ -8,8 +8,9 @@ schema migration is required.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
+import re
 from typing import Any
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -181,3 +182,59 @@ def save_ads_strategy_config(client: Any, cfg: dict[str, Any]) -> dict[str, Any]
             {"content-type": "application/json", "x-upsert": "true"},
         )
     return norm
+
+
+def parse_acos_value(text: str | None) -> float | None:
+    """Parse an Amazon Ads ACOS cell like '18.5%', '1,234.0%', or '—' into a float or None."""
+    if text is None:
+        return None
+    s = str(text).strip()
+    if not s or s in ("—", "-", "--", "N/A", "n/a", "NA"):
+        return None
+    m = re.search(r"(-?\d+(?:,\d{3})*(?:\.\d+)?)\s*%?", s)
+    if not m:
+        return None
+    try:
+        val = float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    return val if val >= 0 else None
+
+
+def compute_lookback_date_range(
+    lookback_days: int, *, today: date | None = None
+) -> tuple[date, date]:
+    """Return inclusive (start_date, end_date) for the last N completed days (ending yesterday)."""
+    n = max(1, min(60, int(lookback_days)))
+    ref = today or datetime.now(IST).date()
+    end_d = ref - timedelta(days=1)
+    start_d = end_d - timedelta(days=n - 1)
+    return start_d, end_d
+
+
+def classify_campaign_rows_by_acos(
+    rows: list[dict[str, Any]],
+    mode: str,
+    *,
+    acos_stop_pct: float = 35.0,
+    acos_boost_pct: float = 15.0,
+) -> dict[str, list[dict[str, Any]]]:
+    """Partition campaign rows into {'stop': [...], 'boost_2x': [...], 'normal': [...]}."""
+    buckets: dict[str, list[dict[str, Any]]] = {"stop": [], "boost_2x": [], "normal": []}
+    for row in rows:
+        acos_raw = row.get("acos_pct")
+        if acos_raw is None and "acos_text" in row:
+            acos_raw = parse_acos_value(row.get("acos_text"))
+        try:
+            acos_val = float(acos_raw) if acos_raw is not None else None
+        except (TypeError, ValueError):
+            acos_val = None
+        dec = evaluate_ads_strategy(
+            acos_val,
+            mode,
+            acos_stop_pct=acos_stop_pct,
+            acos_boost_pct=acos_boost_pct,
+        )
+        entry = {**row, "acos_pct": acos_val, "reason": dec["reason"]}
+        buckets[dec["action"]].append(entry)
+    return buckets
