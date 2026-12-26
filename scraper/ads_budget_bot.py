@@ -652,6 +652,12 @@ def set_ads_date_range(page: Page, lookback_days: int) -> str:
             print("[STRATEGY] No visible table date-range button found; keeping current portal date range.")
             return "unchanged (button not visible)"
 
+        # If the table already shows a multi-day range (e.g. '20 Dec - 26 Dec, 2026'), avoid a redundant click/reload.
+        btn_txt = (date_btn.inner_text(timeout=1500) or "").strip()
+        if lookback_days in (7, 10, 14) and re.search(r"[-–]", btn_txt) and not re.search(r"today|yesterday", btn_txt, re.I):
+            print(f"[STRATEGY] Table date range already set: '{btn_txt}' (skipping redundant click)")
+            return f"already set ({btn_txt})"
+
         date_btn.scroll_into_view_if_needed(timeout=4000)
         date_btn.click(timeout=8000)
         page.wait_for_timeout(900)
@@ -737,6 +743,14 @@ def set_ads_date_range(page: Page, lookback_days: int) -> str:
 
 def read_campaign_acos_rows(page: Page) -> list[dict[str, Any]]:
     """Read visible campaign rows with name and ACOS from Amazon Ads AG Grid (supports horizontal scroll) or HTML table."""
+    try:
+        page.evaluate("""() => {
+          const vp = document.querySelector('.ag-center-cols-viewport');
+          if (vp) vp.scrollIntoView({ behavior: 'instant', block: 'center' });
+        }""")
+        page.wait_for_selector('.ag-center-cols-container [row-index]', timeout=12000)
+    except Exception:
+        pass
     raw = page.evaluate(
         """async () => {
           const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
