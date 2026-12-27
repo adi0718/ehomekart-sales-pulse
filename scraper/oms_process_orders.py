@@ -548,6 +548,30 @@ def verify_label_invoice_id_match(
     }
 
 
+def run_flipkart_split_fallback(
+    order_id: str,
+    target_shipment_ids: list[str],
+    *,
+    session_path: Path | None = None,
+    download_dir: Path | None = None,
+    client: Any = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Run safe Flipkart Direct fallback strictly scoped to unaccepted split shipmentIds."""
+    from fk_split_handler import process_flipkart_split_shipments
+
+    sess = session_path or (SCRAPER_DIR / "flipkart_session_slim.json")
+    dl = download_dir or (ROOT_DIR / "Data_and_CSVs" / "TO_PRINT")
+    return process_flipkart_split_shipments(
+        order_id,
+        target_shipment_ids,
+        session_path=sess,
+        download_dir=dl,
+        client=client,
+        dry_run=dry_run,
+    )
+
+
 def should_trigger_channel_fallback(
     *,
     expected_orders: int,

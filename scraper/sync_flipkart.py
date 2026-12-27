@@ -349,7 +349,8 @@ def transform_flipkart_shipments(
             resolved = mapper.resolve("ARK TRADERS - Flipkart", raw_sku, listing_id or fsn)
             final_sku = resolved["product_sku_code"]
 
-            sub_id = f"FKSC_{item_id}"
+            shipment_id = str(sh.get("shipmentId") or "").strip()
+            sub_id = f"FKSC_{shipment_id}" if shipment_id else f"FKSC_{item_id}"
             qty = int(oi.get("quantity") or (matched_spec.get("quantity") if matched_spec else 1) or 1)
             item_total = float(oi.get("sellerPrice") or oi.get("price") or per_item_default)
             unit_price = round(item_total / max(qty, 1), 2)
@@ -386,7 +387,19 @@ def transform_flipkart_shipments(
                     "updated_at": now_iso,
                 }
 
-    return list(records_by_sub_id.values()), list(seen_skus.values())
+    # Tag multi-shipment splits in memory (persisted to Storage ledger, stripped before DB upsert)
+    records = list(records_by_sub_id.values())
+    oid_counts: dict[str, int] = {}
+    for r in records:
+        oid_k = str(r.get("channel_order_id") or "").strip()
+        if oid_k:
+            oid_counts[oid_k] = oid_counts.get(oid_k, 0) + 1
+    for r in records:
+        cnt = oid_counts.get(str(r.get("channel_order_id") or "").strip(), 1)
+        r["_is_multi_shipment_split"] = cnt > 1
+        r["_split_group_size"] = cnt
+
+    return records, list(seen_skus.values())
 
 
 def sync_flipkart_to_supabase(items: list[tuple[str, dict[str, Any]]]) -> None:
@@ -425,24 +438,31 @@ def sync_flipkart_to_supabase(items: list[tuple[str, dict[str, Any]]]) -> None:
     existing_omsguru_oids: set[str] = set()
     stale_fksc_ids: list[str] = []
 
+    from fk_split_handler import compute_uncovered_fk_records
+
+    omsguru_rows: list[dict[str, Any]] = []
     for i in range(0, len(all_oids), 100):
         chunk_oids = all_oids[i : i + 100]
         res = (
             client.table("oms_orders")
-            .select("channel_sub_order_id, channel_order_id")
+            .select("channel_sub_order_id, channel_order_id, shipment_tracker, invoice_number")
             .in_("channel_order_id", chunk_oids)
             .execute()
         )
         for row in res.data or []:
-            if not row["channel_sub_order_id"].startswith("FKSC_"):
+            if not str(row.get("channel_sub_order_id") or "").startswith("FKSC_"):
                 existing_omsguru_oids.add(row["channel_order_id"])
+                omsguru_rows.append(row)
+
+    to_upsert, fully_covered_oids = compute_uncovered_fk_records(records, omsguru_rows)
+    uncovered_sub_ids = {r["channel_sub_order_id"] for r in to_upsert}
 
     for row in existing_fksc_rows:
         sub_id = row["channel_sub_order_id"]
         oid = row["channel_order_id"]
-        if oid in existing_omsguru_oids:
+        if oid in fully_covered_oids:
             stale_fksc_ids.append(sub_id)
-        elif row.get("order_status") in ("Upcoming", "Pending", "Packed", "Ready to ship") and sub_id not in current_fk_sub_ids:
+        elif row.get("order_status") in ("Upcoming", "Pending", "Packed", "Ready to ship") and sub_id not in current_fk_sub_ids and sub_id not in uncovered_sub_ids:
             stale_fksc_ids.append(sub_id)
 
     if stale_fksc_ids:
@@ -450,20 +470,22 @@ def sync_flipkart_to_supabase(items: list[tuple[str, dict[str, Any]]]) -> None:
             client.table("oms_orders").delete().in_("channel_sub_order_id", stale_fksc_ids[i : i + 100]).execute()
         print(f"Cleaned up {len(stale_fksc_ids)} covered/cancelled FKSC_ placeholder(s).")
 
-    to_upsert = [r for r in records if r["channel_order_id"] not in existing_omsguru_oids]
     if not to_upsert:
         print("All Flipkart active/upcoming orders are already covered by OMSGuru.")
         return
+
+    # Strip internal split metadata keys before Supabase upsert (persisted in Storage ledger instead)
+    db_rows = [{k: v for k, v in r.items() if not k.startswith("_")} for r in to_upsert]
 
     if skus:
         client.table("sku_catalog").upsert(
             skus, on_conflict="product_sku_code", ignore_duplicates=True
         ).execute()
 
-    for i in range(0, len(to_upsert), 200):
-        chunk = to_upsert[i : i + 200]
+    for i in range(0, len(db_rows), 200):
+        chunk = db_rows[i : i + 200]
         client.table("oms_orders").upsert(chunk, on_conflict="channel_sub_order_id").execute()
-    print(f"Upserted {len(to_upsert)} Flipkart (Upcoming/Active) order item(s) to oms_orders.")
+    print(f"Upserted {len(db_rows)} Flipkart (Upcoming/Active) order item(s) to oms_orders.")
 
 
 def main() -> None:

@@ -307,6 +307,17 @@ def compare_portal_vs_oms(
     return mismatches
 
 
+def detect_oms_blind_splits(
+    fk_shipments: list[tuple[str, dict[str, Any]]],
+    omsguru_rows: list[dict[str, Any]],
+    split_state: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Detect Flipkart multi-shipment orders where OMSGuru collapsed/dropped sibling shipments."""
+    from fk_split_handler import detect_oms_blind_splits_for_audit
+
+    return detect_oms_blind_splits_for_audit(fk_shipments, omsguru_rows, split_state=split_state)
+
+
 def validate_portal_page(
     channel: str,
     url: str,

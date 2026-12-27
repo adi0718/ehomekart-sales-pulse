@@ -557,20 +557,41 @@ def upsert_to_supabase(orders: list[dict[str, Any]], skus: list[dict[str, Any]])
         print(f"Upserted orders {i + 1}..{i + len(chunk)} of {len(orders)}")
 
     # 4. Clean up any FKSC_ / AMZSC_ placeholder rows now covered by OMSGuru
+    # Preserve sibling FKSC_<shipmentId> split rows that OMSGuru cannot see!
     oms_oids = sorted({o["channel_order_id"] for o in orders if o.get("channel_order_id")})
+    oms_trackers_by_oid: dict[str, set[str]] = {}
+    for o in orders:
+        oid = str(o.get("channel_order_id") or "").strip()
+        trk = str(o.get("shipment_tracker") or "").strip().upper()
+        if oid and trk:
+            oms_trackers_by_oid.setdefault(oid, set()).add(trk)
     stale_placeholders: list[str] = []
     for i in range(0, len(oms_oids), 100):
         chunk_oids = oms_oids[i : i + 100]
         res = (
             client.table("oms_orders")
-            .select("channel_sub_order_id")
+            .select("channel_sub_order_id, channel_order_id, shipment_tracker")
             .in_("channel_order_id", chunk_oids)
             .execute()
         )
+        fk_by_oid: dict[str, list[dict[str, Any]]] = {}
         for row in res.data or []:
-            sid = row["channel_sub_order_id"]
-            if sid.startswith("FKSC_") or sid.startswith("AMZSC_"):
+            sid = str(row.get("channel_sub_order_id") or "")
+            oid = str(row.get("channel_order_id") or "").strip()
+            if sid.startswith("AMZSC_"):
                 stale_placeholders.append(sid)
+            elif sid.startswith("FKSC_"):
+                fk_by_oid.setdefault(oid, []).append(row)
+        for oid, fk_rows in fk_by_oid.items():
+            # Only delete FKSC_ rows when single-shipment OR explicitly tracker-matched to OMSGuru
+            if len(fk_rows) <= 1:
+                stale_placeholders.extend(r["channel_sub_order_id"] for r in fk_rows)
+            else:
+                trks = oms_trackers_by_oid.get(oid, set())
+                for r in fk_rows:
+                    rtrk = str(r.get("shipment_tracker") or "").strip().upper()
+                    if rtrk and rtrk in trks:
+                        stale_placeholders.append(r["channel_sub_order_id"])
     if stale_placeholders:
         for i in range(0, len(stale_placeholders), 100):
             client.table("oms_orders").delete().in_("channel_sub_order_id", stale_placeholders[i : i + 100]).execute()
