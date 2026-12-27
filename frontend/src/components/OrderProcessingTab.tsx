@@ -1916,15 +1916,6 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}
-              onClick={() => callOrderApi('scan_oms', { action: 'scan_oms' })}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-subtle hover:bg-subtle border border-line text-[11px] font-semibold text-fg-2 cursor-pointer disabled:opacity-50 touch-manipulation"
-            >
-              <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'scan_oms' ? 'animate-spin' : ''}`} />
-              <span className="truncate">{busyAction === 'scan_oms' ? 'Scanning' : 'OMS Cnts'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={busyAction !== null || !canDispatch}
               onClick={() => {
                 const dueChannels: ChannelKey[] = [];
                 if ((portalAudit?.portals?.flex?.new_orders ?? 0) > 0) dueChannels.push('flex');
