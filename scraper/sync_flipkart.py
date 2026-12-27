@@ -172,6 +172,14 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                 except Exception:
                     pass
                 page.wait_for_timeout(400)
+                # Auto-dismiss Flipkart's new-dashboard "Dispatch Faster, Scale Bigger!" promo modal
+                try:
+                    skip_btn = page.get_by_role("button", name="Skip for Later").first
+                    if skip_btn.count() > 0 and skip_btn.is_visible():
+                        skip_btn.click(timeout=2000)
+                        page.wait_for_timeout(300)
+                except Exception:
+                    pass
                 t_goto = time.time() - t_tile
 
                 # Fail fast on Flipkart marketing/logged-out landing page (don't waste 75s reloading 5 tiles!)

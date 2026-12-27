@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 
 DEFAULT_URL = os.getenv(
     "FLIPKART_SELLER_URL",
-    "https://seller.flipkart.com/index.html#dashboard/active-orders?query=%7B%22activeShipmentTile%22%3A%22upcoming%22%7D",
+    "https://seller.flipkart.com/",
 )
 DEFAULT_SESSION_PATH = Path(__file__).resolve().parent / "flipkart_session.json"
 
