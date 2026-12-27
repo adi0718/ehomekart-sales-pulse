@@ -504,7 +504,12 @@ def sync_all_orders_cpt_feed(*, fire_alarms: bool = True) -> dict[str, Any]:
 
     items = list(items_by_oid.values())
     for item in items:
-        if fire_alarms and str(item.get("oms_status") or "").lower() in ("new", "pending", "upcoming", "unprocessed", ""):
+        has_invoice = bool(str(item.get("invoice_number") or "").strip())
+        if (
+            fire_alarms
+            and not has_invoice
+            and str(item.get("oms_status") or "").lower() in ("new", "pending", "upcoming", "unprocessed", "")
+        ):
             if item.get("urgent"):
                 urgent_10m.append(item)
             elif item.get("warning"):
