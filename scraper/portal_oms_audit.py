@@ -2518,6 +2518,56 @@ def run_portal_oms_audit(
         mismatches.append(mm)
     mismatch_chs = {m["channel"] for m in mismatches}
 
+    # Auto-detect & handle Flipkart OMS-blind multi-shipment splits during Flipkart audits
+    if (portal_results.get("flipkart") or {}).get("status") == "ok":
+        try:
+            fk_ship_items = (portal_results.get("flipkart") or {}).get("raw_shipments") or []
+            if fk_ship_items:
+                from fk_split_handler import load_split_state
+                from oms_journal import _get_client as _get_sb_client
+
+                _sb = _get_sb_client()
+                _fk_oids = sorted({str(sh.get("orderId") or "").strip() for _, sh in fk_ship_items if str(sh.get("orderId") or "").strip()})
+                _oms_rows: list[dict[str, Any]] = []
+                if _sb is not None and _fk_oids:
+                    for _i in range(0, len(_fk_oids), 100):
+                        _r = (
+                            _sb.table("oms_orders")
+                            .select("channel_sub_order_id,channel_order_id,invoice_number,shipment_tracker,order_status")
+                            .in_("channel_order_id", _fk_oids[_i : _i + 100])
+                            .execute()
+                        )
+                        _oms_rows.extend(_r.data or [])
+                _sp_state = load_split_state(_sb)
+                _splits = detect_oms_blind_splits(fk_ship_items, _oms_rows, split_state=_sp_state)
+                for _sp in _splits:
+                    mismatches.append(_sp)
+                    mismatch_chs.add("flipkart")
+                    if _sp.get("missing_shipment_ids"):
+                        from oms_process_orders import run_flipkart_split_fallback
+
+                        _prev_skip = os.environ.get("EHK_SKIP_PORTAL_LOCK")
+                        os.environ["EHK_SKIP_PORTAL_LOCK"] = "1"
+                        try:
+                            _fb_res = run_flipkart_split_fallback(
+                                _sp["order_id"],
+                                _sp["missing_shipment_ids"],
+                                client=_sb,
+                            )
+                            _sp["fallback_result"] = {
+                                "ok": _fb_res.get("ok"),
+                                "accepted": _fb_res.get("accepted"),
+                                "skipped": _fb_res.get("skipped"),
+                                "errors": _fb_res.get("errors"),
+                            }
+                        finally:
+                            if _prev_skip is None:
+                                os.environ.pop("EHK_SKIP_PORTAL_LOCK", None)
+                            else:
+                                os.environ["EHK_SKIP_PORTAL_LOCK"] = _prev_skip
+        except Exception as _sp_exc:
+            print(f"[portal_truth] flipkart oms_blind_split check skipped ({_sp_exc})", flush=True)
+
     # Auto-resolve cleared portal_oms_mismatch & session_expired cards; record open card on active mismatches
     for ch in wanted:
         pr = portal_results.get(ch) or {}

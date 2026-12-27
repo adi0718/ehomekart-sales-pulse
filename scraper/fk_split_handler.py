@@ -336,6 +336,57 @@ def compute_uncovered_fk_records(
     return to_upsert, fully_covered_oids
 
 
+def split_combined_fk_label_invoice_pdf(
+    src_pdf: Path,
+    out_lbl_pdf: Path,
+    out_inv_pdf: Path,
+) -> int:
+    """Split a Flipkart combined A4 label+invoice PDF right above 'Tax Invoice'. Returns page count."""
+    import pymupdf
+
+    doc = pymupdf.open(str(src_pdf))
+    lbl_doc = pymupdf.open()
+    inv_doc = pymupdf.open()
+    try:
+        for i, pg in enumerate(doc):
+            r = pg.rect
+            hits = pg.search_for("Tax Invoice")
+            split_y = (hits[0].y0 - 12) if hits else (r.height * 0.48)
+            lbl_rect = pymupdf.Rect(0, 0, r.width, split_y)
+            inv_rect = pymupdf.Rect(0, split_y, r.width, r.height)
+
+            lp = lbl_doc.new_page(width=lbl_rect.width, height=lbl_rect.height)
+            lp.show_pdf_page(lp.rect, doc, i, clip=lbl_rect)
+
+            ip = inv_doc.new_page(width=r.width, height=r.height)
+            dest_rect = pymupdf.Rect(0, 20, r.width, 20 + inv_rect.height)
+            ip.show_pdf_page(dest_rect, doc, i, clip=inv_rect)
+
+        out_lbl_pdf.parent.mkdir(parents=True, exist_ok=True)
+        out_inv_pdf.parent.mkdir(parents=True, exist_ok=True)
+        lbl_doc.save(str(out_lbl_pdf))
+        inv_doc.save(str(out_inv_pdf))
+        return len(doc)
+    finally:
+        lbl_doc.close()
+        inv_doc.close()
+        doc.close()
+
+
+def should_skip_for_idempotency(state: dict[str, Any], shipment_id: str) -> str | None:
+    """
+    Return the current state string if a shipment must be skipped:
+      - 'tspl_queued' / 'printed' -> strict no-op (never re-queue or double-print)
+      - 'accepted_on_portal' / 'label_downloaded' -> return state so caller resumes without re-accepting
+      - None -> fresh shipment (needs to_accept -> accepted_on_portal -> ...)
+    """
+    entry = ((state or {}).get("shipments") or {}).get(str(shipment_id).strip()) or {}
+    cur = str(entry.get("state") or "").strip()
+    if cur in ("tspl_queued", "printed", "accepted_on_portal", "label_downloaded"):
+        return cur
+    return None
+
+
 def process_flipkart_split_shipments(
     order_id: str,
     target_shipment_ids: list[str],
@@ -347,12 +398,16 @@ def process_flipkart_split_shipments(
     enqueue_print: bool = True,
 ) -> dict[str, Any]:
     """
-    Safe Flipkart Direct fallback strictly scoped to an explicit `shipmentId` whitelist.
-    Acquires `flipkart` portal lock + browser slot via `traffic_controller.acquire_job_locks`.
+    End-to-end Flipkart Direct fallback strictly scoped to an explicit `shipmentId` whitelist:
+      to_accept -> accepted_on_portal -> label_downloaded -> tspl_queued.
+    Respects `EHK_SKIP_PORTAL_LOCK=1` when invoked from a parent holding the flipkart lock.
     """
+    import contextlib
+    import os
     from playwright.sync_api import sync_playwright
     from amazon_session_store import close_portal_context, open_portal_context
     from traffic_controller import acquire_job_locks
+    import print_queue as pq
     import sync_flipkart as sf
 
     whitelist = [str(s).strip() for s in target_shipment_ids if str(s).strip()]
@@ -361,11 +416,43 @@ def process_flipkart_split_shipments(
 
     state = load_split_state(client)
     accepted: list[str] = []
+    resumed_download: list[str] = []
     skipped: list[str] = []
     errors: list[str] = []
     downloaded_files: list[str] = []
 
-    with acquire_job_locks({"type": "orders", "channel": "flipkart"}):
+    # Fast no-op check: skip shipments already in tspl_queued / printed before opening any browser!
+    active_whitelist: list[str] = []
+    for sid in whitelist:
+        cur = should_skip_for_idempotency(state, sid)
+        if cur in ("tspl_queued", "printed"):
+            skipped.append(sid)
+        elif cur in ("accepted_on_portal", "label_downloaded"):
+            resumed_download.append(sid)
+            active_whitelist.append(sid)
+        else:
+            active_whitelist.append(sid)
+
+    if not active_whitelist:
+        return {
+            "ok": True,
+            "order_id": order_id,
+            "accepted": [],
+            "resumed": [],
+            "skipped": skipped,
+            "downloaded_files": [],
+            "errors": [],
+            "reason": "all_already_queued_or_printed",
+            "invoice_source": "flipkart_direct",
+            "oms_reconciliation_required": True,
+        }
+
+    lock_ctx = (
+        contextlib.nullcontext()
+        if os.getenv("EHK_SKIP_PORTAL_LOCK") == "1"
+        else acquire_job_locks({"type": "orders", "channel": "flipkart"})
+    )
+    with lock_ctx:
         live_items = sf.fetch_flipkart_shipments(session_path)
         live_for_oid = [
             (st, sh) for st, sh in live_items if str(sh.get("orderId") or "").strip() == str(order_id).strip()
@@ -375,36 +462,39 @@ def process_flipkart_split_shipments(
                 "ok": False,
                 "order_id": order_id,
                 "accepted": [],
-                "skipped": whitelist,
+                "skipped": skipped + active_whitelist,
                 "errors": ["No live shipments returned (check Flipkart login session)."],
             }
 
-        # Re-intersect live To Accept shipments with the explicit whitelist (double-print guard)
-        eligible: list[dict[str, Any]] = []
+        eligible_accept: list[dict[str, Any]] = []
         for st_label, sh in live_for_oid:
             sid = _extract_shipment_id(sh)
-            if sid not in whitelist:
+            if sid not in active_whitelist:
+                continue
+            cur = should_skip_for_idempotency(state, sid)
+            if cur in ("accepted_on_portal", "label_downloaded"):
+                # Crash recovery: already accepted, never re-accept!
                 continue
             status_norm = _norm_status(sh.get("shipmentStatus") or sh.get("status") or st_label)
-            cur = str(((state.get("shipments") or {}).get(sid) or {}).get("state") or "")
-            if cur in ALREADY_HANDLED_STATES or status_norm not in TO_ACCEPT_STATUSES:
+            if status_norm not in TO_ACCEPT_STATUSES:
                 skipped.append(sid)
                 continue
-            eligible.append(sh)
+            eligible_accept.append(sh)
 
-        if dry_run or not eligible:
+        if dry_run:
             return {
                 "ok": True,
-                "dry_run": dry_run,
+                "dry_run": True,
                 "order_id": order_id,
-                "eligible_shipment_ids": [_extract_shipment_id(sh) for sh in eligible],
+                "eligible_shipment_ids": [_extract_shipment_id(sh) for sh in eligible_accept],
+                "resumed_shipment_ids": resumed_download,
                 "skipped": skipped,
                 "accepted": [],
             }
 
         download_dir.mkdir(parents=True, exist_ok=True)
         with sync_playwright() as p:
-            browser, context, source, _ = open_portal_context(
+            browser, context, _, _ = open_portal_context(
                 p,
                 profile_name="flipkart",
                 cloud_object_name="flipkart_session_slim.json",
@@ -414,12 +504,39 @@ def process_flipkart_split_shipments(
                 domain_filter="flipkart.",
                 headless=True,
                 viewport={"width": 1440, "height": 900},
+                accept_downloads=True,
             )
             page = context.pages[0] if context.pages else context.new_page()
+            raw_pdfs: list[Path] = []
+
+            def _on_dl(dl: Any) -> None:
+                try:
+                    fname = dl.suggested_filename or f"fk_split_{len(raw_pdfs) + 1}.pdf"
+                    dest = download_dir / fname
+                    dl.save_as(str(dest))
+                    raw_pdfs.append(dest)
+                except Exception as dl_exc:
+                    errors.append(f"download save failed: {dl_exc}")
+
+            page.on("download", _on_dl)
             try:
-                page.goto("https://seller.flipkart.com/index.html#dashboard/active-orders", wait_until="domcontentloaded", timeout=45000)
-                page.wait_for_timeout(2000)
-                for sh in eligible:
+                page.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=45000)
+                page.wait_for_timeout(3000)
+                page.locator(
+                    'a:has-text("Orders"):visible, button:has-text("Orders"):visible, '
+                    '[role="link"]:has-text("Orders"):visible, nav :text-is("Orders"):visible'
+                ).first.click(timeout=10000)
+                page.wait_for_timeout(3000)
+                try:
+                    skip_btn = page.get_by_role("button", name="Skip for Later").first
+                    if skip_btn.count() > 0 and skip_btn.is_visible():
+                        skip_btn.click(timeout=2000)
+                        page.wait_for_timeout(400)
+                except Exception:
+                    pass
+
+                # 1. Accept ONLY unaccepted whitelisted shipments (skip resumed ones!)
+                for sh in eligible_accept:
                     sid = _extract_shipment_id(sh)
                     advance_shipment_state(
                         state,
@@ -428,7 +545,6 @@ def process_flipkart_split_shipments(
                         order_id=order_id,
                         tracking_id=_extract_tracking_id(sh) or None,
                     )
-                    # Locate exact shipment row by shipmentId inside Smart Group UI (never nth-child)
                     row = page.locator(f'[data-shipment-id="{sid}"], tr:has-text("{sid}"), div:has-text("{sid}")').last
                     accept_btn = row.get_by_role("button", name="Accept Order").first
                     if accept_btn.count() == 0:
@@ -448,6 +564,51 @@ def process_flipkart_split_shipments(
                     except Exception as exc:
                         errors.append(f"{sid}: accept failed ({exc})")
                 save_split_state(client, state)
+
+                # 2. Download combined label+invoice PDF from To Pack, split & queue to TO_PRINT/
+                needs_pdf = accepted + resumed_download
+                if needs_pdf and enqueue_print:
+                    try:
+                        tp = page.get_by_text("To Pack", exact=False).first
+                        if tp.count() > 0 and tp.is_visible():
+                            tp.click(timeout=5000)
+                            page.wait_for_timeout(3000)
+                        print_btn = page.get_by_role("button", name="Print Labels").first
+                        if print_btn.count() > 0 and print_btn.is_visible():
+                            print_btn.click(timeout=8000)
+                            page.wait_for_timeout(4000)
+                    except Exception as dl_exc:
+                        errors.append(f"To Pack label download failed ({dl_exc})")
+
+                    if raw_pdfs:
+                        date_ist = pq.today_ist_str()
+                        _, _, to_print_dir = pq._get_day_dirs(date_ist)
+                        hhmm = datetime.now().strftime("%H%M")
+                        out_lbl = to_print_dir / f"FK_{hhmm}_Labels{len(needs_pdf)}_SPLIT.pdf"
+                        out_inv = to_print_dir / f"FK_{hhmm}_Invoices{len(needs_pdf)}_SPLIT.pdf"
+                        try:
+                            split_combined_fk_label_invoice_pdf(raw_pdfs[0], out_lbl, out_inv)
+                            downloaded_files.extend([str(out_lbl), str(out_inv)])
+                            for sid in needs_pdf:
+                                advance_shipment_state(
+                                    state,
+                                    sid,
+                                    "label_downloaded",
+                                    order_id=order_id,
+                                    label_path=str(out_lbl),
+                                )
+                            pq.sync_print_queue_manifest(date_ist, force=True)
+                            for sid in needs_pdf:
+                                advance_shipment_state(
+                                    state,
+                                    sid,
+                                    "tspl_queued",
+                                    order_id=order_id,
+                                    label_path=str(out_lbl),
+                                )
+                        except Exception as sp_exc:
+                            errors.append(f"split/queue failed ({sp_exc})")
+                    save_split_state(client, state)
             finally:
                 close_portal_context(browser, context)
 
@@ -455,6 +616,7 @@ def process_flipkart_split_shipments(
         "ok": len(errors) == 0,
         "order_id": order_id,
         "accepted": accepted,
+        "resumed": resumed_download,
         "skipped": skipped,
         "downloaded_files": downloaded_files,
         "errors": errors,

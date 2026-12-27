@@ -123,6 +123,43 @@ class TestFlipkartSplitHandler(unittest.TestCase):
         self.assertEqual(detected[0]["target_shipment_ids"], ["SH_3_NEW", "SH_4_NEW"])
         self.assertEqual(detected[0]["skipped_idempotent_ids"], ["SH_2_NEW"])
 
+    def test_full_monotonic_transition_and_crash_recovery(self) -> None:
+        state = fks.default_split_state()
+        for target in ("to_accept", "accepted_on_portal", "label_downloaded", "tspl_queued"):
+            fks.advance_shipment_state(state, "SH_CRASH", target, order_id="OD_TEST")
+            self.assertEqual(state["shipments"]["SH_CRASH"]["state"], target)
+        # Cannot regress to accepted_on_portal once tspl_queued
+        fks.advance_shipment_state(state, "SH_CRASH", "accepted_on_portal", order_id="OD_TEST")
+        self.assertEqual(state["shipments"]["SH_CRASH"]["state"], "tspl_queued")
+
+        # Crash recovery helper distinguishes accepted_on_portal vs tspl_queued
+        state2 = fks.default_split_state()
+        fks.advance_shipment_state(state2, "SH_ACCEPTED", "accepted_on_portal", order_id="OD_TEST")
+        self.assertEqual(fks.should_skip_for_idempotency(state2, "SH_ACCEPTED"), "accepted_on_portal")
+        self.assertIsNone(fks.should_skip_for_idempotency(state2, "SH_FRESH"))
+
+    def test_already_queued_od439503960997134100_is_strict_noop(self) -> None:
+        from unittest.mock import patch
+
+        already_queued = ["FMPC6903987069", "FMPC6903987087", "FMPC6903986747"]
+        state = fks.default_split_state()
+        for sid in already_queued:
+            fks.advance_shipment_state(state, sid, "tspl_queued", order_id="OD439503960997134100")
+
+        with patch.object(fks, "load_split_state", return_value=state):
+            res = fks.process_flipkart_split_shipments(
+                "OD439503960997134100",
+                already_queued,
+                session_path=Path("dummy.json"),
+                download_dir=Path("."),
+                client=None,
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["reason"], "all_already_queued_or_printed")
+        self.assertEqual(res["accepted"], [])
+        self.assertEqual(res["resumed"], [])
+        self.assertEqual(res["skipped"], already_queued)
+
 
 if __name__ == "__main__":
     unittest.main()

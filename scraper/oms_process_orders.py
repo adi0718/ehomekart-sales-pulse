@@ -3903,6 +3903,22 @@ def main() -> None:
                                 f"[POST_PROCESS_AUDIT] {_pa_ch} done: status={((_pa_res.get('portals') or {}).get(_pa_ch) or {}).get('status')}",
                                 flush=True,
                             )
+                            if _pa_ch == "flipkart":
+                                for _mm in (_pa_res.get("mismatches") or []):
+                                    if _mm.get("type") == "oms_blind_split" and _mm.get("missing_shipment_ids"):
+                                        print(
+                                            f"[FK_SPLIT_AUTO] Triggering fallback for {_mm['order_id']} "
+                                            f"shipmentIds={_mm['missing_shipment_ids']}",
+                                            flush=True,
+                                        )
+                                        os.environ["EHK_SKIP_PORTAL_LOCK"] = "1"
+                                        try:
+                                            run_flipkart_split_fallback(
+                                                _mm["order_id"],
+                                                _mm["missing_shipment_ids"],
+                                            )
+                                        finally:
+                                            os.environ.pop("EHK_SKIP_PORTAL_LOCK", None)
                         except Exception as _pa_exc:
                             print(f"[POST_PROCESS_AUDIT] {_pa_ch} skipped ({_pa_exc})", flush=True)
     except Exception as exc:
