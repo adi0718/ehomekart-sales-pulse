@@ -403,60 +403,124 @@ def _has_flipkart_otp_prompt(page: Any) -> bool:
 
 
 def _relogin_flipkart(page: Any) -> tuple[bool, str]:
+    mobile = os.getenv("FLIPKART_MOBILE", "").strip()
     email = os.getenv("FLIPKART_EMAIL", "").strip()
     password = os.getenv("FLIPKART_PASSWORD", "").strip()
-    if not email or not password:
+    login_id = mobile or email
+    if not login_id:
         return False, "missing_credentials"
 
-    _fill_first_visible(
-        page,
-        (
-            "input[name='email']",
-            "input[type='email']",
-            "input[name='username']",
-            "input[placeholder*='Email' i]",
-            "input[placeholder*='Mobile' i]",
-        ),
-        email,
+    # Always use the short Flipkart URL so the login modal renders cleanly
+    if "seller.flipkart.com" not in (page.url or "").lower():
+        page.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(1500)
+
+    # Open the login modal if landing page shows a Login button
+    user_selectors = (
+        "input[placeholder*='Mobile' i]",
+        "input[placeholder*='Email' i]",
+        "input[name='username']",
+        "input[name='email']",
+        "input[type='email']",
+        "input[type='text']:visible",
     )
+    if not _fill_first_visible(page, user_selectors, login_id):
+        _click_first_visible(
+            page,
+            ("button:has-text('Login')", "button:has-text('Log in')", "a:has-text('Login')"),
+        )
+        page.wait_for_timeout(1500)
+        if not _fill_first_visible(page, user_selectors, login_id):
+            return False, "username_field_not_found"
+
+    page.wait_for_timeout(300)
+    t_before_otp = time.time()
+    _click_first_visible(
+        page,
+        ("button:has-text('Continue')", "button:has-text('Next')", "button[type='submit']"),
+    )
+    page.wait_for_timeout(2000)
+
+    # Check if password field appeared (legacy flow)
     pwd_vis = False
     try:
         pwd_vis = page.locator("input[type='password']").count() > 0 and page.locator("input[type='password']").first.is_visible()
     except Exception:
         pass
-    if not pwd_vis:
+    if pwd_vis and password:
+        _fill_first_visible(page, ("input[type='password']", "input[name='password']"), password)
         _click_first_visible(
             page,
-            ("button:has-text('Next')", "button:has-text('Continue')", "button[type='submit']"),
+            ("button[type='submit']", "button:has-text('Login')", "button:has-text('Log in')", "button:has-text('Sign in')"),
         )
-        page.wait_for_timeout(1800)
+        page.wait_for_timeout(3000)
+        txt = (page.locator("body").inner_text(timeout=2000) or "").lower()
+        return ("existing seller?" not in txt and ("home" in txt or "orders" in txt)), "password_login"
 
-    if _has_flipkart_otp_prompt(page) and page.locator("input[type='password']").count() == 0:
-        return False, "otp_required"
+    # New Email-OTP flow: click "Send OTP on mail" / "Send OTP to Email" if shown
+    if os.getenv("GMAIL_OTP_EMAIL", "").strip() and os.getenv("GMAIL_OTP_APP_PASSWORD", "").strip():
+        t_before_otp = time.time()
+        _click_first_visible(
+            page,
+            (
+                "button:has-text('Send OTP on mail')",
+                "button:has-text('Send OTP on Email')",
+                "button:has-text('Send OTP to mail')",
+                "button:has-text('Send OTP to email')",
+                "a:has-text('Send OTP on mail')",
+                "span:has-text('Send OTP on mail')",
+                "button:has-text('Email OTP')",
+                "div:has-text('Send OTP on mail')",
+            ),
+        )
+        page.wait_for_timeout(1500)
+        from gmail_otp import fetch_latest_otp
 
-    if not _fill_first_visible(page, ("input[type='password']", "input[name='password']"), password):
-        if _has_flipkart_otp_prompt(page):
-            return False, "otp_required"
-        return False, "password_field_not_found"
+        print("[auto_relogin] Waiting for Flipkart OTP email in Gmail...", flush=True)
+        otp = fetch_latest_otp(sender_contains="flipkart", min_epoch=t_before_otp, wait_sec=75, poll_interval=4)
+        if not otp:
+            return False, "gmail_otp_timeout"
 
-    _click_first_visible(
-        page,
-        (
-            "button[type='submit']",
-            "button:has-text('Login')",
-            "button:has-text('Log in')",
-            "button:has-text('Sign in')",
-        ),
-    )
-    page.wait_for_timeout(3000)
+        # Fill either a single OTP input or split 1-digit inputs
+        filled_otp = False
+        otp_single = page.locator(
+            "input[placeholder*='OTP' i]:visible, input[name*='otp' i]:visible, input[autocomplete='one-time-code']:visible"
+        )
+        if otp_single.count() == 1:
+            otp_single.first.fill(otp)
+            filled_otp = True
+        else:
+            digit_inputs = page.locator("input[maxlength='1']:visible, input[type='tel']:visible, input[type='text']:visible")
+            if digit_inputs.count() >= len(otp):
+                for idx, ch in enumerate(otp):
+                    digit_inputs.nth(idx).fill(ch)
+                filled_otp = True
+        if not filled_otp:
+            return False, "otp_input_not_found"
+
+        page.wait_for_timeout(400)
+        _click_first_visible(
+            page,
+            (
+                "button:has-text('Login')",
+                "button:has-text('Log in')",
+                "button:has-text('Verify')",
+                "button:has-text('Continue')",
+                "button[type='submit']",
+            ),
+        )
+        page.wait_for_timeout(4000)
+        try:
+            txt = (page.locator("body").inner_text(timeout=3000) or "").lower()
+            if "existing seller?" not in txt and ("orders" in txt or "listings" in txt or "ehomekart" in txt):
+                return True, "gmail_otp_login_ok"
+        except Exception:
+            pass
+        return False, "gmail_otp_verify_failed"
 
     if _has_flipkart_otp_prompt(page):
         return False, "otp_required"
-
-    if _wait_off_auth(page, timeout_ms=16000):
-        page.wait_for_timeout(1200)
-        return True, "ok"
-    return False, "login_failed"
+    return False, "password_field_not_found"
 
 
 def _relogin_firstcry(page: Any) -> tuple[bool, str]:
