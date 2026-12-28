@@ -379,6 +379,85 @@ def _update_oms_orders_supabase(order_id: str, awb: str, courier: str = "Xpressb
         return False
 
 
+def override_oms_invoice_status_ready_to_ship(order_id: str, *, headless: bool = True) -> bool:
+    """
+    Open the order on OMSGuru and override Invoice Status to 'Ready to ship' (status_id=1)
+    via /orders/changeInvoiceStatus/<invoice_id> so OMSGuru stops showing 'New'.
+    """
+    oid = normalize_fc_order_id(order_id)
+    if not oid:
+        return False
+    try:
+        from playwright.sync_api import sync_playwright
+        from amazon_session_store import OMS_OBJECT_NAME
+
+        with sync_playwright() as p:
+            b, c, _, _ = open_portal_context(
+                p,
+                profile_name="omsguru",
+                cloud_object_name=OMS_OBJECT_NAME,
+                env_keys=("OMSGURU_SESSION_JSON",),
+                local_fallbacks=[SCRAPER_DIR / "oms_session_slim.json"],
+                tmp_out=SCRAPER_DIR / "_tmp_oms_override.json",
+                domain_filter="omsguru",
+                headless=headless,
+                ephemeral=(os.name != "nt"),
+            )
+            try:
+                pg = c.pages[0] if c.pages else c.new_page()
+                pg.goto("https://client.omsguru.com/orders/newOrders", wait_until="domcontentloaded", timeout=35000)
+                pg.wait_for_timeout(3000)
+                srch = pg.locator("input[placeholder*='Search' i]").first
+                if srch.count() > 0:
+                    srch.fill(oid)
+                    srch.press("Enter")
+                    pg.wait_for_timeout(3500)
+                href = pg.evaluate(
+                    """(target) => {
+                        const a = [...document.querySelectorAll('a')].find(x =>
+                            (x.getAttribute('href') || '').includes('/orders/view/') &&
+                            ((x.closest('tr')?.innerText || '').includes(target) || (x.innerText || '').includes(target))
+                        );
+                        return a ? (a.getAttribute('href') || '') : '';
+                    }""",
+                    oid,
+                )
+                if not href:
+                    return False
+                m = re.search(r"/orders/view/(\d+)", href)
+                if not m:
+                    return False
+                inv_id = m.group(1)
+                pg.goto(f"https://client.omsguru.com/orders/changeInvoiceStatus/{inv_id}", wait_until="domcontentloaded", timeout=35000)
+                pg.wait_for_timeout(2500)
+                ok = pg.evaluate(
+                    """() => {
+                        const s = document.querySelector('#InvoiceStatusId, select[name="data[Invoice][status_id]"]');
+                        if (!s) return false;
+                        s.value = '1';
+                        s.dispatchEvent(new Event('change', { bubbles: true }));
+                        return true;
+                    }"""
+                )
+                if not ok:
+                    return False
+                pg.locator("button[type='submit']:not(:has-text('Search')), input[type='submit']").last.click(timeout=5000)
+                pg.wait_for_timeout(3000)
+                return True
+            finally:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+                if b:
+                    try:
+                        b.close()
+                    except Exception:
+                        pass
+    except Exception:
+        return False
+
+
 def _download_b2b_docs_from_pickup(
     pg: Any,
     order_id: str,
@@ -713,6 +792,7 @@ def process_pending_firstcry_b2b_orders(
                             doc_paths, courier = _download_b2b_docs_from_pickup(pg, oid, slips_root=slips_root)
                             eff_courier = courier or "Xpressbees"
                             _update_oms_orders_supabase(oid, awb, eff_courier)
+                            override_oms_invoice_status_ready_to_ship(oid, headless=headless)
                             if doc_paths:
                                 update_b2b_state(state, oid, "pdfs_downloaded", awb=awb, courier=eff_courier, saved_paths=doc_paths, state_path=sp)
                                 result["saved_paths"].extend(doc_paths)
