@@ -345,7 +345,7 @@ def _parse_pdf_filename(name: str) -> dict[str, Any]:
 
     time_str = ""
     m_mrp = re.match(
-        r"^DF_(\d{4})_(MRPA5|A5_MRP|SMALL_MRP|MRP)_?(\d+)_(?:B?(.+))$",
+        r"^(?:MERGED_)?DF_(\d{4})_(MRPA5|A5_MRP|SMALL_MRP|MRP)_?(\d+)_(?:B?(.+))$",
         stem,
         re.I,
     )
@@ -364,7 +364,7 @@ def _parse_pdf_filename(name: str) -> dict[str, Any]:
             # DF MRP companion files belong to their label/invoice batch, never
             # to a standalone MRP group (which rendered as a ghost --/-- row).
             "group_key": f"DF_{hhmm}_{normalized_code}" if normalized_code else f"DF_{hhmm}",
-            "is_merged": False,
+            "is_merged": is_merged,
         }
 
     m_new = re.match(r"^(?:MERGED_)?(FLEX|DF|FC|FK|OTHER|MERGED)_(\d{4})_(Labels|Invoices)(\d+)(?:_(.+))?$", stem, re.I)
@@ -625,8 +625,53 @@ def merge_print_items(date_str: str, files: list[str]) -> dict[str, Any]:
 
     lbl_files = [p for p in valid if _parse_pdf_filename(p.name)["kind"] == "labels"]
     inv_files = [p for p in valid if _parse_pdf_filename(p.name)["kind"] == "invoices"]
+    sml_files = [p for p in valid if _parse_pdf_filename(p.name)["kind"] == "mrp_small"]
+    a5_files = [p for p in valid if _parse_pdf_filename(p.name)["kind"] == "mrp_a5"]
     if not lbl_files and not inv_files:
         raise ValueError("Selected files contain neither Labels nor Invoices PDFs.")
+
+    # Auto-include sibling DF MRP PDFs (small + A5) in exact batch order even if caller omitted them.
+    order_ref = lbl_files if lbl_files else inv_files
+    ordered_df_keys: list[str] = []
+    seen_df_keys: set[str] = set()
+    for p in order_ref:
+        meta = _parse_pdf_filename(p.name)
+        if meta["channel"] == "DF" and meta["group_key"] not in seen_df_keys:
+            seen_df_keys.add(meta["group_key"])
+            ordered_df_keys.append(meta["group_key"])
+
+    if ordered_df_keys and tp_dir.exists():
+        by_key_sml: dict[str, list[Path]] = {}
+        by_key_a5: dict[str, list[Path]] = {}
+        for cand in sorted(tp_dir.glob("*.pdf")):
+            cm = _parse_pdf_filename(cand.name)
+            if cm["channel"] != "DF" or cm["group_key"] not in seen_df_keys:
+                continue
+            if cm["kind"] == "mrp_small":
+                by_key_sml.setdefault(cm["group_key"], []).append(cand)
+            elif cm["kind"] == "mrp_a5":
+                by_key_a5.setdefault(cm["group_key"], []).append(cand)
+        # Rebuild sml_files / a5_files in the exact order of lbl_files/inv_files
+        existing_sml_names = {p.name for p in sml_files}
+        existing_a5_names = {p.name for p in a5_files}
+        ordered_sml: list[Path] = []
+        ordered_a5: list[Path] = []
+        for gk in ordered_df_keys:
+            for cand in by_key_sml.get(gk, []):
+                if cand not in ordered_sml:
+                    ordered_sml.append(cand)
+            for cand in by_key_a5.get(gk, []):
+                if cand not in ordered_a5:
+                    ordered_a5.append(cand)
+        # Keep any explicitly passed MRP files that didn't match a label group_key at the end
+        for p in sml_files:
+            if p not in ordered_sml and p.name in existing_sml_names:
+                ordered_sml.append(p)
+        for p in a5_files:
+            if p not in ordered_a5 and p.name in existing_a5_names:
+                ordered_a5.append(p)
+        sml_files = ordered_sml
+        a5_files = ordered_a5
 
     channels = sorted({_parse_pdf_filename(p.name)["channel"] for p in valid})
     codes: list[str] = []
@@ -683,10 +728,14 @@ def merge_print_items(date_str: str, files: list[str]) -> dict[str, Any]:
 
     lbl_out, lbl_pg = _merge_list(lbl_files, "Labels")
     inv_out, inv_pg = _merge_list(inv_files, "Invoices", page_override=lbl_pg or None)
+    sml_total = sum(int(_parse_pdf_filename(p.name).get("declared_pages") or 0) for p in sml_files)
+    a5_total = sum(int(_parse_pdf_filename(p.name).get("declared_pages") or 0) for p in a5_files)
+    sml_out, sml_pg = _merge_list(sml_files, "MRP", page_override=sml_total or None)
+    a5_out, a5_pg = _merge_list(a5_files, "MRPA5_", page_override=a5_total or None)
 
     merged_src_dir.mkdir(parents=True, exist_ok=True)
     moved: list[str] = []
-    for sp in lbl_files + inv_files:
+    for sp in lbl_files + inv_files + sml_files + a5_files:
         dest = merged_src_dir / sp.name
         if dest.exists():
             dest = merged_src_dir / f"{sp.stem}_{hhmm}{sp.suffix}"
@@ -701,6 +750,10 @@ def merge_print_items(date_str: str, files: list[str]) -> dict[str, Any]:
         "labels_pages": lbl_pg,
         "invoices_file": inv_out,
         "invoices_pages": inv_pg,
+        "small_mrp_file": sml_out,
+        "small_mrp_count": sml_total or sml_pg,
+        "large_mrp_file": a5_out,
+        "large_mrp_count": a5_total or a5_pg,
         "moved_sources": moved,
     }
 
