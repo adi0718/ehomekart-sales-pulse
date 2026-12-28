@@ -202,6 +202,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
   const [savingAutoCfg, setSavingAutoCfg] = useState<boolean>(false);
   const [manifest, setManifest] = useState<PrintQueueManifest | null>(null);
   const [failedOrders, setFailedOrders] = useState<PrintQueueFailedOrder[]>([]);
+  const [markingFoId, setMarkingFoId] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -247,6 +248,42 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
       // ignore storage quota errors
     }
   }, [prefs]);
+
+  const handleMarkFailedHandled = useCallback(
+    async (attentionId: number) => {
+      if (!session?.access_token) return;
+      setMarkingFoId(attentionId);
+      try {
+        const resp = await fetch('/api/order-actions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            action: 'attention_action',
+            attention_id: attentionId,
+            operation: 'mark_handled',
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          setToast({
+            kind: 'err',
+            text: data?.message || data?.error || `Failed to mark handled (HTTP ${resp.status})`,
+          });
+          return;
+        }
+        setFailedOrders((prev) => prev.filter((fo) => fo.id !== attentionId));
+        setToast({ kind: 'ok', text: `Marked alert #${attentionId} as handled.` });
+      } catch (e: any) {
+        setToast({ kind: 'err', text: e?.message || 'Failed to mark handled.' });
+      } finally {
+        setMarkingFoId(null);
+      }
+    },
+    [session?.access_token]
+  );
 
   const loadManifest = useCallback(async () => {
     if (!session?.access_token) return;
@@ -1308,20 +1345,37 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                           color: 'var(--text-primary)',
                         }}
                       >
-                        <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                          <span className="inline-flex items-center px-1 py-0.5 rounded border" style={{ borderColor: 'var(--border-card)' }}>
-                            <ChannelLogo channel={fo.channel} />
-                          </span>
-                          {(fo.picklist_id || fo.batch_id) && (
-                            <span className="font-mono">
-                              Picklist/Batch: {fo.picklist_id || fo.batch_id}
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 font-semibold">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className="inline-flex items-center px-1 py-0.5 rounded border" style={{ borderColor: 'var(--border-card)' }}>
+                              <ChannelLogo channel={fo.channel} />
                             </span>
-                          )}
-                          {fo.order_ids.length > 0 && (
-                            <span className="font-mono" style={{ color: 'var(--danger, #dc2626)' }}>
-                              Order ID: {fo.order_ids.slice(0, 6).join(', ')}
-                            </span>
-                          )}
+                            {(fo.picklist_id || fo.batch_id) && (
+                              <span className="font-mono">
+                                Picklist/Batch: {fo.picklist_id || fo.batch_id}
+                              </span>
+                            )}
+                            {fo.order_ids.length > 0 && (
+                              <span className="font-mono" style={{ color: 'var(--danger, #dc2626)' }}>
+                                Order ID: {fo.order_ids.slice(0, 6).join(', ')}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={markingFoId === fo.id}
+                            onClick={() => void handleMarkFailedHandled(fo.id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                            style={{
+                              backgroundColor: 'var(--bg-card)',
+                              borderColor: 'var(--border-card)',
+                              color: 'var(--text-primary)',
+                            }}
+                            title="Mark this failed order alert as handled"
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>{markingFoId === fo.id ? 'Saving...' : 'Mark Handled'}</span>
+                          </button>
                         </div>
                         <div className="text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
                           Manage on portal — {fo.summary.split('\n')[0].slice(0, 140)}

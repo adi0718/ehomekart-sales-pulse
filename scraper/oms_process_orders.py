@@ -572,6 +572,24 @@ def run_flipkart_split_fallback(
     )
 
 
+def batch_alias_tokens(batch_id: str = "", batch_display: str = "") -> set[str]:
+    """Return normalized match tokens for a batch (numeric id, full name, and short B<N> alias)."""
+    tokens: set[str] = set()
+    bid = str(batch_id or "").strip().lower()
+    bdisp = str(batch_display or "").strip().lower()
+    if bid:
+        tokens.add(bid)
+    if bdisp:
+        tokens.add(bdisp)
+        m_num = re.search(r"-(\d+)$", bdisp)
+        if m_num:
+            tokens.add(f"b{m_num.group(1)}")
+        m_b = re.fullmatch(r"b(\d+)", bdisp)
+        if m_b:
+            tokens.add(f"b{m_b.group(1)}")
+    return tokens
+
+
 def should_trigger_channel_fallback(
     *,
     expected_orders: int,
@@ -2207,15 +2225,26 @@ def _process_channel_orders_impl(
                         and re.search(r"\bPacked\s+[1-9]\d*", x["txt"])
                     ]
                     try:
-                        raw_dir = ensure_day_layout(date_ist=day_str)["raw_batches"]
+                        day_layout = ensure_day_layout(date_ist=day_str)
+                        raw_dir = day_layout["raw_batches"]
                         idx_path = raw_dir / "_index.json"
                         fetched_batches: set[str] = set()
                         if idx_path.exists():
                             idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
                             for meta in (idx_data.get("files") or {}).values():
-                                bid_val = str((meta or {}).get("batch_id") or "").strip().lower()
-                                if bid_val:
-                                    fetched_batches.add(bid_val)
+                                bid_val = str((meta or {}).get("batch_id") or "").strip()
+                                bname_val = str((meta or {}).get("batch_name") or "").strip()
+                                fetched_batches.update(batch_alias_tokens(bid_val, bname_val))
+                        # Also recognize already-emitted/printed short-code PDFs (e.g. FC_0927_Labels1_B10.pdf)
+                        for folder_key in ("to_print", "printed"):
+                            fdir = day_layout.get(folder_key)
+                            if not fdir or not Path(fdir).exists():
+                                continue
+                            for pdf_p in Path(fdir).glob("*.pdf"):
+                                for m_tok in re.findall(r"(?:^|[_-])(B\d+)(?:$|[_\-.])", pdf_p.stem, re.I):
+                                    fetched_batches.add(m_tok.lower())
+                                for m_id in re.findall(r"(?:^|[_-])(\d{7,10})(?:$|[_\-.])", pdf_p.stem):
+                                    fetched_batches.add(m_id.lower())
                         for x in packed_today:
                             if x["id"] in recover_ids:
                                 continue
@@ -2226,12 +2255,13 @@ def _process_channel_orders_impl(
                             if not re.search(r"\bReady to ship\s+[1-9]\d*", x["txt"], re.I):
                                 continue
                             bm = re.match(r"^([A-Za-z0-9_-]+)", x["txt"])
-                            bdisp = bm.group(1).lower() if bm else ""
-                            if x["id"].lower() not in fetched_batches and (not bdisp or bdisp not in fetched_batches):
+                            bdisp = bm.group(1) if bm else ""
+                            aliases = batch_alias_tokens(x["id"], bdisp)
+                            if not (aliases & fetched_batches):
                                 recover_ids.append(x["id"])
                                 print(
                                     f"[RECOVERY] Found un-fetched Ready-to-ship {channel_label} batch "
-                                    f"{bm.group(1) if bm else x['id']} ({x['id']}) missing from _index.json."
+                                    f"{bdisp or x['id']} ({x['id']}) missing from _index.json."
                                 )
                     except Exception as rts_exc:
                         print(f"[WARN] Ready-to-ship recovery check skipped ({rts_exc})")
