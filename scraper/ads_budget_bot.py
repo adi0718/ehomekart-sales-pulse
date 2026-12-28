@@ -63,6 +63,48 @@ def now_ist_str() -> str:
 
 
 ADS_CONFIG_OBJECT = "ads_bot_config.json"
+ADS_DAILY_SNAPSHOT_OBJECT = "ads_daily_snapshot.json"
+
+
+def upload_ads_daily_snapshot(
+    client: Any,
+    *,
+    total_spend: float = 0.0,
+    total_sales: float = 0.0,
+    portfolios: list[dict[str, Any]] | None = None,
+    campaigns: list[dict[str, Any]] | None = None,
+) -> bool:
+    """Publish daily Ads Spend / Sales / ACOS, portfolio breakdown, and top 5 campaigns to Supabase Storage."""
+    if client is None:
+        return False
+    try:
+        spend = round(max(0.0, float(total_spend or 0.0)), 2)
+        sales = round(max(0.0, float(total_sales or 0.0)), 2)
+        acos = round((spend / sales) * 100.0, 2) if sales > 0 else 0.0
+        camps = sorted(
+            [dict(c) for c in (campaigns or []) if isinstance(c, dict)],
+            key=lambda x: (float(x.get("sales") or 0.0), float(x.get("spend") or 0.0)),
+            reverse=True,
+        )[:5]
+        payload = {
+            "date_ist": now_ist().strftime("%Y-%m-%d"),
+            "updated_at": now_ist().isoformat(timespec="seconds"),
+            "total_spend": spend,
+            "total_sales": sales,
+            "acos": acos,
+            "portfolios": list(portfolios or []),
+            "top_campaigns": camps,
+        }
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        client.storage.from_("bot-sessions").upload(
+            path=ADS_DAILY_SNAPSHOT_OBJECT,
+            file=raw,
+            file_options={"content-type": "application/json", "upsert": "true"},
+        )
+        return True
+    except Exception as exc:
+        print(f"[ads_budget_bot] Failed to upload {ADS_DAILY_SNAPSHOT_OBJECT}: {exc}", flush=True)
+        return False
 
 
 def load_ads_bot_config() -> dict[str, Any]:

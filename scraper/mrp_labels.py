@@ -950,23 +950,23 @@ def generate_df_mrp_for_invoice(
         fname = format_mrp_pdf_filename(len(matched), batch_code or "1", fmt=fmt, hhmm=hhmm)
         out_path = generate_mrp_labels_pdf(matched, Path(dest_dir) / fname, fmt=fmt)
 
-    # Always emit BarTender small-MRP CSV (ASIN,SKU,QTY) for every DF batch (immediate workaround)
+    # BarTender CSV export retired (MRP PDFs fixed); keep opt-in via EMIT_BARTENDER_CSV=1.
     csv_path: Path | None = None
-    try:
-        csv_source = matched if matched else inv_items
-        if csv_source:
-            # Build aggregated rows using matched master SKU when available, falling back to invoice items
-            csv_rows: list[dict[str, Any]] = []
-            if matched:
-                for m in matched:
-                    csv_rows.append({"asin": m.get("asin") or "", "merchant_sku": m.get("merchant_sku") or m.get("sku") or "", "qty": 1})
-                for mi in missing:
-                    csv_rows.append({"asin": mi.get("asin") or "", "merchant_sku": mi.get("merchant_sku") or mi.get("sku") or "", "qty": int(mi.get("qty") or 1)})
-            else:
-                csv_rows = list(inv_items)
-            csv_path = write_df_bartender_csv(csv_rows, dest_dir, batch_code or "1")
-    except Exception as csv_exc:
-        print(f"[mrp_labels] BarTender CSV export skipped ({csv_exc})", flush=True)
+    if os.getenv("EMIT_BARTENDER_CSV", "0").strip().lower() in ("1", "true", "yes"):
+        try:
+            csv_source = matched if matched else inv_items
+            if csv_source:
+                csv_rows: list[dict[str, Any]] = []
+                if matched:
+                    for m in matched:
+                        csv_rows.append({"asin": m.get("asin") or "", "merchant_sku": m.get("merchant_sku") or m.get("sku") or "", "qty": 1})
+                    for mi in missing:
+                        csv_rows.append({"asin": mi.get("asin") or "", "merchant_sku": mi.get("merchant_sku") or mi.get("sku") or "", "qty": int(mi.get("qty") or 1)})
+                else:
+                    csv_rows = list(inv_items)
+                csv_path = write_df_bartender_csv(csv_rows, dest_dir, batch_code or "1")
+        except Exception as csv_exc:
+            print(f"[mrp_labels] BarTender CSV export skipped ({csv_exc})", flush=True)
 
     return {
         "ok": True,

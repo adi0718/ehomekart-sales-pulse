@@ -17,6 +17,24 @@ import {
 import type { AdsBudgetLog } from '../types';
 import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
 import { AdsRulesTable, type AdsBotConfig } from './AdsRulesTable';
+import { supabase } from '../lib/supabase';
+
+interface AdsPerfRow {
+  name: string;
+  spend: number;
+  sales: number;
+  acos: number;
+}
+
+interface AdsDailySnapshot {
+  date_ist?: string;
+  updated_at?: string;
+  total_spend?: number;
+  total_sales?: number;
+  acos?: number;
+  portfolios?: AdsPerfRow[];
+  top_campaigns?: AdsPerfRow[];
+}
 
 interface AdsBudgetLogTabProps {
   logs: AdsBudgetLog[];
@@ -84,6 +102,30 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const [pendingBaselineId, setPendingBaselineId] = useState<number>(0);
   const [overrideMsg, setOverrideMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
+  const [dailySnap, setDailySnap] = useState<AdsDailySnapshot | null>(null);
+
+  useEffect(() => {
+    if (isDemoMode || !supabase) return;
+    let cancelled = false;
+    supabase.storage
+      .from('bot-sessions')
+      .download('ads_daily_snapshot.json')
+      .then(async ({ data, error }) => {
+        if (cancelled || error || !data) return;
+        try {
+          const parsed = JSON.parse(await data.text()) as AdsDailySnapshot;
+          if (!cancelled && parsed && typeof parsed === 'object') {
+            setDailySnap(parsed);
+          }
+        } catch {
+          // ignore malformed snapshot
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemoMode, logs.length]);
   const [adsCfg, setAdsCfg] = useState<AdsBotConfig>({
     reset_budget: 100,
     reset_window_start: '00:00',
@@ -540,6 +582,116 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           <p className="mt-1 text-[11px] text-fg-muted">
             Account: <span className="font-semibold text-fg-2">ehomekart AMS</span>
           </p>
+        </div>
+
+        {/* Today's Ad Performance: Spend / Sales / ACOS + Portfolio + Top 5 Campaigns */}
+        <div className="col-span-full bg-card rounded-xl border border-line p-3.5 shadow-2xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-fg flex items-center gap-1.5">
+              <TrendingUp className="w-3.5 h-3.5 text-success" />
+              Today&apos;s Ad Performance
+            </div>
+            <span className="text-[10.5px] font-mono-num text-fg-muted">
+              {dailySnap?.date_ist ? `${dailySnap.date_ist}` : 'Waiting for next Ads Bot snapshot'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div className="rounded-lg border border-line bg-subtle/60 px-2.5 py-2">
+              <div className="text-[10px] font-medium text-fg-muted">Total Spend</div>
+              <div className="text-base font-bold text-fg font-mono-num">
+                ₹{Number(dailySnap?.total_spend || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+              </div>
+            </div>
+            <div className="rounded-lg border border-line bg-subtle/60 px-2.5 py-2">
+              <div className="text-[10px] font-medium text-fg-muted">Total Sales</div>
+              <div className="text-base font-bold text-fg font-mono-num">
+                ₹{Number(dailySnap?.total_sales || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+              </div>
+            </div>
+            <div className="rounded-lg border border-line bg-subtle/60 px-2.5 py-2">
+              <div className="text-[10px] font-medium text-fg-muted">ACOS</div>
+              <div className="text-base font-bold text-fg font-mono-num">
+                {dailySnap?.total_sales ? `${Number(dailySnap.acos || 0).toFixed(1)}%` : '—'}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="rounded-lg border border-line overflow-hidden">
+              <div className="px-2.5 py-1.5 bg-subtle text-[11px] font-bold text-fg-2 flex items-center gap-1.5">
+                <Briefcase className="w-3 h-3" />
+                Portfolio Performance
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px]">
+                  <thead className="text-fg-muted border-b border-line">
+                    <tr>
+                      <th className="text-left px-2.5 py-1 font-semibold">Portfolio</th>
+                      <th className="text-right px-2 py-1 font-semibold">Spend</th>
+                      <th className="text-right px-2 py-1 font-semibold">Sales</th>
+                      <th className="text-right px-2.5 py-1 font-semibold">ACOS</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(dailySnap?.portfolios || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-2.5 py-3 text-center text-fg-muted">
+                          No portfolio snapshot yet
+                        </td>
+                      </tr>
+                    ) : (
+                      (dailySnap?.portfolios || []).map((row) => (
+                        <tr key={row.name} className="border-t border-line/60">
+                          <td className="px-2.5 py-1 font-medium text-fg truncate max-w-[140px]">{row.name}</td>
+                          <td className="px-2 py-1 text-right font-mono-num">₹{Math.round(row.spend || 0).toLocaleString('en-IN')}</td>
+                          <td className="px-2 py-1 text-right font-mono-num">₹{Math.round(row.sales || 0).toLocaleString('en-IN')}</td>
+                          <td className="px-2.5 py-1 text-right font-mono-num">{row.sales > 0 ? `${Number(row.acos || 0).toFixed(1)}%` : '—'}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-line overflow-hidden">
+              <div className="px-2.5 py-1.5 bg-subtle text-[11px] font-bold text-fg-2 flex items-center gap-1.5">
+                <Zap className="w-3 h-3" />
+                Top 5 Campaigns of the Day
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px]">
+                  <thead className="text-fg-muted border-b border-line">
+                    <tr>
+                      <th className="text-left px-2.5 py-1 font-semibold">Campaign</th>
+                      <th className="text-right px-2 py-1 font-semibold">Spend</th>
+                      <th className="text-right px-2 py-1 font-semibold">Sales</th>
+                      <th className="text-right px-2.5 py-1 font-semibold">ACOS</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(dailySnap?.top_campaigns || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-2.5 py-3 text-center text-fg-muted">
+                          No campaign snapshot yet
+                        </td>
+                      </tr>
+                    ) : (
+                      (dailySnap?.top_campaigns || []).slice(0, 5).map((row) => (
+                        <tr key={row.name} className="border-t border-line/60">
+                          <td className="px-2.5 py-1 font-medium text-fg truncate max-w-[160px]">{row.name}</td>
+                          <td className="px-2 py-1 text-right font-mono-num">₹{Math.round(row.spend || 0).toLocaleString('en-IN')}</td>
+                          <td className="px-2 py-1 text-right font-mono-num">₹{Math.round(row.sales || 0).toLocaleString('en-IN')}</td>
+                          <td className="px-2.5 py-1 text-right font-mono-num">{row.sales > 0 ? `${Number(row.acos || 0).toFixed(1)}%` : '—'}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Card 4: Last Run Status */}
