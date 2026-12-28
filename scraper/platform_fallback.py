@@ -284,6 +284,24 @@ def run_platform_fallback(
     if result["awb_mismatches"]:
         return result
 
+    if ch_code == "FC" and reason not in ("cancelled_on_platform", "hazmat_blocked"):
+        try:
+            from firstcry_b2b_processor import process_pending_firstcry_b2b_orders
+
+            b2b_res = process_pending_firstcry_b2b_orders(target_order_ids=oids or None)
+            result["firstcry_b2b"] = b2b_res
+            if b2b_res.get("saved_paths"):
+                result["recovered_files"] = list(b2b_res.get("saved_paths") or [])
+                result["saved_paths"] = list(b2b_res.get("saved_paths") or [])
+            if (b2b_res.get("processed") or b2b_res.get("resumed")) and not b2b_res.get("failed"):
+                result["escalated"] = bool(b2b_res.get("notified_multi"))
+                return result
+            if b2b_res.get("notified_multi") and not b2b_res.get("failed"):
+                result["escalated"] = True
+                return result
+        except Exception as exc:
+            result["fallback_error"] = str(exc)[:240]
+
     # Escalate clearly via Urgent ntfy + ops_attention so staff can handle directly on portal
     result["escalated"] = True
     summary = (

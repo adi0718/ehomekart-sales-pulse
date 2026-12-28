@@ -629,8 +629,8 @@ def dispatch_partial_mismatch_fallback(
         res = fn(
             channel=ch_key,
             order_ids=missing,
-            batch_id=batch_name,
-            reason=f"partial_mismatch:{label_pages}lbl_{invoice_pages}inv_of_{expected_orders}",
+            batch_name=batch_name,
+            error_reason=f"partial_mismatch:{label_pages}lbl_{invoice_pages}inv_of_{expected_orders}",
         )
         if not isinstance(res, dict):
             res = {}

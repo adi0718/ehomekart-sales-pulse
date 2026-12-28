@@ -549,6 +549,42 @@ def upsert_to_supabase(orders: list[dict[str, Any]], skus: list[dict[str, Any]])
         if kept_cancelled:
             print(f"[SYNC] Preserved Cancelled status on {kept_cancelled} orders reconciled by Seller Central.")
 
+    # 2c. Never let lagging OMSGuru sync downgrade Ready to ship / Shipped orders with a populated AWB back to New
+    existing_advanced: dict[str, dict[str, Any]] = {}
+    for i in range(0, len(all_sub_ids), 200):
+        chunk_ids = all_sub_ids[i : i + 200]
+        try:
+            res = (
+                client.table("oms_orders")
+                .select("channel_sub_order_id, order_status, shipment_tracker, shipping_company")
+                .in_("channel_sub_order_id", chunk_ids)
+                .in_("order_status", ["Ready to ship", "Packed", "Shipped", "Dispatched", "Delivered"])
+                .execute()
+            )
+            for row in res.data or []:
+                sid = row.get("channel_sub_order_id")
+                trk = str(row.get("shipment_tracker") or "").strip()
+                if sid and trk:
+                    existing_advanced[sid] = row
+        except Exception:
+            pass
+    if existing_advanced:
+        kept_advanced = 0
+        for o in orders:
+            sid = o.get("channel_sub_order_id")
+            if sid in existing_advanced:
+                inc = str(o.get("order_status") or "").strip().lower()
+                if inc in ("", "new", "pending", "confirmed"):
+                    prev = existing_advanced[sid]
+                    o["order_status"] = prev["order_status"]
+                    if not str(o.get("shipment_tracker") or "").strip():
+                        o["shipment_tracker"] = prev["shipment_tracker"]
+                    if not str(o.get("shipping_company") or "").strip() and prev.get("shipping_company"):
+                        o["shipping_company"] = prev["shipping_company"]
+                    kept_advanced += 1
+        if kept_advanced:
+            print(f"[SYNC] Preserved Ready-to-ship/Shipped status on {kept_advanced} orders with existing AWB.")
+
     # 3. Batch-upsert oms_orders (ON CONFLICT DO UPDATE)
     batch_size = 500
     for i in range(0, len(orders), batch_size):
