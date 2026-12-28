@@ -314,7 +314,8 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
             </div>
           )}
 
-          {/* Print Audit Schedule */}
+          {/* Print Audit Schedule (hidden) */}
+          <div className="hidden">
           <div className="rounded-lg bg-subtle border border-line p-3 flex flex-wrap items-end justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-1.5 font-medium text-fg-2">
@@ -422,6 +423,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
               )}
             </div>
           )}
+          </div>
 
           {/* Order Print Lookup (Label & Invoice separately) */}
           <div className="rounded-lg border border-line bg-subtle/70 p-2.5 space-y-2">
