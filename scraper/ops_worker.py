@@ -1598,6 +1598,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                             "requested_by": str(job.get("requested_by") or f"chain:{host}"),
                         },
                     )
+                    existing_slot = None
                     if inserted_chain:
                         print(f"[ops_worker:{host}] Enqueued chained process/flex ({chain_slot_key}, act={act}, delay={chain_delay}s)", flush=True)
                     else:
@@ -1605,20 +1606,20 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                             client.table("ops_jobs")
                             .select("id")
                             .eq("slot_key", chain_slot_key)
-                        .limit(1)
-                        .execute()
-                        .data
-                        or []
-                    )
-                    if not existing_slot:
-                        record_attention(
-                            "worker_error",
-                            channel="flex",
-                            slot_key=chain_slot_key,
-                            summary=f"Failed to enqueue chained Flex processing after pick job #{job_id} (Flex busy).",
-                            details={"parent_job_id": job_id, "activated_picklists": act},
-                            run_id=run_id,
+                            .limit(1)
+                            .execute()
+                            .data
+                            or []
                         )
+                        if not existing_slot:
+                            record_attention(
+                                "worker_error",
+                                channel="flex",
+                                slot_key=chain_slot_key,
+                                summary=f"Failed to enqueue chained Flex processing after pick job #{job_id} (Flex busy).",
+                                details={"parent_job_id": job_id, "activated_picklists": act},
+                                run_id=run_id,
+                            )
             except Exception as exc:
                 print(f"[ops_worker:{host}] chain_process enqueue failed ({job_id}): {exc}", flush=True)
 

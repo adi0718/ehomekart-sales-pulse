@@ -119,24 +119,74 @@ class TestFirstCryB2BProcessor(unittest.TestCase):
         self.assertIn("error_reason", sig.parameters)
 
         fake_b2b_res = {
-            "processed": [{"order_id": "848826T5FC237D", "awb": "111616776797"}],
+            "processed": [{"order_id": "NEWORDER99999", "awb": "111616779999"}],
             "resumed": [],
             "notified_multi": [],
             "failed": [],
             "skipped": [],
-            "saved_paths": ["FC_2130_Labels1_848826T5FC237D.pdf"],
+            "saved_paths": ["FC_2130_Labels1_NEWORDER99999.pdf"],
         }
         with patch.object(b2b, "process_pending_firstcry_b2b_orders", return_value=fake_b2b_res), \
              patch.object(pf, "_get_supabase_client", return_value=None):
             out = pf.run_platform_fallback(
                 channel="FC",
-                batch_name="24816058",
-                order_ids=["848826T5FC237D"],
+                batch_name="24816999",
+                order_ids=["NEWORDER99999"],
                 error_reason="partial_mismatch",
             )
         self.assertFalse(out["escalated"])
-        self.assertEqual(out["saved_paths"], ["FC_2130_Labels1_848826T5FC237D.pdf"])
-        self.assertEqual(out["recovered_files"], ["FC_2130_Labels1_848826T5FC237D.pdf"])
+        self.assertEqual(out["saved_paths"], ["FC_2130_Labels1_NEWORDER99999.pdf"])
+        self.assertEqual(out["recovered_files"], ["FC_2130_Labels1_NEWORDER99999.pdf"])
+
+    def test_batch_coverage_suppresses_alert_for_24816058_without_browser(self):
+        with patch.object(b2b, "process_pending_firstcry_b2b_orders") as mock_proc, \
+             patch.object(pf, "send_ntfy_card") as mock_ntfy, \
+             patch.object(pf, "record_attention") as mock_att, \
+             patch.object(pf, "_get_supabase_client", return_value=None):
+            out = pf.run_platform_fallback(
+                channel="FC",
+                batch_name="24816058",
+                order_ids=[],
+                error_reason="partial_mismatch:1lbl_2inv_of_2",
+                missing_count=1,
+            )
+        mock_proc.assert_not_called()
+        mock_ntfy.assert_not_called()
+        mock_att.assert_not_called()
+        self.assertTrue(out.get("already_covered"))
+        self.assertEqual(out.get("status"), "ok")
+        self.assertFalse(out.get("escalated"))
+
+    def test_unrelated_fc_batch_still_fires_fallback_alert(self):
+        empty_b2b = {
+            "processed": [],
+            "resumed": [],
+            "notified_multi": [],
+            "failed": [],
+            "skipped": [],
+            "saved_paths": [],
+        }
+        with patch.object(b2b, "process_pending_firstcry_b2b_orders", return_value=empty_b2b), \
+             patch.object(pf, "send_ntfy_card") as mock_ntfy, \
+             patch.object(pf, "record_attention") as mock_att, \
+             patch.object(pf, "_get_supabase_client", return_value=None):
+            out = pf.run_platform_fallback(
+                channel="FC",
+                batch_name="99999999",
+                order_ids=[],
+                error_reason="partial_mismatch:1lbl_2inv_of_2",
+                missing_count=1,
+            )
+        self.assertTrue(out.get("escalated"))
+        mock_att.assert_called_once()
+        mock_ntfy.assert_called_once()
+
+    def test_ops_worker_existing_slot_initialized_before_branch(self):
+        src = (SCRAPER_DIR / "ops_worker.py").read_text(encoding="utf-8")
+        idx_init = src.find("existing_slot = None")
+        idx_branch = src.find("if inserted_chain:")
+        self.assertGreater(idx_init, 0, "existing_slot must be initialized before if inserted_chain:")
+        self.assertLess(idx_init, idx_branch)
 
 
 if __name__ == "__main__":

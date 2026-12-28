@@ -109,6 +109,7 @@ def run_platform_fallback(
     order_ids: list[str] | None = None,
     error_reason: str = "",
     date_str: str | None = None,
+    missing_count: int | None = None,
 ) -> dict[str, Any]:
     """
     Attempt Tier 2 diagnosis + Phase 1 read-only Seller Flex fallback docs recovery.
@@ -286,7 +287,24 @@ def run_platform_fallback(
 
     if ch_code == "FC" and reason not in ("cancelled_on_platform", "hazmat_blocked"):
         try:
-            from firstcry_b2b_processor import process_pending_firstcry_b2b_orders
+            from firstcry_b2b_processor import (
+                count_covered_fc_b2b_orders_for_batch,
+                process_pending_firstcry_b2b_orders,
+            )
+
+            eff_missing = max(1, int(missing_count)) if missing_count is not None else max(1, len(oids) or 1)
+            covered_before = count_covered_fc_b2b_orders_for_batch(batch_name, oids)
+            if covered_before >= eff_missing and covered_before > 0:
+                print(
+                    f"[FC_B2B_COVERED] Batch {batch_name}: {covered_before}/{eff_missing} missing order(s) "
+                    f"already covered by FirstCry B2B direct processing; suppressing Fallback Needed alert.",
+                    flush=True,
+                )
+                result["already_covered"] = True
+                result["covered_count"] = covered_before
+                result["status"] = "ok"
+                result["escalated"] = False
+                return result
 
             b2b_res = process_pending_firstcry_b2b_orders(target_order_ids=oids or None)
             result["firstcry_b2b"] = b2b_res
@@ -299,6 +317,19 @@ def run_platform_fallback(
             if b2b_res.get("notified_multi") and not b2b_res.get("failed"):
                 result["escalated"] = True
                 return result
+            if not b2b_res.get("failed"):
+                covered_after = count_covered_fc_b2b_orders_for_batch(batch_name, oids)
+                if covered_after >= eff_missing and covered_after > 0:
+                    print(
+                        f"[FC_B2B_COVERED] Batch {batch_name}: {covered_after}/{eff_missing} covered post-check; "
+                        f"suppressing Fallback Needed alert.",
+                        flush=True,
+                    )
+                    result["already_covered"] = True
+                    result["covered_count"] = covered_after
+                    result["status"] = "ok"
+                    result["escalated"] = False
+                    return result
         except Exception as exc:
             result["fallback_error"] = str(exc)[:240]
 

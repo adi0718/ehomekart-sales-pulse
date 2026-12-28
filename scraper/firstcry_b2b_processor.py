@@ -67,6 +67,7 @@ STATE_RANK: dict[str, int] = {
 PROTECTED_SEED_ORDERS: dict[str, dict[str, Any]] = {
     "848826T5FC237D": {
         "order_id": "848826T5FC237D",
+        "batch_name": "24816058",
         "state": "tspl_queued",
         "awb": "111616776797",
         "courier": "Xpressbees",
@@ -177,6 +178,7 @@ def update_b2b_state(
     order_id: str,
     new_state: str,
     *,
+    batch_name: str = "",
     awb: str = "",
     courier: str = "",
     saved_paths: list[str] | None = None,
@@ -189,6 +191,8 @@ def update_b2b_state(
     new_rank = STATE_RANK.get(new_state, 0)
     if new_rank >= cur_rank:
         cur["state"] = new_state
+    if batch_name:
+        cur["batch_name"] = str(batch_name).strip()
     if awb:
         cur["awb"] = str(awb).strip()
     if courier:
@@ -202,6 +206,40 @@ def update_b2b_state(
     if state_path is not None:
         save_b2b_state(state, state_path)
     return cur
+
+
+def count_covered_fc_b2b_orders_for_batch(
+    batch_name: str = "",
+    order_ids: list[str] | None = None,
+    *,
+    state_path: Path | None = None,
+    slips_root: Path | None = None,
+) -> int:
+    """
+    Count how many FirstCry B2B orders belonging to `batch_name` (or `order_ids`)
+    are already tspl_queued in fc_b2b_state.json / PROTECTED_SEED_ORDERS
+    OR already have FC_*_<oid>*.pdf in TO_PRINT/ or PRINTED/.
+    """
+    state = load_b2b_state(state_path)
+    bname = str(batch_name or "").strip()
+    candidates: set[str] = {normalize_fc_order_id(x) for x in (order_ids or []) if normalize_fc_order_id(x)}
+
+    if bname:
+        for oid_s, entry in state.items():
+            if str(entry.get("batch_name") or "").strip() == bname:
+                candidates.add(normalize_fc_order_id(oid_s))
+
+    covered = 0
+    for oid in sorted(candidates):
+        if not oid:
+            continue
+        entry = state.get(oid) or {}
+        if str(entry.get("state") or "") == "tspl_queued":
+            covered += 1
+            continue
+        if has_existing_b2b_pdfs(oid, slips_root=slips_root):
+            covered += 1
+    return covered
 
 
 def has_existing_b2b_pdfs(order_id: str, *, slips_root: Path | None = None, days_back: int = 3) -> list[str]:

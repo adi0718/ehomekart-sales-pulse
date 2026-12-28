@@ -631,6 +631,7 @@ def dispatch_partial_mismatch_fallback(
             order_ids=missing,
             batch_name=batch_name,
             error_reason=f"partial_mismatch:{label_pages}lbl_{invoice_pages}inv_of_{expected_orders}",
+            missing_count=max(int(expected_orders or 0) - int(label_pages or 0), 1),
         )
         if not isinstance(res, dict):
             res = {}
