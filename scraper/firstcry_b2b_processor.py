@@ -7,9 +7,11 @@ shipment creation, and weight/dimensions on in-vcom.brainbees.com).
 Policy (explicitly requested by operations):
 - Single-SKU, single-quantity B2B orders (total_items == 1 and total_qty == 1):
     Process automatically directly on FirstCry Vcom, verify AWB assignment via
-    searchdetails (ignoring FirstCry's known false-negative SAVE modal), update
-    Supabase oms_orders to Ready to ship, download Label/Invoice PDFs from
-    Initiate Pickup List -> B2B, and sync the Print tab manifest.
+    searchdetails (ignoring FirstCry's known false-negative SAVE modal), download
+    Label/Invoice PDFs from Initiate Pickup List -> B2B, MANDATORILY scan the
+    AWB in Initiate Pickup List -> B2B (`input[name="Awbno"]` -> POST `/scanAwb`),
+    update Supabase oms_orders to Ready to ship, override OMSGuru Invoice Status
+    to Ready to ship, and sync the Print tab manifest.
     Do NOT throw an ntfy notification when processed cleanly.
 - Multi-SKU or multi-quantity B2B orders (total_items > 1 or total_qty > 1):
     Do NOT auto-process. Throw an urgent ntfy notification + ops_attention row.
@@ -496,6 +498,64 @@ def override_oms_invoice_status_ready_to_ship(order_id: str, *, headless: bool =
         return False
 
 
+def _scan_awb_in_initiate_pickup(pg: Any, awb: str) -> bool:
+    """
+    Scan the assigned AWB in FirstCry Initiate Pickup List -> B2B (`input[name='Awbno']`).
+    CRITICAL: Call this ONLY AFTER downloading Invoice & Address PDFs, because scanning
+    the AWB moves the shipment out of Initiate Pickup Request List.
+    """
+    clean_awb = re.sub(r"[^A-Za-z0-9]", "", str(awb or "")).strip()
+    if not clean_awb:
+        return False
+    scan_ok = {"done": False}
+
+    def _on_scan_resp(resp: Any) -> None:
+        if "scanAwb" in resp.url:
+            try:
+                j = resp.json()
+                if j.get("status") is True:
+                    scan_ok["done"] = True
+            except Exception:
+                pass
+
+    pg.on("response", _on_scan_resp)
+    try:
+        if "initiatepickuplist" not in (pg.url or "").lower():
+            pg.goto(FC_PICKUP_URL, wait_until="domcontentloaded", timeout=35000)
+            pg.wait_for_timeout(4000)
+            _dismiss_modal(pg)
+            pg.evaluate(
+                """() => {
+                    const a = [...document.querySelectorAll('a, button')].find(el => (el.innerText || '').trim() === 'B2B');
+                    if (a) a.click();
+                }"""
+            )
+            pg.wait_for_timeout(3000)
+            _dismiss_modal(pg)
+
+        scan_input = pg.locator("input[name='Awbno']").first
+        if scan_input.count() == 0 or not scan_input.is_visible():
+            return False
+        scan_input.click(timeout=4000)
+        scan_input.fill(clean_awb)
+        pg.wait_for_timeout(300)
+        scan_input.press("Enter")
+        pg.wait_for_timeout(4500)
+        if not scan_ok["done"]:
+            body = pg.evaluate("() => (document.body?.innerText || '')") or ""
+            if "shipping type updated successfully" in body.lower():
+                scan_ok["done"] = True
+        _dismiss_modal(pg)
+        return scan_ok["done"]
+    except Exception:
+        return False
+    finally:
+        try:
+            pg.remove_listener("response", _on_scan_resp)
+        except Exception:
+            pass
+
+
 def _download_b2b_docs_from_pickup(
     pg: Any,
     order_id: str,
@@ -828,16 +888,21 @@ def process_pending_firstcry_b2b_orders(
                         if awb:
                             update_b2b_state(state, oid, "shipment_created", awb=awb, state_path=sp)
                             doc_paths, courier = _download_b2b_docs_from_pickup(pg, oid, slips_root=slips_root)
+                            # CRITICAL: Always scan the AWB in Initiate Pickup List -> B2B AFTER PDFs are saved.
+                            awb_scanned = _scan_awb_in_initiate_pickup(pg, awb) if doc_paths else False
                             eff_courier = courier or "Xpressbees"
                             _update_oms_orders_supabase(oid, awb, eff_courier)
                             override_oms_invoice_status_ready_to_ship(oid, headless=headless)
                             if doc_paths:
                                 update_b2b_state(state, oid, "pdfs_downloaded", awb=awb, courier=eff_courier, saved_paths=doc_paths, state_path=sp)
+                                state[oid]["awb_scanned"] = awb_scanned
+                                save_b2b_state(state, sp)
                                 result["saved_paths"].extend(doc_paths)
                             result["processed"].append({
                                 "order_id": oid,
                                 "sku": sku_code,
                                 "awb": awb,
+                                "awb_scanned": awb_scanned,
                                 "courier": eff_courier,
                                 "weight_kg": weight_kg,
                                 "dims_cm": f"{l_cm}x{b_cm}x{h_cm}",
@@ -876,11 +941,14 @@ def process_pending_firstcry_b2b_orders(
                     if doc_paths:
                         eff_courier = courier or str((state.get(oid_r) or {}).get("courier") or "Xpressbees")
                         awb_r = str((state.get(oid_r) or {}).get("awb") or "")
+                        awb_scanned_r = _scan_awb_in_initiate_pickup(pg, awb_r) if awb_r else False
                         if awb_r:
                             _update_oms_orders_supabase(oid_r, awb_r, eff_courier)
                         update_b2b_state(state, oid_r, "pdfs_downloaded", awb=awb_r, courier=eff_courier, saved_paths=doc_paths, state_path=sp)
+                        state[oid_r]["awb_scanned"] = awb_scanned_r
+                        save_b2b_state(state, sp)
                         result["saved_paths"].extend(doc_paths)
-                        result["resumed"].append({"order_id": oid_r, "saved_paths": doc_paths, "courier": eff_courier})
+                        result["resumed"].append({"order_id": oid_r, "saved_paths": doc_paths, "courier": eff_courier, "awb_scanned": awb_scanned_r})
             finally:
                 try:
                     c.close()
