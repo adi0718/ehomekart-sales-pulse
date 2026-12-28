@@ -1149,6 +1149,7 @@ def print_items_on_pc(
     df_small_label_settings: dict[str, Any] | None = None,
     df_large_label_settings: dict[str, Any] | None = None,
     auto_move_printed: bool = True,
+    allow_duplicates: bool = False,
 ) -> dict[str, Any]:
     """
     Send selected PDFs to their dedicated Windows printers (Labels -> label_printer,
@@ -1163,6 +1164,20 @@ def print_items_on_pc(
         raise RuntimeError("Direct printing is only supported on Windows office-pc.")
     d = (date_str or today_ist_str()).strip()
     tp_dir, pr_dir, _ = _get_day_dirs(d)
+    if not allow_duplicates:
+        try:
+            dups = find_duplicate_shipments_in_print_job(d, files)
+            if dups:
+                summary = "; ".join(
+                    f"{item['kind'].upper()} {item['key']} ({', '.join(item['sources'][:3])})"
+                    for item in dups[:5]
+                )
+                print(f"[DUP_GUARD] Blocked duplicate print on {d}: {summary}", flush=True)
+                raise RuntimeError(f"Duplicate shipment detected — blocked print: {summary}")
+        except RuntimeError:
+            raise
+        except Exception as dup_exc:
+            print(f"[DUP_GUARD] Warning: duplicate scan skipped ({dup_exc})", flush=True)
     printers = _list_windows_printers()
     valid_names = {p["name"] for p in printers}
     default_printer = next((p["name"] for p in printers if p.get("default")), "")

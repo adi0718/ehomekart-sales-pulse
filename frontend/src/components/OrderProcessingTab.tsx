@@ -2053,6 +2053,20 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     );
                   })()}
                 </div>
+                {opsWorkers.some(
+                  (w) => Boolean((w as unknown as { meta_json?: { reload_recommended?: boolean } }).meta_json?.reload_recommended)
+                ) && (
+                  <div
+                    className="mb-1.5 px-2 py-1 rounded-md border text-[10px] font-semibold"
+                    style={{
+                      backgroundColor: 'var(--warning-soft, rgba(245,158,11,0.16))',
+                      borderColor: 'color-mix(in srgb, var(--warning, #f59e0b) 40%, transparent)',
+                      color: 'var(--warning, #b45309)',
+                    }}
+                  >
+                    Code updated on disk — reload workers to activate latest fixes.
+                  </div>
+                )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-1 gap-1">
                   {laneRows.map(({ id, label, state }) => (
                     <div
