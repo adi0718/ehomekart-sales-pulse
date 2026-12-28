@@ -488,11 +488,58 @@ def scan_print_queue(date_str: str | None = None, *, include_printers: bool = Tr
     except Exception:
         missing_mrp_alerts = []
 
+    printed_batches_map: dict[str, dict[str, Any]] = {}
+    if pr_dir.exists():
+        for pdf in sorted(pr_dir.glob("*.pdf"), key=lambda x: x.name):
+            if not pdf.is_file() or pdf.stat().st_size == 0 or pdf.name.upper().startswith("REPRINT_"):
+                continue
+            meta = _parse_pdf_filename(pdf.name)
+            gkey = f"{meta['channel']}_{meta['time'] or '0000'}_{meta['code'] or pdf.stem}"
+            grp = printed_batches_map.setdefault(
+                gkey,
+                {
+                    "id": gkey,
+                    "channel": meta["channel"],
+                    "time": meta["time"],
+                    "code": meta["code"] or pdf.stem,
+                    "is_merged": False,
+                    "label_file": "",
+                    "label_pages": 0,
+                    "invoice_file": "",
+                    "invoice_pages": 0,
+                    "small_mrp_file": "",
+                    "small_mrp_count": 0,
+                    "large_mrp_file": "",
+                    "large_mrp_count": 0,
+                    "extra_files": [],
+                    "size_bytes": 0,
+                    "modified_at": "",
+                },
+            )
+            pgs = _pdf_page_count(pdf)
+            k = meta["kind"]
+            if k in ("label", "labels"):
+                grp["label_file"] = pdf.name
+                grp["label_pages"] = pgs
+            elif k in ("invoice", "invoices"):
+                grp["invoice_file"] = pdf.name
+                grp["invoice_pages"] = pgs
+            elif k in ("small_mrp", "mrp"):
+                grp["small_mrp_file"] = pdf.name
+                grp["small_mrp_count"] = pgs
+            elif k in ("large_mrp", "mrpa5"):
+                grp["large_mrp_file"] = pdf.name
+                grp["large_mrp_count"] = pgs
+            grp["size_bytes"] += int(pdf.stat().st_size)
+            grp["modified_at"] = datetime.fromtimestamp(pdf.stat().st_mtime, tz=IST).isoformat()
+    printed_batches = sorted(printed_batches_map.values(), key=lambda g: g.get("modified_at") or "", reverse=True)
+
     payload: dict[str, Any] = {
         "date": d,
         "folder": str(tp_dir),
         "scanned_at": _now_ist().isoformat(),
         "items": items,
+        "printed_batches": printed_batches,
         "missing_mrp_alerts": missing_mrp_alerts,
         "summary": {
             "item_count": len(items),
@@ -1132,6 +1179,23 @@ def _extract_order_ids_from_pdf(path: Path) -> list[str]:
     return ids[:200]
 
 
+def next_print_id(date_str: str, existing_logs: list[dict[str, Any]]) -> str:
+    """Generate sequential daily Print ID in format P-DDMM-NN (e.g. P-2812-01)."""
+    d = (date_str or today_ist_str()).strip()
+    parts = d.split("-")
+    ddmm = f"{parts[2]}{parts[1]}" if len(parts) == 3 else datetime.now(IST).strftime("%d%m")
+    prefix = f"P-{ddmm}-"
+    max_seq = 0
+    for row in existing_logs or []:
+        pid = str(row.get("print_id") or "").strip().upper()
+        if pid.startswith(prefix):
+            try:
+                max_seq = max(max_seq, int(pid[len(prefix):]))
+            except ValueError:
+                pass
+    return f"{prefix}{max_seq + 1:02d}"
+
+
 def _append_print_log(date_str: str, entry: dict[str, Any]) -> None:
     """Append a structured Print Log entry to local `_archive/print_logs.json` + Supabase Storage."""
     d = (date_str or today_ist_str()).strip()
@@ -1147,6 +1211,7 @@ def _append_print_log(date_str: str, entry: dict[str, Any]) -> None:
             existing = []
     full_entry = {
         "id": f"pl_{int(_now_ist().timestamp() * 1000)}",
+        "print_id": str(entry.get("print_id") or "").strip() or next_print_id(d, existing),
         "ts": _now_ist().isoformat(),
         **entry,
     }
@@ -2014,7 +2079,18 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         return {"action": "reprint_last_batch", "file": target_name, "pages": pgs, "result": res}
     if action == "reprint_batches":
         _, pr_dir, _ = _get_day_dirs(date_str)
+        source_print_id = str(params.get("print_id") or "").strip().upper()
         batch_ids = [str(b).strip().upper() for b in (params.get("batch_ids") or params.get("picklist_ids") or []) if str(b).strip()]
+        if source_print_id and not batch_ids:
+            log_path = DAILY_SLIPS_ROOT / (date_str or today_ist_str()) / "_archive" / "print_logs.json"
+            if log_path.exists():
+                try:
+                    for row in json.loads(log_path.read_text(encoding="utf-8")) or []:
+                        if str(row.get("print_id") or "").strip().upper() == source_print_id:
+                            batch_ids = [str(b).strip().upper() for b in (row.get("batches") or []) if str(b).strip()]
+                            break
+                except Exception:
+                    pass
         doc_types_raw = [str(d).strip().lower() for d in (params.get("doc_types") or []) if str(d).strip()]
         channel_filter = str(params.get("channel") or "").strip().upper()
         if not batch_ids or not doc_types_raw:
@@ -2084,6 +2160,7 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
 
         _append_print_log(date_str, {
             "action": "REPRINT",
+            "source_print_id": source_print_id or None,
             "files": names,
             "batches": batch_ids,
             "doc_types": doc_types_raw,

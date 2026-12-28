@@ -70,6 +70,7 @@ export interface PrintQueueManifest {
   folder: string;
   scanned_at: string;
   items: PrintQueueItem[];
+  printed_batches?: PrintQueueItem[];
   missing_mrp_alerts?: MissingMrpAlert[];
   summary: {
     item_count: number;
@@ -217,6 +218,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
   });
   const [reprintPickerOpen, setReprintPickerOpen] = useState<boolean>(false);
   const [pickerChannel, setPickerChannel] = useState<string>('ALL');
+  const [pickerSearch, setPickerSearch] = useState<string>('');
   const [pickerSelectedBatches, setPickerSelectedBatches] = useState<string[]>([]);
   const [pickerDocTypes, setPickerDocTypes] = useState<Record<'shipping_label' | 'invoice' | 'small_mrp' | 'large_mrp', boolean>>({
     shipping_label: true,
@@ -1474,9 +1476,9 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
         </div>
       )}
 
-      {/* Reprint Picker Modal */}
+      {/* Reprint Picker Modal (PRINTED/ only — never pending TO_PRINT/) */}
       {reprintPickerOpen && (() => {
-        const printedItems = (manifest?.items ?? []).filter((it) => it && it.code);
+        const printedItems = (manifest?.printed_batches ?? []).filter((it) => it && it.code);
         const channels: Array<{ key: string; label: string }> = [
           { key: 'ALL', label: 'All' },
           { key: 'FLEX', label: 'Amazon Flex' },
@@ -1484,9 +1486,17 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
           { key: 'FK', label: 'Flipkart' },
           { key: 'FC', label: 'FirstCry' },
         ];
-        const filteredBatches = printedItems.filter(
-          (it) => pickerChannel === 'ALL' || String(it.channel || '').toUpperCase() === pickerChannel
-        );
+        const q = pickerSearch.trim().toLowerCase();
+        const filteredBatches = printedItems.filter((it) => {
+          if (pickerChannel !== 'ALL' && String(it.channel || '').toUpperCase() !== pickerChannel) return false;
+          if (!q) return true;
+          return (
+            String(it.code || '').toLowerCase().includes(q) ||
+            String(it.channel || '').toLowerCase().includes(q) ||
+            String(it.label_file || '').toLowerCase().includes(q) ||
+            String(it.invoice_file || '').toLowerCase().includes(q)
+          );
+        });
         const selectedItems = filteredBatches.filter((it) => pickerSelectedBatches.includes(it.code));
         const hasDoc = {
           shipping_label: selectedItems.some((it) => (it.label_pages || 0) > 0),
@@ -1550,6 +1560,15 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                   </button>
                 ))}
               </div>
+
+              {/* Search printed batches */}
+              <input
+                type="text"
+                value={pickerSearch}
+                onChange={(e) => setPickerSearch(e.target.value)}
+                placeholder="Search printed Batch ID, Channel, or filename..."
+                className="w-full px-2.5 py-1.5 rounded-lg border border-line bg-subtle text-xs text-fg placeholder:text-fg-muted"
+              />
 
               {/* Batch multi-select */}
               <div className="space-y-1.5">
