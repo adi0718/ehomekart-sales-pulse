@@ -2012,6 +2012,94 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             "requested_by": str(params.get("requested_by") or "portal"),
         })
         return {"action": "reprint_last_batch", "file": target_name, "pages": pgs, "result": res}
+    if action == "reprint_batches":
+        _, pr_dir, _ = _get_day_dirs(date_str)
+        batch_ids = [str(b).strip().upper() for b in (params.get("batch_ids") or params.get("picklist_ids") or []) if str(b).strip()]
+        doc_types_raw = [str(d).strip().lower() for d in (params.get("doc_types") or []) if str(d).strip()]
+        channel_filter = str(params.get("channel") or "").strip().upper()
+        if not batch_ids or not doc_types_raw:
+            return {"action": "reprint_batches", "error": "batch_ids and doc_types are required", "printed": []}
+
+        # Map doc_types to _parse_pdf_filename kinds
+        kind_map = {
+            "shipping_label": {"label", "labels"},
+            "invoice": {"invoice", "invoices"},
+            "small_mrp": {"small_mrp", "mrp"},
+            "large_mrp": {"large_mrp", "mrpa5"},
+        }
+        allowed_kinds: set[str] = set()
+        for dt in doc_types_raw:
+            allowed_kinds.update(kind_map.get(dt, {dt}))
+
+        matched_files: list[tuple[Path, dict[str, Any], int]] = []
+        for p in sorted(pr_dir.glob("*.pdf"), key=lambda x: x.stat().st_mtime, reverse=True):
+            if not p.is_file() or p.stat().st_size == 0:
+                continue
+            meta = _parse_pdf_filename(p.name)
+            code_up = str(meta.get("code") or meta.get("batch_code") or "").strip().upper()
+            ch_up = str(meta.get("channel") or "").strip().upper()
+            kind_low = str(meta.get("kind") or "").strip().lower()
+            if channel_filter and channel_filter != "ALL" and ch_up != channel_filter:
+                continue
+            # Match exact batch code or filename containing token
+            name_up = p.name.upper()
+            batch_match = any(bid == code_up or bid in name_up for bid in batch_ids)
+            if not batch_match:
+                continue
+            if kind_low not in allowed_kinds:
+                continue
+            pgs = _pdf_page_count(p)
+            matched_files.append((p, meta, pgs))
+
+        if not matched_files:
+            return {"action": "reprint_batches", "error": "No matching printed PDFs found", "printed": []}
+
+        total_pages = sum(pg for _, _, pg in matched_files)
+        names = [p.name for p, _, _ in matched_files]
+        printed_results: list[dict[str, Any]] = []
+        for p, meta, pgs in matched_files:
+            kind_low = str(meta.get("kind") or "").lower()
+            is_inv = kind_low in ("invoice", "invoices")
+            is_sm = kind_low in ("small_mrp", "mrp")
+            is_lg = kind_low in ("large_mrp", "mrpa5")
+            target_printer = (
+                invoice_printer if is_inv
+                else (small_mrp_printer if is_sm else (large_mrp_printer if is_lg else (label_printer or printer)))
+            )
+            if not dry_run:
+                res = print_pdfs_batch(
+                    date_str,
+                    [p.name],
+                    source_dir="PRINTED",
+                    printer_name=target_printer or printer,
+                    label_printer=label_printer,
+                    invoice_printer=invoice_printer,
+                    small_mrp_printer=small_mrp_printer,
+                    large_mrp_printer=large_mrp_printer,
+                    auto_move_printed=False,
+                )
+            else:
+                res = {"dry_run": True, "file": p.name, "pages": pgs}
+            printed_results.append({"file": p.name, "pages": pgs, "kind": kind_low, "result": res})
+
+        _append_print_log(date_str, {
+            "action": "REPRINT",
+            "files": names,
+            "batches": batch_ids,
+            "doc_types": doc_types_raw,
+            "pages": total_pages,
+            "printer": label_printer or invoice_printer or printer or "default",
+            "status": "ok",
+            "requested_by": str(params.get("requested_by") or "portal"),
+        })
+        return {
+            "action": "reprint_batches",
+            "files": names,
+            "batches": batch_ids,
+            "doc_types": doc_types_raw,
+            "pages": total_pages,
+            "printed": printed_results,
+        }
     if action == "printer_prefs":
         return open_printer_preferences(printer or label_printer or invoice_printer)
     if action in ("reprint_df_order", "reprint_order"):

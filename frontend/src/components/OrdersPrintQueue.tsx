@@ -215,6 +215,15 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
     shipping_label: false,
     invoice: false,
   });
+  const [reprintPickerOpen, setReprintPickerOpen] = useState<boolean>(false);
+  const [pickerChannel, setPickerChannel] = useState<string>('ALL');
+  const [pickerSelectedBatches, setPickerSelectedBatches] = useState<string[]>([]);
+  const [pickerDocTypes, setPickerDocTypes] = useState<Record<'shipping_label' | 'invoice' | 'small_mrp' | 'large_mrp', boolean>>({
+    shipping_label: true,
+    invoice: false,
+    small_mrp: false,
+    large_mrp: false,
+  });
   const [reprinting, setReprinting] = useState<boolean>(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [mrpForms, setMrpForms] = useState<Record<string, { merchant_sku: string; mrp: string; title: string; fnsku: string }>>({});
@@ -316,9 +325,9 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
 
   const runQueueAction = useCallback(
     async (
-      printAction: 'scan' | 'merge' | 'mark_printed' | 'delete' | 'print' | 'printer_prefs' | 'reprint_last_batch',
+      printAction: 'scan' | 'merge' | 'mark_printed' | 'delete' | 'print' | 'printer_prefs' | 'reprint_last_batch' | 'reprint_batches',
       files: string[] = [],
-      extra: { printer?: string; confirmText?: string } = {}
+      extra: { printer?: string; confirmText?: string; extra?: Record<string, unknown> } = {}
     ) => {
       if (!session?.access_token) return;
       if (extra.confirmText && !window.confirm(extra.confirmText)) return;
@@ -344,6 +353,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
             label_settings: prefs.labelSettings,
             invoice_settings: prefs.invoiceSettings,
             auto_move_printed: prefs.autoMovePrinted,
+            ...(extra.extra || {}),
           }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -719,17 +729,13 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
           </button>
           <button
             type="button"
-            onClick={() =>
-              runQueueAction('reprint_last_batch', [], {
-                confirmText: 'Reprint the most recently printed batch from today\'s PRINTED/ folder?',
-              })
-            }
+            onClick={() => setReprintPickerOpen(true)}
             disabled={busyAction !== null}
             className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg border border-warning/40 bg-warning-soft text-warning hover:opacity-90 disabled:opacity-50 cursor-pointer"
-            title="One-tap reprint of the latest PDF in PRINTED/ (e.g. after a roll jam)"
+            title="Open Reprint Picker to choose exact channel, batches, and document types from PRINTED/"
           >
             <Printer className="w-3.5 h-3.5" />
-            Reprint Last
+            Reprint...
           </button>
           <button
             type="button"
@@ -1467,6 +1473,192 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
           </div>
         </div>
       )}
+
+      {/* Reprint Picker Modal */}
+      {reprintPickerOpen && (() => {
+        const printedItems = (manifest?.items ?? []).filter((it) => it && it.code);
+        const channels: Array<{ key: string; label: string }> = [
+          { key: 'ALL', label: 'All' },
+          { key: 'FLEX', label: 'Amazon Flex' },
+          { key: 'DF', label: 'Amazon DF' },
+          { key: 'FK', label: 'Flipkart' },
+          { key: 'FC', label: 'FirstCry' },
+        ];
+        const filteredBatches = printedItems.filter(
+          (it) => pickerChannel === 'ALL' || String(it.channel || '').toUpperCase() === pickerChannel
+        );
+        const selectedItems = filteredBatches.filter((it) => pickerSelectedBatches.includes(it.code));
+        const hasDoc = {
+          shipping_label: selectedItems.some((it) => (it.label_pages || 0) > 0),
+          invoice: selectedItems.some((it) => (it.invoice_pages || 0) > 0),
+          small_mrp: selectedItems.some((it) => (it.small_mrp_count || 0) > 0),
+          large_mrp: selectedItems.some((it) => (it.large_mrp_count || 0) > 0),
+        };
+        const activeDocs = (['shipping_label', 'invoice', 'small_mrp', 'large_mrp'] as const).filter(
+          (k) => pickerDocTypes[k] && hasDoc[k]
+        );
+        const totalPages = selectedItems.reduce((sum, it) => {
+          let p = 0;
+          if (pickerDocTypes.shipping_label) p += it.label_pages || 0;
+          if (pickerDocTypes.invoice) p += it.invoice_pages || 0;
+          if (pickerDocTypes.small_mrp) p += it.small_mrp_count || 0;
+          if (pickerDocTypes.large_mrp) p += it.large_mrp_count || 0;
+          return sum + p;
+        }, 0);
+        const canConfirm = selectedItems.length > 0 && activeDocs.length > 0;
+        const docLabels: Record<'shipping_label' | 'invoice' | 'small_mrp' | 'large_mrp', string> = {
+          shipping_label: 'Shipping Label',
+          invoice: 'Invoice',
+          small_mrp: 'Small MRP (50×25) [DF]',
+          large_mrp: 'Large MRP (A5) [DF]',
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setReprintPickerOpen(false)}>
+            <div className="bg-card border border-line rounded-xl shadow-xl max-w-lg w-full p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-fg flex items-center gap-1.5">
+                  <Printer className="w-4 h-4 text-warning" />
+                  Reprint Picker
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setReprintPickerOpen(false)}
+                  className="text-xs text-fg-muted hover:text-fg px-2 py-0.5 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+
+              {/* Channel filter pills */}
+              <div className="flex flex-wrap gap-1.5">
+                {channels.map((ch) => (
+                  <button
+                    key={ch.key}
+                    type="button"
+                    onClick={() => {
+                      setPickerChannel(ch.key);
+                      setPickerSelectedBatches([]);
+                    }}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer ${
+                      pickerChannel === ch.key
+                        ? 'bg-brand-soft border-brand text-brand'
+                        : 'bg-subtle border-line text-fg-2'
+                    }`}
+                  >
+                    {ch.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Batch multi-select */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-fg-muted">
+                  <span>Select Batches / Picklists ({filteredBatches.length})</span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPickerSelectedBatches(filteredBatches.map((b) => b.code))}
+                      className="text-brand hover:underline cursor-pointer"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPickerSelectedBatches([])}
+                      className="hover:underline cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-40 overflow-y-auto border border-line rounded-lg divide-y divide-line">
+                  {filteredBatches.length === 0 ? (
+                    <div className="p-3 text-xs text-fg-muted text-center">No batches available for this filter.</div>
+                  ) : (
+                    filteredBatches.map((it) => {
+                      const checked = pickerSelectedBatches.includes(it.code);
+                      return (
+                        <label key={it.id} className="flex items-center justify-between px-3 py-1.5 text-xs hover:bg-subtle cursor-pointer">
+                          <span className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setPickerSelectedBatches((prev) =>
+                                  prev.includes(it.code) ? prev.filter((c) => c !== it.code) : [...prev, it.code]
+                                )
+                              }
+                            />
+                            <span className="font-mono font-semibold text-fg">{it.code}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-subtle border border-line text-[10px] font-bold text-fg-2">
+                              {it.channel}
+                            </span>
+                          </span>
+                          <span className="text-[11px] text-fg-muted font-mono-num">
+                            {it.label_pages || 0} lbl · {it.invoice_pages || 0} inv
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Document Type checkboxes */}
+              <div className="grid grid-cols-2 gap-1.5">
+                {(['shipping_label', 'invoice', 'small_mrp', 'large_mrp'] as const).map((dt) => {
+                  const disabled = !hasDoc[dt];
+                  return (
+                    <label
+                      key={dt}
+                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] ${
+                        disabled
+                          ? 'opacity-45 border-line bg-subtle text-fg-muted cursor-not-allowed'
+                          : 'border-line bg-card text-fg cursor-pointer hover:bg-subtle'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={disabled}
+                        checked={pickerDocTypes[dt] && !disabled}
+                        onChange={(e) => setPickerDocTypes((prev) => ({ ...prev, [dt]: e.target.checked }))}
+                      />
+                      <span>{docLabels[dt]}</span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              {/* Live Summary Bar */}
+              <div className="rounded-lg bg-subtle border border-line px-3 py-2 text-[11px] text-fg-2 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {canConfirm
+                    ? `${selectedItems.length} batch(es) (${selectedItems.map((b) => b.code).join(', ')}) · ${activeDocs.map((d) => docLabels[d]).join(', ')} · ${totalPages} pages`
+                    : 'Select at least 1 batch and 1 available document type.'}
+                </span>
+                <button
+                  type="button"
+                  disabled={!canConfirm || busyAction !== null}
+                  onClick={async () => {
+                    setReprintPickerOpen(false);
+                    await runQueueAction('reprint_batches', [], {
+                      extra: {
+                        batch_ids: selectedItems.map((b) => b.code),
+                        channel: pickerChannel === 'ALL' ? '' : pickerChannel,
+                        doc_types: activeDocs,
+                      },
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-warning hover:bg-amber-700 text-on-accent font-bold disabled:opacity-40 cursor-pointer"
+                >
+                  Confirm Reprint
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Footer Metadata */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-fg-muted">
