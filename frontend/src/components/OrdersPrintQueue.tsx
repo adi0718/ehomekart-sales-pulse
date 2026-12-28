@@ -226,6 +226,15 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
     small_mrp: false,
     large_mrp: false,
   });
+  const [printLogs, setPrintLogs] = useState<
+    Array<{
+      print_id?: string;
+      source_print_id?: string;
+      batch_ids?: string[];
+      batches?: string[];
+      files?: string[];
+    }>
+  >([]);
   const [reprinting, setReprinting] = useState<boolean>(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [mrpForms, setMrpForms] = useState<Record<string, { merchant_sku: string; mrp: string; title: string; fnsku: string }>>({});
@@ -324,6 +333,32 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
     }, 60000);
     return () => window.clearInterval(timer);
   }, [loadManifest]);
+
+  useEffect(() => {
+    if (!reprintPickerOpen || !session?.access_token) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch(
+          `/api/order-actions?print_logs=1&date=${encodeURIComponent(dateStr)}`,
+          {
+            headers: { Authorization: `Bearer ${session.access_token}` },
+            cache: 'no-store',
+          }
+        );
+        if (!resp.ok || cancelled) return;
+        const data = await resp.json();
+        if (!cancelled && Array.isArray(data?.logs)) {
+          setPrintLogs(data.logs);
+        }
+      } catch {
+        // ignore transient error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [reprintPickerOpen, dateStr, session?.access_token]);
 
   const runQueueAction = useCallback(
     async (
@@ -1486,15 +1521,44 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
           { key: 'FK', label: 'Flipkart' },
           { key: 'FC', label: 'FirstCry' },
         ];
+        const printIdsByBatchId = new Map<string, string[]>();
+        for (const it of printedItems) {
+          const ids = new Set<string>();
+          const codeUp = String(it.code || '').trim().toUpperCase();
+          const itemFiles = [it.label_file, it.invoice_file, it.small_mrp_file, it.large_mrp_file]
+            .filter(Boolean)
+            .map((f) => String(f).trim().toUpperCase());
+          for (const entry of printLogs) {
+            const pids = [entry.print_id, entry.source_print_id]
+              .map((p) => String(p || '').trim())
+              .filter(Boolean);
+            if (pids.length === 0) continue;
+            const entryBatches = [
+              ...(Array.isArray(entry.batch_ids) ? entry.batch_ids : []),
+              ...(Array.isArray(entry.batches) ? entry.batches : []),
+            ].map((b) => String(b || '').trim().toUpperCase());
+            const entryFiles = (Array.isArray(entry.files) ? entry.files : []).map((f) =>
+              String(f || '').trim().toUpperCase()
+            );
+            const batchHit = Boolean(codeUp && entryBatches.includes(codeUp));
+            const fileHit = itemFiles.some((fn) => entryFiles.includes(fn));
+            if (batchHit || fileHit) {
+              for (const p of pids) ids.add(p);
+            }
+          }
+          printIdsByBatchId.set(it.id, Array.from(ids));
+        }
         const q = pickerSearch.trim().toLowerCase();
         const filteredBatches = printedItems.filter((it) => {
           if (pickerChannel !== 'ALL' && String(it.channel || '').toUpperCase() !== pickerChannel) return false;
           if (!q) return true;
+          const pids = printIdsByBatchId.get(it.id) || [];
           return (
             String(it.code || '').toLowerCase().includes(q) ||
             String(it.channel || '').toLowerCase().includes(q) ||
             String(it.label_file || '').toLowerCase().includes(q) ||
-            String(it.invoice_file || '').toLowerCase().includes(q)
+            String(it.invoice_file || '').toLowerCase().includes(q) ||
+            pids.some((pid) => pid.toLowerCase().includes(q))
           );
         });
         const selectedItems = filteredBatches.filter((it) => pickerSelectedBatches.includes(it.code));
@@ -1566,7 +1630,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                 type="text"
                 value={pickerSearch}
                 onChange={(e) => setPickerSearch(e.target.value)}
-                placeholder="Search printed Batch ID, Channel, or filename..."
+                placeholder="Search Print ID, Batch ID, Channel, or filename..."
                 className="w-full px-2.5 py-1.5 rounded-lg border border-line bg-subtle text-xs text-fg placeholder:text-fg-muted"
               />
 
@@ -1597,9 +1661,10 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                   ) : (
                     filteredBatches.map((it) => {
                       const checked = pickerSelectedBatches.includes(it.code);
+                      const rowPrintIds = printIdsByBatchId.get(it.id) || [];
                       return (
                         <label key={it.id} className="flex items-center justify-between px-3 py-1.5 text-xs hover:bg-subtle cursor-pointer">
-                          <span className="flex items-center gap-2">
+                          <span className="flex items-center gap-2 min-w-0">
                             <input
                               type="checkbox"
                               checked={checked}
@@ -1613,8 +1678,16 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                             <span className="px-1.5 py-0.5 rounded bg-subtle border border-line text-[10px] font-bold text-fg-2">
                               {it.channel}
                             </span>
+                            {rowPrintIds.slice(0, 2).map((pid) => (
+                              <span
+                                key={pid}
+                                className="px-1.5 py-0.5 rounded bg-brand-soft border border-brand/30 text-[10px] font-mono font-semibold text-brand"
+                              >
+                                {pid}
+                              </span>
+                            ))}
                           </span>
-                          <span className="text-[11px] text-fg-muted font-mono-num">
+                          <span className="text-[11px] text-fg-muted font-mono-num shrink-0 ml-2">
                             {it.label_pages || 0} lbl · {it.invoice_pages || 0} inv
                           </span>
                         </label>
@@ -1660,12 +1733,19 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                   type="button"
                   disabled={!canConfirm || busyAction !== null}
                   onClick={async () => {
+                    const matchedPrintIds = Array.from(
+                      new Set(
+                        selectedItems.flatMap((b) => printIdsByBatchId.get(b.id) || [])
+                      )
+                    ).filter((pid) => (q ? pid.toLowerCase().includes(q) : false));
+                    const sourcePrintId = matchedPrintIds.length === 1 ? matchedPrintIds[0] : '';
                     setReprintPickerOpen(false);
                     await runQueueAction('reprint_batches', [], {
                       extra: {
                         batch_ids: selectedItems.map((b) => b.code),
                         channel: pickerChannel === 'ALL' ? '' : pickerChannel,
                         doc_types: activeDocs,
+                        ...(sourcePrintId ? { print_id: sourcePrintId } : {}),
                       },
                     });
                   }}
