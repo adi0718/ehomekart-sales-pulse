@@ -692,7 +692,13 @@ def merge_print_items(date_str: str, files: list[str]) -> dict[str, Any]:
     # Keep filename compact (max 4 short codes, then "+N")
     code_tag = "-".join(codes[:4]) + (f"+{len(codes)-4}" if len(codes) > 4 else "")
 
-    def _merge_list(srcs: list[Path], kind_tok: str, page_override: int | None = None) -> tuple[str | None, int]:
+    def _merge_list(
+        srcs: list[Path],
+        kind_tok: str,
+        page_override: int | None = None,
+        *,
+        include_merged_prefix: bool = True,
+    ) -> tuple[str | None, int]:
         if not srcs:
             return None, 0
         out_doc = fitz.open()
@@ -705,7 +711,7 @@ def merge_print_items(date_str: str, files: list[str]) -> dict[str, Any]:
             if pg <= 0:
                 return None, 0
             name_n = page_override if (page_override and page_override > 0) else pg
-            parts = ["MERGED", ch_tag, hhmm, f"{kind_tok}{name_n}"]
+            parts = (["MERGED"] if include_merged_prefix else []) + [ch_tag, hhmm, f"{kind_tok}{name_n}"]
             if code_tag:
                 parts.append(code_tag)
             out_name = "_".join(parts) + ".pdf"
@@ -730,8 +736,8 @@ def merge_print_items(date_str: str, files: list[str]) -> dict[str, Any]:
     inv_out, inv_pg = _merge_list(inv_files, "Invoices", page_override=lbl_pg or None)
     sml_total = sum(int(_parse_pdf_filename(p.name).get("declared_pages") or 0) for p in sml_files)
     a5_total = sum(int(_parse_pdf_filename(p.name).get("declared_pages") or 0) for p in a5_files)
-    sml_out, sml_pg = _merge_list(sml_files, "MRP", page_override=sml_total or None)
-    a5_out, a5_pg = _merge_list(a5_files, "MRPA5_", page_override=a5_total or None)
+    sml_out, sml_pg = _merge_list(sml_files, "MRP", page_override=sml_total or None, include_merged_prefix=False)
+    a5_out, a5_pg = _merge_list(a5_files, "MRPA5_", page_override=a5_total or None, include_merged_prefix=False)
 
     merged_src_dir.mkdir(parents=True, exist_ok=True)
     moved: list[str] = []

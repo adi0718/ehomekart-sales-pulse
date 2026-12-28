@@ -62,8 +62,8 @@ class TestMergePrintItemsDF(unittest.TestCase):
             self.assertEqual(res["invoices_pages"], 3)
             self.assertEqual(res["small_mrp_count"], 3)
             self.assertEqual(res["large_mrp_count"], 3)
-            self.assertTrue(res["small_mrp_file"].startswith("MERGED_DF_"))
-            self.assertTrue(res["large_mrp_file"].startswith("MERGED_DF_"))
+            self.assertTrue(res["small_mrp_file"].startswith("DF_"))
+            self.assertTrue(res["large_mrp_file"].startswith("DF_"))
             self.assertEqual(len(res["moved_sources"]), 8)
             # Parse check: MERGED DF MRP filenames must re-attach to the merged DF group_key
             lbl_meta = pq._parse_pdf_filename(res["labels_file"])
