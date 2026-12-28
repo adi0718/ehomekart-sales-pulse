@@ -634,6 +634,18 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                               <div className="flex flex-wrap gap-1.5">
                                 {rowBatches.map((b) => {
                                   const checked = inlineBatches.includes(b);
+                                  const bUp = b.toUpperCase();
+                                  const matchedFile = (entry.files || []).find((f) => f.toUpperCase().includes(bUp)) || '';
+                                  const chMatch = matchedFile.match(/^(FLEX|DF|FK|FC)_/i);
+                                  const portal = chMatch
+                                    ? chMatch[1].toUpperCase()
+                                    : /^P\d+/i.test(b)
+                                    ? 'FLEX'
+                                    : /^B\d+/i.test(b)
+                                    ? 'DF'
+                                    : /^\d{6,}$/.test(b)
+                                    ? 'FK'
+                                    : '';
                                   return (
                                     <label
                                       key={b}
@@ -652,7 +664,12 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                                           )
                                         }
                                       />
-                                      {b}
+                                      {portal && (
+                                        <span className="px-1 py-0.2 rounded bg-subtle border border-line text-[9px] font-bold text-fg-2">
+                                          {portal}
+                                        </span>
+                                      )}
+                                      <span>{b}</span>
                                     </label>
                                   );
                                 })}
