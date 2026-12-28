@@ -2043,10 +2043,20 @@ def _process_channel_orders_impl(
 
                 fc_decisions = _load_fc_split_decisions()
                 confirmed_skip_rows: list[dict[str, str]] = []
+                b2b_detected_rows: list[dict[str, str]] = []
                 single_ok_rows: list[dict[str, str]] = []
+                try:
+                    from firstcry_b2b_processor import is_fc_b2b_oms_row
+                except Exception:
+                    is_fc_b2b_oms_row = lambda _t: bool(re.search(r"firstcry\s+b2b|\bb2b\s+order\b", str(_t or ""), re.I))
                 for r in matched_rows:
                     oid = _fc_oid(r)
                     oid_up = oid.upper()
+                    row_txt_all = f"{r.get('txt', '')} {r.get('text', '')} {r.get('skuCell', '')}"
+                    if is_fc_b2b_oms_row(row_txt_all):
+                        print(f"[FC_B2B_PRE_DETECT] Routing FirstCry B2B order {oid or r.get('cb')} directly to FC panel (skipping OMSGuru Pack Orders).")
+                        b2b_detected_rows.append(r)
+                        continue
                     try:
                         sc = int(r.get("skuCount") or 0)
                     except Exception:
@@ -2072,6 +2082,15 @@ def _process_channel_orders_impl(
                         single_ok_rows.append(r)
 
                 skipped_manual_fc = skipped_multi_sku + skipped_multi_qty
+                if b2b_detected_rows and not dry_run:
+                    b2b_oids = sorted({(_fc_oid(r) or r.get("cb") or "").strip() for r in b2b_detected_rows if (_fc_oid(r) or r.get("cb") or "").strip()})
+                    try:
+                        from firstcry_b2b_processor import process_pending_firstcry_b2b_orders
+                        print(f"[FC_B2B_DIRECT] Processing {len(b2b_oids)} FirstCry B2B order(s) directly on Vcom: {b2b_oids}")
+                        b2b_res = process_pending_firstcry_b2b_orders(target_order_ids=b2b_oids)
+                        print(f"[FC_B2B_DIRECT] Result: processed={len(b2b_res.get('processed') or [])} skipped={len(b2b_res.get('skipped') or [])} failed={len(b2b_res.get('failed') or [])}")
+                    except Exception as b2b_exc:
+                        print(f"[WARN] FirstCry B2B direct pre-processing failed: {b2b_exc}")
                 if skipped_manual_fc:
                     multi_sku_oids = sorted({(_fc_oid(r) or r.get("cb") or "unknown") for r in skipped_multi_sku})
                     multi_qty_oids = sorted({(_fc_oid(r) or r.get("cb") or "unknown") for r in skipped_multi_qty})

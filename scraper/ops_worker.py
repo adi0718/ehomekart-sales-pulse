@@ -365,6 +365,22 @@ def is_auto_paused(client: Any) -> bool:
         return False
 
 
+def _compute_scraper_code_version() -> str:
+    """Lightweight mtime signature across core resident scraper modules for stale-worker detection."""
+    try:
+        mtimes: list[int] = []
+        for fn in ("ops_worker.py", "print_queue.py", "firstcry_b2b_processor.py", "oms_process_orders.py", "platform_fallback.py"):
+            p = SCRAPER_DIR / fn
+            if p.exists():
+                mtimes.append(int(p.stat().st_mtime))
+        return str(max(mtimes)) if mtimes else ""
+    except Exception:
+        return ""
+
+
+_LOADED_CODE_VERSION = _compute_scraper_code_version()
+
+
 def _upsert_heartbeat(
     client: Any,
     host: str,
@@ -374,10 +390,14 @@ def _upsert_heartbeat(
     busy_profiles: list[str] | None = None,
     lane: str | None = None,
 ) -> None:
+    disk_ver = _compute_scraper_code_version()
     meta: dict[str, Any] = {
         "pid": os.getpid(),
         "busy_profiles": busy_profiles or [],
         "platform": os.name,
+        "code_version": _LOADED_CODE_VERSION,
+        "disk_code_version": disk_ver,
+        "reload_recommended": bool(_LOADED_CODE_VERSION and disk_ver and disk_ver != _LOADED_CODE_VERSION),
     }
     ram_mb = _get_ram_free_mb_cached()
     if ram_mb > 0:

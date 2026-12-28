@@ -549,6 +549,11 @@ def scan_print_queue(date_str: str | None = None, *, include_printers: bool = Tr
             "deleted_files": deleted_count,
         },
     }
+    try:
+        from firstcry_b2b_processor import get_b2b_status_summary
+        payload["fc_b2b_orders"] = get_b2b_status_summary(limit=6)
+    except Exception:
+        payload["fc_b2b_orders"] = []
     if include_printers:
         payload["printers"] = _list_windows_printers()
     return payload
@@ -604,6 +609,97 @@ def sync_print_queue_manifest(date_str: str | None = None, *, force: bool = Fals
     _LAST_MANIFEST_HASH[d] = h
     _LAST_MANIFEST_UPLOAD_TS[d] = now_ts
     return {"uploaded": True, "object": obj_name, "manifest": manifest}
+
+
+def find_duplicate_shipments_in_print_job(
+    date_str: str,
+    files: list[str],
+    *,
+    slips_root: Path | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Pre-print content-level duplicate guard (Order ID + AWB) across the PDFs being printed
+    AND against today's and yesterday's PRINTED/ archive.
+    Returns a list of duplicate hits: [{"key": ..., "kind": "awb"|"order_id", "sources": [...]}].
+    """
+    fitz = _fitz_mod()
+    root = Path(slips_root) if slips_root else DAILY_SLIPS_ROOT
+    d = (date_str or today_ist_str()).strip()
+    tp_dir = root / d / "TO_PRINT"
+
+    re_amz_oid = re.compile(r"\b\d{3}-\d{7}-\d{7}\b")
+    re_fk_oid = re.compile(r"\bOD\d{14,22}\b", re.I)
+    re_awb_12 = re.compile(r"\b(?:11\d{10}|36\d{10}|37\d{10}|13\d{12}|16\d{10}|FMPP\d+)\b", re.I)
+
+    def _extract_keys(pdf_path: Path) -> list[tuple[str, str, int]]:
+        hits: list[tuple[str, str, int]] = []
+        try:
+            doc = fitz.open(str(pdf_path))
+            try:
+                for idx, pg in enumerate(doc):
+                    flat = " ".join((pg.get_text() or "").split())
+                    seen_pg: set[str] = set()
+                    for m in re_awb_12.findall(flat):
+                        v = m.upper()
+                        if v.startswith("1100"):
+                            continue
+                        if v not in seen_pg:
+                            seen_pg.add(v)
+                            hits.append(("awb", v, idx + 1))
+                    for m in re_amz_oid.findall(flat):
+                        if m not in seen_pg:
+                            seen_pg.add(m)
+                            hits.append(("order_id", m, idx + 1))
+                    for m in re_fk_oid.findall(flat):
+                        v = m.upper()
+                        if v not in seen_pg:
+                            seen_pg.add(v)
+                            hits.append(("order_id", v, idx + 1))
+            finally:
+                doc.close()
+        except Exception:
+            pass
+        return hits
+
+    seen: dict[str, tuple[str, list[str]]] = {}
+    target_names = set()
+    for fn in files or []:
+        if "label" not in str(fn).lower():
+            continue
+        p = tp_dir / Path(str(fn)).name
+        if not p.exists():
+            continue
+        target_names.add(p.name)
+        for kind, key, pno in _extract_keys(p):
+            entry = seen.setdefault(key, (kind, []))
+            entry[1].append(f"{p.name}:p{pno}")
+
+    if not seen:
+        return []
+
+    # Cross-check against today's and yesterday's PRINTED/ label PDFs
+    try:
+        cur_dt = datetime.strptime(d, "%Y-%m-%d")
+        check_days = [d, (cur_dt - timedelta(days=1)).strftime("%Y-%m-%d")]
+    except Exception:
+        check_days = [d]
+
+    for day in check_days:
+        pr_dir = root / day / "PRINTED"
+        if not pr_dir.exists():
+            continue
+        for pdf_p in pr_dir.glob("*.pdf"):
+            if "label" not in pdf_p.name.lower() or "MERGED_SOURCES" in str(pdf_p):
+                continue
+            for kind, key, pno in _extract_keys(pdf_p):
+                if key in seen:
+                    seen[key][1].append(f"PRINTED/{day}/{pdf_p.name}:p{pno}")
+
+    return [
+        {"kind": kind, "key": key, "sources": srcs}
+        for key, (kind, srcs) in sorted(seen.items())
+        if len(srcs) > 1
+    ]
 
 
 def merge_print_items(date_str: str, files: list[str]) -> dict[str, Any]:

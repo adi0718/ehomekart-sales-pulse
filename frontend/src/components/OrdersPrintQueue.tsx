@@ -65,6 +65,17 @@ export interface MissingMrpAlert {
   detected_at?: string;
 }
 
+export interface FcB2BStatusItem {
+  order_id: string;
+  batch_name?: string;
+  state: string;
+  awb?: string;
+  courier?: string;
+  awb_scanned?: boolean;
+  oms_overridden?: boolean;
+  updated_at?: string;
+}
+
 export interface PrintQueueManifest {
   date: string;
   folder: string;
@@ -72,6 +83,7 @@ export interface PrintQueueManifest {
   items: PrintQueueItem[];
   printed_batches?: PrintQueueItem[];
   missing_mrp_alerts?: MissingMrpAlert[];
+  fc_b2b_orders?: FcB2BStatusItem[];
   summary: {
     item_count: number;
     label_pages: number;
@@ -278,6 +290,42 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
         setToast({ kind: 'ok', text: `Marked alert #${attentionId} as handled.` });
       } catch (e: any) {
         setToast({ kind: 'err', text: e?.message || 'Failed to mark handled.' });
+      } finally {
+        setMarkingFoId(null);
+      }
+    },
+    [session?.access_token]
+  );
+
+  const handleMarkAllFailedHandled = useCallback(
+    async (ids: number[]) => {
+      if (!session?.access_token || ids.length === 0) return;
+      setMarkingFoId(-1);
+      try {
+        const results = await Promise.all(
+          ids.map((id) =>
+            fetch('/api/order-actions', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${session.access_token}`,
+              },
+              body: JSON.stringify({
+                action: 'attention_action',
+                attention_id: id,
+                operation: 'mark_handled',
+              }),
+            })
+          )
+        );
+        const okIds = new Set(ids.filter((_, i) => results[i].ok));
+        setFailedOrders((prev) => prev.filter((fo) => !okIds.has(fo.id)));
+        setToast({
+          kind: okIds.size === ids.length ? 'ok' : 'err',
+          text: `Marked ${okIds.size}/${ids.length} alert(s) as handled.`,
+        });
+      } catch (e: any) {
+        setToast({ kind: 'err', text: e?.message || 'Failed to mark all handled.' });
       } finally {
         setMarkingFoId(null);
       }
@@ -1316,8 +1364,39 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
               return { item, matched };
             });
             const unmatchedFailed = failedOrders.filter((fo) => !matchedFoIds.has(fo.id));
+            const b2bOrders = manifest?.fc_b2b_orders || [];
             return (
               <>
+                {b2bOrders.length > 0 && (
+                  <div
+                    className="px-3 py-2 text-[11px] border-b flex flex-wrap items-center gap-2"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle, rgba(15,23,42,0.03))',
+                      borderColor: 'var(--border-card)',
+                    }}
+                  >
+                    <span className="font-bold text-fg-muted">FirstCry B2B:</span>
+                    {b2bOrders.slice(0, 3).map((b) => (
+                      <span
+                        key={b.order_id}
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-mono"
+                        style={{
+                          backgroundColor: 'var(--bg-card)',
+                          borderColor: 'var(--border-card)',
+                        }}
+                      >
+                        <span className="font-semibold">{b.order_id}</span>
+                        {b.awb && <span className="text-fg-muted">AWB {b.awb}</span>}
+                        <span className={b.awb_scanned ? 'text-emerald-700 font-semibold' : 'text-amber-700'}>
+                          {b.awb_scanned ? 'Scanned' : 'Scan pending'}
+                        </span>
+                        <span className={b.oms_overridden ? 'text-emerald-700 font-semibold' : 'text-amber-700'}>
+                          {b.oms_overridden ? 'OMS OK' : 'OMS New'}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {unmatchedFailed.length > 0 && (
                   <div
                     className="px-3 py-2.5 text-xs space-y-1.5 border-b"
@@ -1327,13 +1406,31 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                     }}
                   >
                     <div
-                      className="font-bold flex items-center gap-1.5"
+                      className="font-bold flex items-center justify-between gap-2"
                       style={{ color: 'var(--warning, #b45309)' }}
                     >
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {unmatchedFailed.length} Failed Order(s) — Manage on Portal
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {unmatchedFailed.length} Failed Order(s) — Manage on Portal
+                        </span>
+                      </div>
+                      {unmatchedFailed.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={markingFoId !== null}
+                          onClick={() => void handleMarkAllFailedHandled(unmatchedFailed.map((fo) => fo.id))}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                          style={{
+                            backgroundColor: 'var(--bg-card)',
+                            borderColor: 'var(--border-card)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>{markingFoId === -1 ? 'Saving...' : 'Mark All Handled'}</span>
+                        </button>
+                      )}
                     </div>
                     {unmatchedFailed.map((fo) => (
                       <div
@@ -1420,6 +1517,19 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                       ? `${item.label_pages} lbl · ${item.invoice_pages} inv · ${item.small_mrp_count || 0} sml lbl · ${item.large_mrp_count || 0} A5 Lbl`
                       : `${item.label_pages} lbl · ${item.invoice_pages} inv`}
                   </span>
+                  {item.channel === 'DF' && item.label_pages > 0 && (item.small_mrp_count || 0) > item.label_pages && (
+                    <span
+                      className="px-1.5 py-0.5 rounded border text-[10px] font-bold whitespace-nowrap"
+                      style={{
+                        backgroundColor: 'var(--warning-soft, rgba(245,158,11,0.16))',
+                        borderColor: 'color-mix(in srgb, var(--warning, #f59e0b) 40%, transparent)',
+                        color: 'var(--warning, #b45309)',
+                      }}
+                      title="At least one parcel has Qty > 1 — check invoice for extra MRP stickers"
+                    >
+                      +{(item.small_mrp_count || 0) - item.label_pages} extra MRP
+                    </span>
+                  )}
                 </label>
 
                 <div className="flex items-center gap-1">

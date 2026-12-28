@@ -106,6 +106,32 @@ def should_notify_for_b2b_order(total_items: int, total_qty: int) -> bool:
     return int(total_items or 0) > 1 or int(total_qty or 0) > 1
 
 
+def is_fc_b2b_oms_row(row_text: str) -> bool:
+    """Detect whether an OMSGuru New Orders row belongs to FirstCry B2B (cannot be packed via OMS)."""
+    txt = str(row_text or "")
+    return bool(re.search(r"firstcry\s+b2b|\bb2b\s+order\b|\bbusinesstype[\"']?\s*[:=]\s*[\"']?b2b", txt, re.I))
+
+
+def get_b2b_status_summary(limit: int = 8, *, state_path: Path | None = None) -> list[dict[str, Any]]:
+    """Return recent FirstCry B2B orders with their monotonic step status for UI display."""
+    state = load_b2b_state(state_path)
+    items = [dict(v) for v in state.values() if isinstance(v, dict)]
+    items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+    out: list[dict[str, Any]] = []
+    for entry in items[: max(1, limit)]:
+        out.append({
+            "order_id": str(entry.get("order_id") or ""),
+            "batch_name": str(entry.get("batch_name") or ""),
+            "state": str(entry.get("state") or "pending"),
+            "awb": str(entry.get("awb") or ""),
+            "courier": str(entry.get("courier") or ""),
+            "awb_scanned": bool(entry.get("awb_scanned", entry.get("state") == "tspl_queued")),
+            "oms_overridden": bool(entry.get("oms_overridden", entry.get("state") == "tspl_queued")),
+            "updated_at": str(entry.get("updated_at") or ""),
+        })
+    return out
+
+
 def volumetric_dims_for_weight_kg(weight_kg: float | None) -> tuple[int, int, int]:
     """
     Compute clean integer box dimensions (L, B, H in cm) matching volumetric weight:
