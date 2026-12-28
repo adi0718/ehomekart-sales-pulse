@@ -14,6 +14,8 @@ import { formatIstTime, getIstDateStr } from '../lib/logFilters';
 
 export interface PrintLogEntry {
   id: string;
+  print_id?: string;
+  source_print_id?: string;
   ts: string;
   action: string;
   user?: string;
@@ -96,6 +98,16 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
   });
   const [timesText, setTimesText] = useState('09:15, 11:15, 13:45, 16:05');
   const [selected, setSelected] = useState<PrintLogEntry | null>(null);
+  const [expandedReprintId, setExpandedReprintId] = useState<string | null>(null);
+  const [inlineBatches, setInlineBatches] = useState<string[]>([]);
+  const [inlineDocTypes, setInlineDocTypes] = useState<Record<'shipping_label' | 'invoice' | 'small_mrp' | 'large_mrp', boolean>>({
+    shipping_label: true,
+    invoice: false,
+    small_mrp: false,
+    large_mrp: false,
+  });
+  const [inlineBusy, setInlineBusy] = useState<boolean>(false);
+  const [inlineStatus, setInlineStatus] = useState<string>('');
   const [open, setOpen] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -508,39 +520,220 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
               <table className="w-full text-left">
                 <thead className="bg-subtle text-[11px] text-fg-2">
                   <tr>
+                    <th className="px-2.5 py-2">Print ID</th>
                     <th className="px-2.5 py-2">Time</th>
                     <th className="px-2.5 py-2">Action</th>
                     <th className="px-2.5 py-2">Batches</th>
                     <th className="px-2.5 py-2">Pages</th>
                     <th className="px-2.5 py-2">Order IDs</th>
                     <th className="px-2.5 py-2">By</th>
+                    <th className="px-2.5 py-2 text-right">Reprint</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {logs.slice(0, 25).map((entry) => (
-                    <tr
-                      key={entry.id}
-                      onClick={() => setSelected(entry)}
-                      className="hover:bg-subtle cursor-pointer"
-                    >
-                      <td className="px-2.5 py-1.5 font-mono-num whitespace-nowrap text-fg-2">
-                        {formatIstTime(entry.ts)}
-                      </td>
-                      <td className="px-2.5 py-1.5 font-semibold uppercase text-[11px] text-fg">
-                        {entry.action}
-                      </td>
-                      <td className="px-2.5 py-1.5 font-mono text-fg-2">
-                        {(entry.batch_ids || []).join(', ') || (entry.files || []).length + ' file(s)'}
-                      </td>
-                      <td className="px-2.5 py-1.5 font-mono-num text-fg">{entry.pages || 0}</td>
-                      <td className="px-2.5 py-1.5 text-info font-medium">
-                        {(entry.order_ids || []).length > 0
-                          ? `${entry.order_ids!.length} order(s) — view`
-                          : 'View files'}
-                      </td>
-                      <td className="px-2.5 py-1.5 text-fg-muted">{entry.user || '—'}</td>
-                    </tr>
-                  ))}
+                  {logs.slice(0, 25).map((entry) => {
+                    const rowBatches = (entry.batch_ids && entry.batch_ids.length > 0)
+                      ? entry.batch_ids
+                      : Array.from(new Set((entry.files || []).map((f) => {
+                          const m = f.match(/_([A-Za-z0-9]+)\.pdf$/i);
+                          return m ? m[1] : f;
+                        })));
+                    const isOpen = expandedReprintId === entry.id;
+                    const filesUp = (entry.files || []).map((f) => f.toUpperCase());
+                    const hasDoc = filesUp.length === 0
+                      ? { shipping_label: true, invoice: true, small_mrp: true, large_mrp: true }
+                      : {
+                          shipping_label: filesUp.some((f) => f.includes('LABEL') || f.includes('LBL')),
+                          invoice: filesUp.some((f) => f.includes('INVOICE') || f.includes('INV')),
+                          small_mrp: filesUp.some((f) => f.includes('MRP') && !f.includes('MRPA5')),
+                          large_mrp: filesUp.some((f) => f.includes('MRPA5')),
+                        };
+                    const activeDocs = (['shipping_label', 'invoice', 'small_mrp', 'large_mrp'] as const).filter(
+                      (k) => inlineDocTypes[k] && hasDoc[k]
+                    );
+                    const docLabels: Record<'shipping_label' | 'invoice' | 'small_mrp' | 'large_mrp', string> = {
+                      shipping_label: 'Shipping Label',
+                      invoice: 'Invoice',
+                      small_mrp: 'Small MRP (50×25) [DF]',
+                      large_mrp: 'Large MRP (A5) [DF]',
+                    };
+                    return (
+                      <React.Fragment key={entry.id}>
+                        <tr
+                          onClick={() => setSelected(entry)}
+                          className="hover:bg-subtle cursor-pointer"
+                        >
+                          <td className="px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap">
+                            {entry.print_id ? (
+                              <span className="px-1.5 py-0.5 rounded bg-subtle border border-line font-semibold text-fg">
+                                {entry.print_id}
+                              </span>
+                            ) : (
+                              <span className="text-fg-muted">—</span>
+                            )}
+                          </td>
+                          <td className="px-2.5 py-1.5 font-mono-num whitespace-nowrap text-fg-2">
+                            {formatIstTime(entry.ts)}
+                          </td>
+                          <td className="px-2.5 py-1.5 font-semibold uppercase text-[11px] text-fg">
+                            {entry.action}
+                          </td>
+                          <td className="px-2.5 py-1.5 font-mono text-fg-2">
+                            {(entry.batch_ids || []).join(', ') || (entry.files || []).length + ' file(s)'}
+                          </td>
+                          <td className="px-2.5 py-1.5 font-mono-num text-fg">{entry.pages || 0}</td>
+                          <td className="px-2.5 py-1.5 text-info font-medium">
+                            {(entry.order_ids || []).length > 0
+                              ? `${entry.order_ids!.length} order(s) — view`
+                              : 'View files'}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-fg-muted">{entry.user || '—'}</td>
+                          <td className="px-2.5 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isOpen) {
+                                  setExpandedReprintId(null);
+                                } else {
+                                  setExpandedReprintId(entry.id);
+                                  setInlineBatches(rowBatches);
+                                  setInlineStatus('');
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-warning/40 bg-warning-soft text-warning text-[11px] font-semibold hover:opacity-90 cursor-pointer"
+                            >
+                              <Printer className="w-3 h-3" />
+                              {isOpen ? 'Close' : 'Reprint'}
+                            </button>
+                          </td>
+                        </tr>
+                        {isOpen && (
+                          <tr className="bg-subtle/60">
+                            <td colSpan={8} className="px-3 py-2.5 space-y-2 border-t border-line">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <span className="font-semibold text-fg">
+                                  Reprint from {entry.print_id || formatIstTime(entry.ts)} ({rowBatches.length} batch(es))
+                                </span>
+                                <div className="flex gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setInlineBatches(rowBatches)}
+                                    className="text-brand hover:underline cursor-pointer"
+                                  >
+                                    Select All
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInlineBatches([])}
+                                    className="text-fg-muted hover:underline cursor-pointer"
+                                  >
+                                    Clear
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {rowBatches.map((b) => {
+                                  const checked = inlineBatches.includes(b);
+                                  return (
+                                    <label
+                                      key={b}
+                                      className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] font-mono cursor-pointer ${
+                                        checked
+                                          ? 'bg-brand-soft border-brand text-brand font-semibold'
+                                          : 'bg-card border-line text-fg-2'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() =>
+                                          setInlineBatches((prev) =>
+                                            prev.includes(b) ? prev.filter((x) => x !== b) : [...prev, b]
+                                          )
+                                        }
+                                      />
+                                      {b}
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                {(['shipping_label', 'invoice', 'small_mrp', 'large_mrp'] as const).map((dt) => {
+                                  const disabled = !hasDoc[dt];
+                                  return (
+                                    <label
+                                      key={dt}
+                                      className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] ${
+                                        disabled
+                                          ? 'opacity-45 border-line bg-subtle text-fg-muted cursor-not-allowed'
+                                          : 'border-line bg-card text-fg cursor-pointer'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        disabled={disabled}
+                                        checked={inlineDocTypes[dt] && !disabled}
+                                        onChange={(e) =>
+                                          setInlineDocTypes((prev) => ({ ...prev, [dt]: e.target.checked }))
+                                        }
+                                      />
+                                      {docLabels[dt]}
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                                <span className="text-fg-2">
+                                  {inlineBatches.length > 0 && activeDocs.length > 0
+                                    ? `${inlineBatches.length} batch(es) · ${activeDocs.map((d) => docLabels[d]).join(', ')}`
+                                    : 'Select at least 1 batch and 1 available doc type.'}
+                                  {inlineStatus && <span className="ml-2 font-semibold text-brand">{inlineStatus}</span>}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={inlineBusy || inlineBatches.length === 0 || activeDocs.length === 0}
+                                  onClick={async () => {
+                                    if (!session?.access_token) return;
+                                    setInlineBusy(true);
+                                    setInlineStatus('');
+                                    try {
+                                      const resp = await fetch('/api/order-actions', {
+                                        method: 'POST',
+                                        headers: {
+                                          'Content-Type': 'application/json',
+                                          Authorization: `Bearer ${session.access_token}`,
+                                        },
+                                        body: JSON.stringify({
+                                          action: 'print_queue',
+                                          print_action: 'reprint_batches',
+                                          date: todayIst,
+                                          print_id: entry.print_id || '',
+                                          batch_ids: inlineBatches,
+                                          doc_types: activeDocs,
+                                        }),
+                                      });
+                                      if (resp.ok) {
+                                        setInlineStatus('Queued to print lane.');
+                                      } else {
+                                        setInlineStatus(`Failed (HTTP ${resp.status})`);
+                                      }
+                                    } catch {
+                                      setInlineStatus('Request failed');
+                                    } finally {
+                                      setInlineBusy(false);
+                                    }
+                                  }}
+                                  className="px-3 py-1 rounded bg-warning hover:bg-amber-700 text-on-accent font-bold disabled:opacity-40 cursor-pointer"
+                                >
+                                  {inlineBusy ? 'Queuing…' : 'Print Selected'}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
