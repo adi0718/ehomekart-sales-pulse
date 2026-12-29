@@ -1556,19 +1556,19 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
+                <label className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0 flex-1 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={checked}
                     onChange={() => toggleId(item.id)}
-                    className="rounded border-line-strong text-info focus:ring-accent"
+                    className="shrink-0 rounded border-line-strong text-info focus:ring-accent"
                   />
-                  <span className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[11px] font-semibold ${badgeCls}`}>
+                  <span className={`shrink-0 inline-flex items-center px-1.5 py-0.5 rounded border text-[11px] font-semibold ${badgeCls}`}>
                     <ChannelLogo channel={item.channel} />
                   </span>
-                  <span className="font-mono text-fg-2 font-medium">{item.time}</span>
+                  <span className="shrink-0 font-mono text-fg-2 font-medium">{item.time}</span>
                   <span
-                    className="font-mono text-fg font-semibold select-all break-all"
+                    className="font-mono text-fg font-semibold select-all whitespace-nowrap"
                     title={item.full_batch_ids?.join(', ') || item.full_batch_id || item.full_batch_name || item.code || item.label_file || item.invoice_file}
                   >
                     {item.full_batch_ids?.length
@@ -1576,11 +1576,11 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                       : item.full_batch_id || item.full_batch_name || item.code || item.label_file || item.invoice_file}
                   </span>
                   {item.is_merged && (
-                    <span className="px-1.5 py-0.5 rounded bg-info-soft text-info border border-info/35 text-[11px]">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded bg-info-soft text-info border border-info/35 text-[11px]">
                       Merged
                     </span>
                   )}
-                  <span className="text-fg-muted whitespace-nowrap">
+                  <span className="text-fg-muted whitespace-normal sm:whitespace-nowrap">
                     {item.channel === 'DF' && ((item.small_mrp_count || 0) > 0 || (item.large_mrp_count || 0) > 0)
                       ? `${item.label_pages} lbl · ${item.invoice_pages} inv · ${item.small_mrp_count || 0} sml lbl · ${item.large_mrp_count || 0} A5 Lbl`
                       : `${item.label_pages} lbl · ${item.invoice_pages} inv`}
