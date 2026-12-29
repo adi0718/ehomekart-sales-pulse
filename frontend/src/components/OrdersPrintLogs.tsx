@@ -579,7 +579,21 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                             {entry.action}
                           </td>
                           <td className="px-2.5 py-1.5 font-mono text-fg-2">
-                            {(entry.batch_ids || []).join(', ') || (entry.files || []).length + ' file(s)'}
+                            {(entry.batch_ids || []).length > 0 ? (
+                              <div className="flex flex-wrap gap-1 max-w-md">
+                                {entry.batch_ids!.map((bid) => (
+                                  <span
+                                    key={bid}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="px-1.5 py-0.5 rounded bg-subtle border border-line text-[11px] font-semibold text-fg select-all whitespace-nowrap"
+                                  >
+                                    {bid}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              `${(entry.files || []).length} file(s)`
+                            )}
                           </td>
                           <td className="px-2.5 py-1.5 font-mono-num text-fg">{entry.pages || 0}</td>
                           <td className="px-2.5 py-1.5 text-info font-medium">

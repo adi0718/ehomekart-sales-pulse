@@ -222,6 +222,86 @@ def classify_fk_pending_rtd_sla(
     }
 
 
+def merge_portal_snapshot(
+    prev_entry: dict[str, Any] | None,
+    new_entry: dict[str, Any],
+    *,
+    now_iso: str,
+) -> dict[str, Any]:
+    """Non-destructively merge a single channel audit result into the previous snapshot.
+
+    When `new_entry["status"] != "ok"` (including error, timeout, login_required,
+    session_expired, fk_tiles_still_loading_skeleton), preserve the prior good
+    data fields and mark `stale=True` with `last_error` and `last_error_at`.
+    """
+    prev = dict(prev_entry) if isinstance(prev_entry, dict) else {}
+    cur = dict(new_entry) if isinstance(new_entry, dict) else {"status": "error"}
+    cur_status = str(cur.get("status") or "error").strip().lower()
+
+    if cur_status == "ok":
+        merged = dict(cur)
+        if not merged.get("proof_updated_at") and prev.get("proof_updated_at"):
+            merged["proof_updated_at"] = prev["proof_updated_at"]
+        merged["stale"] = False
+        merged["last_ok_at"] = merged.get("updated_at") or now_iso
+        merged.pop("last_error", None)
+        merged.pop("last_error_at", None)
+        return merged
+
+    if cur_status == "not_configured":
+        return cur
+
+    # Preserve last known good fields on any non-OK audit result.
+    merged = dict(prev)
+    preserved_keys = (
+        "new_orders",
+        "assigned_picklist",
+        "order_status_map",
+        "order_ids",
+        "last_ok_at",
+        "proof_updated_at",
+        "slots",
+        "unshipped_count",
+        "due_today",
+        "due_tomorrow",
+        "total_unshipped",
+        "missed_count",
+        "b2c_count",
+        "b2b_count",
+    )
+    for k in preserved_keys:
+        if k in prev and prev[k] is not None:
+            merged[k] = prev[k]
+    merged["status"] = cur_status
+    merged["stale"] = True
+    err_txt = str(cur.get("note") or cur.get("error") or cur_status).strip()
+    merged["last_error"] = err_txt[:300]
+    merged["last_error_at"] = now_iso
+    merged["note"] = cur.get("note") or merged.get("note") or err_txt
+    if cur.get("portal_url"):
+        merged["portal_url"] = cur["portal_url"]
+    if cur.get("updated_at"):
+        merged["updated_at"] = cur["updated_at"]
+    return merged
+
+
+def _safe_evaluate_with_nav_retry(pg: Any, script: str, arg: Any = None) -> Any:
+    """Run `pg.evaluate()` and retry once after 2s + domcontentloaded on navigation context errors."""
+    for attempt in range(2):
+        try:
+            return pg.evaluate(script) if arg is None else pg.evaluate(script, arg)
+        except Exception as exc:
+            msg = str(exc)
+            if attempt == 0 and "execution context was destroyed" in msg.lower():
+                try:
+                    pg.wait_for_timeout(2000)
+                    pg.wait_for_load_state("domcontentloaded", timeout=15000)
+                except Exception:
+                    pass
+                continue
+            raise
+
+
 def should_resolve_portal_mismatch(
     channel: str,
     portal_result: dict[str, Any],
@@ -231,8 +311,17 @@ def should_resolve_portal_mismatch(
     emitted_pdf_text: str = "",
     order_sla_dates: dict[str, str] | None = None,
 ) -> bool:
-    """Block premature auto-resolution when Flipkart orders remain in To Pack / Pending RTD (due today or missing PDF)."""
+    """Block premature auto-resolution on failed/stale audits, Flex Assigned>0, or Flipkart To Pack/Pending RTD."""
+    pr = portal_result if isinstance(portal_result, dict) else {}
+    if str(pr.get("status") or "").strip().lower() != "ok" or bool(pr.get("stale")):
+        return False
     ch = (channel or "").strip().lower()
+    if ch == "flex":
+        if int(pr.get("assigned_picklist") or 0) > 0:
+            return False
+        smap = pr.get("order_status_map") or {}
+        if any("ready to pack" in str(st or "").lower() for st in smap.values()):
+            return False
     if ch == "flipkart":
         t_ist = (today_ist or _now_ist().strftime("%Y-%m-%d")).strip()
         cls = classify_fk_pending_rtd_sla(
@@ -263,9 +352,31 @@ def compare_portal_vs_oms(
     pdf_upper = (emitted_pdf_text or "").upper()
     t_ist = (today_ist or _now_ist().strftime("%Y-%m-%d")).strip()
     for ch in ("flex", "df", "fc", "flipkart"):
-        # Seller Flex orders do not sync to OMSGuru until a picklist is created,
-        # so comparing Flex unshipped orders against OMSGuru New always false-positives.
+        pr = portal_results.get(ch) or {}
+        if pr.get("status") != "ok":
+            continue
+        # Seller Flex 'New' orders do not sync to OMSGuru until a picklist is created,
+        # BUT 'Assigned to Picklist' / 'Ready to pack' orders MUST be packed and have labels saved.
         if ch == "flex":
+            asgn_cnt = int(pr.get("assigned_picklist") or 0)
+            smap = pr.get("order_status_map") or {}
+            rtp_oids = [
+                str(oid).strip()
+                for oid, st in smap.items()
+                if str(oid).strip() and "ready to pack" in str(st or "").lower()
+            ]
+            if asgn_cnt > 0 or rtp_oids:
+                missing_rtp = [oid for oid in rtp_oids if oid.upper() not in pdf_upper]
+                mismatches.append(
+                    {
+                        "channel": "flex",
+                        "platform_unshipped": max(asgn_cnt, len(rtp_oids)),
+                        "oms_new": int(oms_new_counts.get("flex") or 0),
+                        "missing_order_ids": (missing_rtp or rtp_oids)[:25],
+                        "portal_url": pr.get("portal_url") or PORTAL_URLS.get("flex", ""),
+                        "note": f"Assigned={asgn_cnt} Ready-to-pack in Seller Flex (not yet packed on portal)",
+                    }
+                )
             continue
         pr = portal_results.get(ch) or {}
         if pr.get("status") != "ok":
@@ -1342,8 +1453,17 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
             try:
                 pg.goto(target_url, wait_until="domcontentloaded", timeout=35000)
                 if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
-                    out["status"] = "session_expired"
-                    return out
+                    relogin_ok, relogin_reason = try_auto_relogin(pg, "sellerflex")
+                    if relogin_ok:
+                        pg.goto(target_url, wait_until="domcontentloaded", timeout=35000)
+                    else:
+                        out["status"] = "session_expired"
+                        out["note"] = f"url={pg.url[:100]} relogin={relogin_reason}"
+                        return out
+                    if _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0:
+                        out["status"] = "session_expired"
+                        out["note"] = f"still_signin_after_relogin url={pg.url[:100]}"
+                        return out
                 ready = _wait_flex_ready(pg, timeout_ms=20000)
                 if ready:
                     pg.wait_for_timeout(1500)
@@ -1352,7 +1472,11 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
                         break
             except Exception:
                 continue
-        body_txt = pg.evaluate("() => (document.body?.innerText || '')")
+        try:
+            pg.wait_for_load_state("domcontentloaded", timeout=15000)
+        except Exception:
+            pass
+        body_txt = _safe_evaluate_with_nav_retry(pg, "() => (document.body?.innerText || '')")
         ok_flex, flex_reason = validate_portal_page("flex", pg.url, body_txt, has_flex_table=bool(slots))
         if not ok_flex:
             return _record_wrong_page(sb, "flex", pg, out, flex_reason)
@@ -1380,11 +1504,19 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
         )
         # Fetch live per-order statuses from Seller Flex 'All orders' + active picklists API
         flex_status_map, flex_map_note = _extract_flex_all_orders_status_map(pg) if ready else ({}, "skip")
+        rtp_oids = [
+            str(oid).strip()
+            for oid, st in (flex_status_map or {}).items()
+            if str(oid).strip() and "ready to pack" in str(st or "").lower()
+        ]
         if "Why do sellers love" in (pg.content() or ""):
-            out["status"] = "login_required"; out["note"] = "Marketing page"
+            out["status"] = "login_required"
+            out["note"] = "Marketing page"
+            return out
         out["status"] = "ok"
         out["slots"] = slots
         out["unshipped_count"] = new_cnt + asgn_cnt
+        out["order_ids"] = rtp_oids
         out["new_orders"] = new_cnt
         out["assigned_picklist"] = asgn_cnt
         out["missed_count"] = missed_cnt
@@ -1965,10 +2097,10 @@ def _dismiss_fk_popups(pg: Any) -> None:
 
 
 def _wait_for_fk_tiles(pg: Any, max_wait_s: int = 25) -> str:
-    """Poll until Flipkart Forward Orders numeric tiles hydrate (replacing fixed 4.5s wait)."""
+    """Poll up to max_wait_s for Flipkart Forward Orders numeric tiles (with 1 reload fallback on skeleton)."""
     import time as _t
 
-    deadline = _t.time() + max(5, int(max_wait_s))
+    deadline = _t.time() + max(20, int(max_wait_s))
     mid_reloaded = False
     start = _t.time()
     last_txt = ""
@@ -1991,10 +2123,12 @@ def _wait_for_fk_tiles(pg: Any, max_wait_s: int = 25) -> str:
             except Exception:
                 pass
             return last_txt
-        if not mid_reloaded and (_t.time() - start) >= 12.0:
+        # Reload once after 10s if tiles are still showing loading skeletons.
+        if not mid_reloaded and (_t.time() - start) >= 10.0:
             mid_reloaded = True
             try:
                 pg.reload(wait_until="domcontentloaded", timeout=30000)
+                deadline = max(deadline, _t.time() + 12.0)
             except Exception:
                 pass
         pg.wait_for_timeout(1000)
@@ -2090,24 +2224,43 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
         _fk_is_mkt = _is_fk_marketing_page(_fk_body)
         _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or _fk_is_mkt
         if _fk_logged_out:
+            # First retry once directly before assuming session expired (handles transient connection/SPA glitches).
+            try:
+                pg.wait_for_timeout(2000)
+                pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
+                _fk_body = _wait_for_fk_tiles(pg, max_wait_s=25)
+                _fk_is_mkt = _is_fk_marketing_page(_fk_body)
+                _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or _fk_is_mkt
+            except Exception as _fk_retry_exc:
+                out["status"] = "error"
+                out["note"] = f"fk_transient_retry_err={type(_fk_retry_exc).__name__}: {str(_fk_retry_exc)[:120]}"
+                return out
+        if _fk_logged_out:
             pg.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=35000)
             pg.wait_for_timeout(1500)
             _dismiss_fk_popups(pg)
             relogin_ok, relogin_reason = try_auto_relogin(pg, "flipkart")
             if not relogin_ok:
-                out["status"] = "login_required"
+                low_rsn = str(relogin_reason or "").lower()
+                is_net_err = any(tok in low_rsn for tok in ("timeout", "err_connection", "err_network", "net::", "dns", "reset", "disconnected"))
+                out["status"] = "error" if is_net_err else "login_required"
                 out["note"] = (
                     f"fk_marketing_page relogin={relogin_reason}"
                     if _fk_is_mkt
                     else f"url={pg.url[:100]} relogin={relogin_reason}"
                 ).strip()
                 return out
-            pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
-            _fk_body = _wait_for_fk_tiles(pg, max_wait_s=25)
-            _fk_is_mkt = _is_fk_marketing_page(_fk_body)
-            _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or _fk_is_mkt
+            for _attempt in range(2):
+                pg.goto(PORTAL_URLS["flipkart"], wait_until="domcontentloaded", timeout=35000)
+                _fk_body = _wait_for_fk_tiles(pg, max_wait_s=25)
+                _fk_is_mkt = _is_fk_marketing_page(_fk_body)
+                _fk_logged_out = _is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0 or _fk_is_mkt
+                if not _fk_logged_out:
+                    break
+                if _attempt == 0:
+                    pg.wait_for_timeout(2500)
             if _fk_logged_out:
-                out["status"] = "session_expired"
+                out["status"] = "session_expired" if (_is_signin_url(pg.url) or pg.locator("input[type='password']").count() > 0) else "error"
                 out["note"] = (
                     f"fk_marketing_page relogin={relogin_reason}"
                     if _fk_is_mkt
@@ -2488,10 +2641,12 @@ def run_portal_oms_audit(
                     step(jr, f"auditing {ch}")
                     heartbeat(jr)
                     new_res = fns[ch](p)
-            # Preserve prior proof_updated_at when proof updates are paused after 4pm IST.
-            if not new_res.get("proof_updated_at") and (portal_results.get(ch) or {}).get("proof_updated_at"):
-                new_res["proof_updated_at"] = portal_results[ch]["proof_updated_at"]
-            portal_results[ch] = new_res
+            # Non-destructively merge into existing snapshot so errors preserve prior good counts.
+            portal_results[ch] = merge_portal_snapshot(
+                portal_results.get(ch),
+                new_res,
+                now_iso=now_dt.isoformat(),
+            )
 
     step(jr, "comparing portal vs OMS counts")
     heartbeat(jr)
@@ -2581,12 +2736,26 @@ def run_portal_oms_audit(
             ):
                 resolve_attention(channel=ch, kinds=("portal_oms_mismatch",), resolved_by="auto_resolved:portal_audit")
         elif pr.get("status") == "session_expired":
-            record_attention(
-                "session_expired",
-                channel=ch,
-                summary=f"{ch.upper()} portal session expired during independent audit. Re-login to resume checks.",
-                status="open",
+            note_txt = str(pr.get("note") or "")
+            low_note = note_txt.lower()
+            is_transient_conn = any(
+                tok in low_note
+                for tok in ("timeout", "err_connection", "err_network", "net::", "dns", "reset", "disconnected", "fk_marketing_page")
             )
+            if is_transient_conn:
+                print(
+                    f"[portal_truth] skipping session_expired alert for {ch.upper()} "
+                    f"(transient/connection-related: {note_txt[:140]}); will retry next audit.",
+                    flush=True,
+                )
+            else:
+                record_attention(
+                    "session_expired",
+                    channel=ch,
+                    summary=f"{ch.upper()} portal session expired during independent audit. Re-login to resume checks.",
+                    details={"note": note_txt[:300]},
+                    status="open",
+                )
 
     deferred_stale_chs: list[str] = []
     for mm in mismatches:
@@ -2637,6 +2806,19 @@ def run_portal_oms_audit(
             except Exception:
                 pass
 
+    failed_channels: dict[str, str] = {}
+    for ch in wanted:
+        pr = portal_results.get(ch) or {}
+        st_ch = str(pr.get("status") or "error").strip().lower()
+        if st_ch not in ("ok", "not_configured"):
+            failed_channels[ch] = str(pr.get("last_error") or pr.get("note") or st_ch)[:200]
+    partial_error = (
+        "; ".join(f"{ch}: {rsn}" for ch, rsn in failed_channels.items())
+        if failed_channels
+        else ""
+    )
+    targeted_failed = bool(failed_channels) and (len(wanted) == 1 or len(failed_channels) == len(wanted))
+
     report = {
         "updated_at": now_dt.isoformat(),
         "date_ist": date_str,
@@ -2644,8 +2826,10 @@ def run_portal_oms_audit(
         "oms_new": oms_new,
         "mismatches": mismatches,
         "deferred_stale_channels": deferred_stale_chs,
+        "failed_channels": failed_channels,
+        "partial_error": partial_error,
     }
-    step(jr, "uploading audit result")
+    step(jr, f"partial_error: {partial_error[:110]}" if partial_error else "uploading audit result")
     heartbeat(jr)
     if sb is not None:
         try:
@@ -2667,6 +2851,9 @@ def main() -> None:
     chs = [c.strip().lower() for c in args.channels.split(",") if c.strip()]
     rep = run_portal_oms_audit(channels=chs, notify=not args.no_notify)
     print(json.dumps(rep, indent=2))
+    failed = rep.get("failed_channels") or {}
+    if failed and (len(chs) == 1 or len(failed) >= len(chs)):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

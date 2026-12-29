@@ -34,6 +34,8 @@ export interface PrintQueueItem {
   time: string;
   code: string;
   full_batch_name?: string;
+  full_batch_id?: string;
+  full_batch_ids?: string[];
   is_merged: boolean;
   label_file: string;
   label_pages: number;
@@ -1508,10 +1510,12 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
                   </span>
                   <span className="font-mono text-fg-2 font-medium">{item.time}</span>
                   <span
-                    className="font-mono text-fg font-semibold break-all"
-                    title={item.full_batch_name || item.code || item.label_file || item.invoice_file}
+                    className="font-mono text-fg font-semibold select-all break-all"
+                    title={item.full_batch_ids?.join(', ') || item.full_batch_id || item.full_batch_name || item.code || item.label_file || item.invoice_file}
                   >
-                    {item.full_batch_name || item.code || item.label_file || item.invoice_file}
+                    {item.full_batch_ids?.length
+                      ? item.full_batch_ids.join(', ')
+                      : item.full_batch_id || item.full_batch_name || item.code || item.label_file || item.invoice_file}
                   </span>
                   {item.is_merged && (
                     <span className="px-1.5 py-0.5 rounded bg-info-soft text-info border border-info/35 text-[11px]">

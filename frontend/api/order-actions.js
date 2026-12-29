@@ -6,6 +6,7 @@ const SCHEDULES_OBJECT_NAME = 'order_schedules.json';
 const KPI_SELLERFLEX_OBJECT_NAME = 'kpi_sellerflex.json';
 const KPI_OMS_OBJECT_NAME = 'kpi_oms_new.json';
 const LAST_RAN_OBJECT_NAME = 'last_ran_slots.json';
+const ORDERS_ONLY_OBJECT_NAME = 'orders_only_mode.json';
 
 // Lightweight warm-instance TTL caches to slash Supabase Storage egress.
 const _bucketCache = new Map();
@@ -849,10 +850,11 @@ export default async function handler(req, res) {
     const wantLiveRuns = req.query?.live_runs === '1' || reqUrl.includes('live_runs=1');
     const runsOnly = req.query?.runs_only === '1' || reqUrl.includes('runs_only=1');
     if (wantLiveRuns) {
-      const [live, workerInfo, config] = await Promise.all([
+      const [live, workerInfo, config, ordersOnlyDoc] = await Promise.all([
         fetchLiveWorkflowRuns(githubPat),
         getWorkerStatus(supabaseUrl, serviceKey),
         runsOnly ? Promise.resolve(null) : loadSplitConfig(supabaseUrl, serviceKey),
+        readBucketJson(supabaseUrl, serviceKey, ORDERS_ONLY_OBJECT_NAME, { enabled: false }),
       ]);
       return res.status(200).json({
         ok: true,
@@ -864,17 +866,24 @@ export default async function handler(req, res) {
         runners: live.runners,
         workers: workerInfo.workers,
         onlineWorkers: workerInfo.online.map((w) => w.host),
+        ordersOnly: Boolean(ordersOnlyDoc?.enabled),
+        ordersOnlyMeta: ordersOnlyDoc || { enabled: false },
         serverTime: new Date().toISOString(),
         ...(runsOnly ? {} : { config }),
       });
     }
-    const config = await loadSplitConfig(supabaseUrl, serviceKey);
+    const [config, ordersOnlyDoc] = await Promise.all([
+      loadSplitConfig(supabaseUrl, serviceKey),
+      readBucketJson(supabaseUrl, serviceKey, ORDERS_ONLY_OBJECT_NAME, { enabled: false }),
+    ]);
     return res.status(200).json({
       ok: true,
       isOwner: auth.isOwner,
       hasGithubPat: Boolean(githubPat),
       hasServiceKey: Boolean(serviceKey),
       bucket: BUCKET_NAME,
+      ordersOnly: Boolean(ordersOnlyDoc?.enabled),
+      ordersOnlyMeta: ordersOnlyDoc || { enabled: false },
       config,
     });
   }
@@ -937,6 +946,27 @@ export default async function handler(req, res) {
       ok: true,
       decision,
       order_ids: orderIds,
+    });
+  }
+
+  if (action === 'set_orders_only') {
+    if (!auth.hasFullOpsAccess) {
+      return res.status(403).json({ error: 'Restricted to owner and office ops.' });
+    }
+    const enabled = Boolean(body.enabled);
+    const payload = {
+      enabled,
+      updated_at: new Date().toISOString(),
+      updated_by: auth.email || '',
+    };
+    await writeBucketJson(supabaseUrl, serviceKey, ORDERS_ONLY_OBJECT_NAME, payload);
+    return res.status(200).json({
+      ok: true,
+      ordersOnly: enabled,
+      ordersOnlyMeta: payload,
+      message: enabled
+        ? 'Orders Only ON — background syncs, audits & ads paused. Orders & Print run first.'
+        : 'Orders Only OFF — normal background syncs, audits & ads resumed.',
     });
   }
 
@@ -1670,11 +1700,12 @@ export default async function handler(req, res) {
 
   if (action === 'cancel_job') {
     const jobId = Number(body.job_id);
+    const shouldRestart = Boolean(body.restart);
     if (!Number.isInteger(jobId) || jobId <= 0) {
       return res.status(400).json({ error: 'Valid job_id is required.' });
     }
     const getResp = await fetch(
-      `${supabaseUrl}/rest/v1/ops_jobs?id=eq.${jobId}&select=id,status,type,channel,params,slot_key,requested_by`,
+      `${supabaseUrl}/rest/v1/ops_jobs?id=eq.${jobId}&select=id,status,type,channel,params,priority,slot_key,requested_by`,
       {
         headers: {
           apikey: serviceKey,
@@ -1690,11 +1721,13 @@ export default async function handler(req, res) {
     if (!auth.hasFullOpsAccess && String(job.requested_by || '').toLowerCase() !== String(auth.email || '').toLowerCase()) {
       return res.status(403).json({ error: 'Only the owner, office ops, or job requester can cancel this job.' });
     }
-    if (job.status !== 'queued') {
-      return res.status(409).json({ error: `Job #${jobId} is ${job.status}; only queued jobs can be cancelled in Phase 1.` });
+    if (job.status !== 'queued' && job.status !== 'running') {
+      return res.status(409).json({ error: `Job #${jobId} is already ${job.status}.` });
     }
+    const nowIso = new Date().toISOString();
+    const wasRunning = job.status === 'running';
     const patchResp = await fetch(
-      `${supabaseUrl}/rest/v1/ops_jobs?id=eq.${jobId}&status=eq.queued`,
+      `${supabaseUrl}/rest/v1/ops_jobs?id=eq.${jobId}&status=in.(queued,running)`,
       {
         method: 'PATCH',
         headers: {
@@ -1703,12 +1736,52 @@ export default async function handler(req, res) {
           'Content-Type': 'application/json',
           Prefer: 'return=representation',
         },
-        body: JSON.stringify({ status: 'cancelled', finished_at: new Date().toISOString() }),
+        body: JSON.stringify({ status: 'cancelled', finished_at: nowIso }),
       }
     );
     const updated = patchResp.ok ? await patchResp.json().catch(() => []) : [];
     if (!updated?.length) {
-      return res.status(409).json({ error: `Job #${jobId} could not be cancelled (may have started running).` });
+      return res.status(409).json({ error: `Job #${jobId} could not be cancelled (may have just finished).` });
+    }
+    try {
+      await fetch(`${supabaseUrl}/rest/v1/ops_runs?job_id=eq.${jobId}&status=in.(queued,running)`, {
+        method: 'PATCH',
+        headers: sbHeaders(serviceKey),
+        body: JSON.stringify({
+          status: 'cancelled',
+          current_step: 'cancelled by user',
+          error_summary: `Cancelled by ${auth.email || 'user'}${shouldRestart ? ' (restarting)' : ''}`,
+          finished_at: nowIso,
+          heartbeat_at: nowIso,
+        }),
+      });
+    } catch {}
+    if (job.type === 'pick' && String(job.channel || '').toLowerCase() === 'sellerflex') {
+      try {
+        const childResp = await fetch(
+          `${supabaseUrl}/rest/v1/ops_jobs?type=eq.process&channel=eq.flex&status=in.(queued,running)&params->>parent_job_id=eq.${jobId}&select=id`,
+          { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
+        );
+        const children = childResp.ok ? await childResp.json().catch(() => []) : [];
+        for (const ch of children) {
+          await fetch(`${supabaseUrl}/rest/v1/ops_jobs?id=eq.${ch.id}&status=in.(queued,running)`, {
+            method: 'PATCH',
+            headers: sbHeaders(serviceKey),
+            body: JSON.stringify({ status: 'cancelled', finished_at: nowIso }),
+          });
+          await fetch(`${supabaseUrl}/rest/v1/ops_runs?job_id=eq.${ch.id}&status=in.(queued,running)`, {
+            method: 'PATCH',
+            headers: sbHeaders(serviceKey),
+            body: JSON.stringify({
+              status: 'cancelled',
+              current_step: 'cancelled with parent pick',
+              error_summary: `Cancelled with parent job #${jobId}`,
+              finished_at: nowIso,
+              heartbeat_at: nowIso,
+            }),
+          });
+        }
+      } catch {}
     }
     if (job.type === 'process' && job.channel === 'flex') {
       try {
@@ -1736,11 +1809,52 @@ export default async function handler(req, res) {
         }
       } catch {}
     }
+    if (shouldRestart) {
+      const cleanParams = { ...(job.params && typeof job.params === 'object' ? job.params : {}) };
+      for (const k of [
+        'auto_retry_pending',
+        'auto_retry_count',
+        'oms_outage_retry_idx',
+        'not_before_ts',
+        'pending_sync',
+        'retry_until_ts',
+        'retry_attempt',
+        'base_slot',
+        'parent_job_id',
+        'wait_seconds',
+        'expect_batches',
+        'chain_delay_sec',
+      ]) {
+        delete cleanParams[k];
+      }
+      if (job.type === 'process' && !cleanParams.target_date) {
+        cleanParams.target_date = resolveDefaultTargetDateIst('');
+      }
+      const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+        type: job.type,
+        channel: job.channel || '',
+        params: cleanParams,
+        priority: Math.max(Number(job.priority) || 80, 100),
+        requested_by: auth.email || '',
+      });
+      return res.status(200).json({
+        ok: true,
+        action,
+        jobId,
+        wasRunning,
+        restartedJobId: q.job.id,
+        position: q.position,
+        message: `Cancelled ${wasRunning ? 'running ' : ''}job #${jobId} and queued fresh restart #${q.job.id} (pos ${q.position}).`,
+      });
+    }
     return res.status(200).json({
       ok: true,
       action,
       jobId,
-      message: `Cancelled queued job #${jobId}.`,
+      wasRunning,
+      message: wasRunning
+        ? `Cancelled running job #${jobId}. Worker will stop it within ~3s.`
+        : `Cancelled queued job #${jobId}.`,
     });
   }
 

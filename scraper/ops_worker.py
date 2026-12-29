@@ -318,7 +318,21 @@ def probe_busy_profiles() -> list[str]:
 
 _RAM_CACHE: dict[str, float] = {"ts": 0.0, "mb": 0.0}
 _AUTO_PAUSED_OBJECT = "ops_auto_paused.json"
+_ORDERS_ONLY_OBJECT = "orders_only_mode.json"
+_ORDERS_ONLY_CACHE: dict[str, Any] = {"ts": 0.0, "val": False}
+_ACTIVE_ORDER_CACHE: dict[str, Any] = {"ts": 0.0, "val": False}
+_NET_OK_CACHE: dict[str, Any] = {"ts": 0.0, "val": True, "reason": ""}
+_YIELD_LOG_LAST: dict[str, float] = {}
 _GHOST_RESYNC_LAST_TS: dict[str, float] = {}
+_OUTAGE_PROBE_HOSTS: tuple[str, ...] = ("client.omsguru.com", "omsguru.s3.ap-southeast-1.amazonaws.com")
+_ADMIN_FAST_PATH_CHANNELS = frozenset({
+    "print_queue",
+    "clear_locks",
+    "health_check",
+    "pause_auto",
+    "resume_auto",
+    "worker_reload",
+})
 
 
 def _get_ram_free_mb_cached() -> float:
@@ -363,6 +377,120 @@ def is_auto_paused(client: Any) -> bool:
         return bool(data.get("paused", False))
     except Exception:
         return False
+
+
+def is_orders_only_mode(client: Any, *, ttl_sec: float = 10.0) -> bool:
+    """Return True when Orders Only mode is ON (pauses background syncs, audits, and ads)."""
+    if client is None:
+        return False
+    now_t = time.time()
+    if now_t - float(_ORDERS_ONLY_CACHE["ts"]) < ttl_sec:
+        return bool(_ORDERS_ONLY_CACHE["val"])
+    val = False
+    try:
+        import json
+        raw = client.storage.from_("bot-sessions").download(_ORDERS_ONLY_OBJECT)
+        data = json.loads(raw.decode("utf-8"))
+        val = bool(data.get("enabled", False))
+    except Exception:
+        val = False
+    _ORDERS_ONLY_CACHE["ts"] = now_t
+    _ORDERS_ONLY_CACHE["val"] = val
+    return val
+
+
+def _has_active_order_job(client: Any, *, ttl_sec: float = 2.5) -> bool:
+    """Return True if any `pick` or `process` job is currently queued or running."""
+    if client is None:
+        return False
+    now_t = time.time()
+    if now_t - float(_ACTIVE_ORDER_CACHE["ts"]) < ttl_sec:
+        return bool(_ACTIVE_ORDER_CACHE["val"])
+    val = False
+    try:
+        res = (
+            client.table("ops_jobs")
+            .select("id")
+            .in_("type", ["pick", "process"])
+            .in_("status", ["queued", "running"])
+            .limit(1)
+            .execute()
+        )
+        val = bool(res.data)
+    except Exception:
+        val = False
+    _ACTIVE_ORDER_CACHE["ts"] = now_t
+    _ACTIVE_ORDER_CACHE["val"] = val
+    return val
+
+
+def _probe_host_dns_https(hostname: str, timeout_sec: float = 5.0) -> tuple[bool, str]:
+    """Verify both DNS resolution and TLS/HTTPS reachability for `hostname`."""
+    import socket
+    import ssl
+
+    try:
+        addrs = socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
+        if not addrs:
+            return False, f"dns_empty:{hostname}"
+        with socket.create_connection((hostname, 443), timeout=timeout_sec) as raw_sock:
+            ctx = ssl.create_default_context()
+            with ctx.wrap_socket(raw_sock, server_hostname=hostname):
+                return True, ""
+    except Exception as exc:
+        return False, f"{hostname}: {type(exc).__name__}: {str(exc)[:100]}"
+
+
+def _is_network_reachable(timeout_sec: float = 5.0) -> bool:
+    """DNS + HTTPS outage gate for `app.omsguru.com` and `omsguru.s3.ap-southeast-1.amazonaws.com`."""
+    now_t = time.time()
+    ttl = 10.0 if _NET_OK_CACHE["val"] else 5.0
+    if now_t - float(_NET_OK_CACHE["ts"]) < ttl:
+        return bool(_NET_OK_CACHE["val"])
+    ok = True
+    reason = ""
+    for host in _OUTAGE_PROBE_HOSTS:
+        host_ok, host_err = _probe_host_dns_https(host, timeout_sec=timeout_sec)
+        if not host_ok:
+            ok = False
+            reason = host_err
+            break
+    _NET_OK_CACHE["ts"] = now_t
+    _NET_OK_CACHE["val"] = ok
+    _NET_OK_CACHE["reason"] = reason
+    return ok
+
+
+def _has_upcoming_scheduled_slot(client: Any, channel: str, *, within_minutes: int = 10) -> str | None:
+    """Return upcoming enabled slot HH:MM if `channel` has a scheduled run due within `within_minutes`."""
+    ch_norm = str(channel or "").strip().lower()
+    if not ch_norm or client is None:
+        return None
+    try:
+        res = (
+            client.table("ops_schedule")
+            .select("enabled,time_slots")
+            .eq("channel", ch_norm)
+            .limit(1)
+            .execute()
+        )
+        rows = getattr(res, "data", None) or []
+        if not rows or not rows[0].get("enabled"):
+            return None
+        now_ist_dt = datetime.now(IST)
+        for raw_slot in rows[0].get("time_slots") or []:
+            parsed = _parse_time_slot_entry(raw_slot, None)
+            if parsed is None:
+                continue
+            slot_norm, _, _ = parsed
+            hh, mm = [int(x) for x in slot_norm.split(":")]
+            slot_dt = now_ist_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            delta_min = (slot_dt - now_ist_dt).total_seconds() / 60.0
+            if -2.0 <= delta_min <= float(within_minutes):
+                return slot_norm
+    except Exception:
+        return None
+    return None
 
 
 def _compute_scraper_code_version() -> str:
@@ -551,6 +679,16 @@ def _build_commands_for_job(job: dict[str, Any]) -> list[tuple[str, list[str], i
     raise ValueError(f"Unsupported ops_jobs type='{jtype}'")
 
 
+def _is_job_cancelled(client: Any, job_id: int) -> bool:
+    """Poll `ops_jobs.status` and return True if the job was cancelled remotely. Fails open on transient errors."""
+    try:
+        res = client.table("ops_jobs").select("status").eq("id", job_id).limit(1).execute()
+        rows = getattr(res, "data", None) or []
+        return bool(rows and str(rows[0].get("status") or "").strip().lower() == "cancelled")
+    except Exception:
+        return False
+
+
 def _run_subprocess_monitored(
     client: Any,
     host: str,
@@ -649,6 +787,7 @@ def _run_subprocess_monitored(
     last_hb = 0.0
     last_run_hb = 0.0
     last_step_flush = 0.0
+    last_cancel_check = start_ts
     rc = 1
 
     def _flush_timeline(force: bool = False) -> None:
@@ -686,6 +825,15 @@ def _run_subprocess_monitored(
                 tail_buf.append(f"STOPPED: {script_name} terminated on worker shutdown")
                 rc = 1
                 break
+            if now - last_cancel_check >= 3.0:
+                last_cancel_check = now
+                if _is_job_cancelled(client, job_id):
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] CANCELLED: job #{job_id} ({script_name}) cancelled remotely; terminating.", flush=True)
+                    _terminate_proc_tree(proc)
+                    tail_buf.append(f"CANCELLED: {script_name} terminated by user")
+                    rc = 130
+                    break
             if now - start_ts >= timeout_sec:
                 with _LOG_LOCK:
                     print(f"[ops_worker:{host}] TIMEOUT: {script_name} exceeded {timeout_sec}s; terminating.", flush=True)
@@ -1059,14 +1207,27 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             except Exception as _sla_exc:
                 with _LOG_LOCK:
                     print(f"[ops_worker:{host}] post-audit CPT refresh skipped ({_sla_exc})", flush=True)
-            final_st = "ok"
+            failed_chs = aud_res.get("failed_channels") if isinstance(aud_res.get("failed_channels"), dict) else {}
+            partial_err = str(aud_res.get("partial_error") or "").strip()
+            wanted_n = len(channels_arg) if isinstance(channels_arg, list) and channels_arg else 4
+            if failed_chs and (wanted_n == 1 or len(failed_chs) >= wanted_n):
+                final_st = "error"
+                err_msg = partial_err[:400] or f"Audit failed for {list(failed_chs.keys())}"
+                step_txt = f"failed: {partial_err[:110]}" if partial_err else "audit failed"
+            elif failed_chs:
+                final_st = "ok"
+                step_txt = f"partial_error: {partial_err[:110]}"
+            else:
+                final_st = "ok"
+                step_txt = f"audited ({len(aud_res.get('mismatches') or [])} mismatch)"
             with _LOG_LOCK:
                 print(
-                    f"[ops_worker:{host}] portal_audit #{job_id} OK: mismatches={len(aud_res.get('mismatches') or [])}",
+                    f"[ops_worker:{host}] portal_audit #{job_id} {final_st.upper()}: {step_txt}",
                     flush=True,
                 )
         except Exception as exc:
             err_msg = str(exc)[:400]
+            step_txt = "audit exception"
             with _LOG_LOCK:
                 print(f"[ops_worker:{host}] portal_audit #{job_id} ERROR: {err_msg}", flush=True)
         now_done = _now_iso()
@@ -1076,7 +1237,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 run_id,
                 {
                     "status": final_st,
-                    "current_step": f"audited ({len(aud_res.get('mismatches') or [])} mismatch)",
+                    "current_step": step_txt,
                     "error_summary": err_msg,
                     "progress_json": aud_res,
                     "finished_at": now_done,
@@ -1249,6 +1410,11 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                         print(f"[ops_worker:{host}] Waiting {rem:.0f}s for OMSGuru direct-push ingest before #{job_id}...", flush=True)
                     deadline = time.time() + rem
                     while not _STOP_REQUESTED and time.time() < deadline:
+                        if _is_job_cancelled(client, job_id):
+                            with _LOG_LOCK:
+                                print(f"[ops_worker:{host}] CANCELLED: chained job #{job_id} cancelled during wait.", flush=True)
+                            _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=probe_busy_profiles())
+                            return
                         time.sleep(min(2.0, max(0.2, deadline - time.time())))
             except Exception:
                 pass
@@ -1257,6 +1423,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
     run_id = _create_run_row(client, job, host)
     final_job_status = "error"
     last_rc = 1
+    cancelled_remotely = False
 
     try:
         cmds = _build_commands_for_job(job)
@@ -1265,6 +1432,11 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         single_native = len(cmds) == 1 and cmds[0][0] in NATIVE_JOURNAL_SCRIPTS
 
         for script_name, args, timeout_sec in cmds:
+            if _is_job_cancelled(client, job_id):
+                cancelled_remotely = True
+                last_rc = 130
+                combined_tail.append(f"CANCELLED: job #{job_id} cancelled before {script_name}")
+                break
             if not single_native and run_id is not None:
                 cur_row = _read_run_row(client, run_id)
                 prog = dict((cur_row or {}).get("progress_json") or {})
@@ -1296,6 +1468,9 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             if tail:
                 combined_tail.append(tail)
             last_rc = rc
+            if rc == 130:
+                cancelled_remotely = True
+                break
             if rc != 0 and rc != 3:
                 break
 
@@ -1303,7 +1478,10 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         run_row = _read_run_row(client, run_id)
         run_status = str((run_row or {}).get("status") or "")
 
-        if last_rc == 0:
+        if cancelled_remotely or _is_job_cancelled(client, job_id):
+            cancelled_remotely = True
+            final_job_status = "cancelled"
+        elif last_rc == 0:
             final_job_status = run_status if run_status in ("ok", "partial") else "ok"
         elif run_status == "ok":
             # Keep ops_jobs in sync when ops_runs already finished cleanly as 'ok'
@@ -1317,7 +1495,19 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         else:
             final_job_status = "error"
 
-        if not single_native or run_status in ("queued", "running", ""):
+        if cancelled_remotely:
+            _update_run_row(
+                client,
+                run_id,
+                {
+                    "status": "cancelled",
+                    "current_step": "cancelled by user",
+                    "log_tail": tail_str,
+                    "heartbeat_at": _now_iso(),
+                    "finished_at": _now_iso(),
+                },
+            )
+        elif not single_native or run_status in ("queued", "running", ""):
             _update_run_row(
                 client,
                 run_id,
@@ -1349,6 +1539,13 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         params = job.get("params") if isinstance(job.get("params"), dict) else {}
         jtype = str(job.get("type") or "")
         jch = str(job.get("channel") or "").strip().lower()
+        if final_job_status == "cancelled" or cancelled_remotely:
+            try:
+                client.table("ops_jobs").update({"finished_at": _now_iso()}).eq("id", job_id).eq("status", "cancelled").execute()
+            except Exception:
+                pass
+            _upsert_heartbeat(client, host, status="idle", active_job_id=None, busy_profiles=probe_busy_profiles())
+            return
         job_update: dict[str, Any] = {
             "status": final_job_status,
             "finished_at": _now_iso(),
@@ -1516,23 +1713,29 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 )
             )
             if prev_auto < 1 and not non_retryable and not (rr.get("status") == "ok" and rr.get("current_step") == "saved to Drive"):
-                pj = rr.get("progress_json") if isinstance(rr.get("progress_json"), dict) else {}
-                raw_slot = str(job.get("slot_key") or f"job_{job_id}")
-                base_slot = str(params.get("base_slot") or raw_slot.split("|autoretry|")[0])
-                updated_params = dict(params)
-                updated_params["auto_retry_pending"] = True
-                updated_params["auto_retry_count"] = prev_auto + 1
-                updated_params["base_slot"] = base_slot
-                # Only pin batch_id when the original job targeted a single batch;
-                # multi-batch Flex waves must re-scan --channel flex so an earlier failing batch isn't skipped.
-                if pj.get("batch_id") and not updated_params.get("batch_id") and jch != "flex":
-                    updated_params["batch_id"] = str(pj["batch_id"])
-                job_update["params"] = updated_params
-                print(
-                    f"[ops_worker:{host}] Process job #{job_id} ({jch}) failed cleanly; "
-                    f"armed 1x automatic retry in 90s.",
-                    flush=True,
-                )
+                upcoming_slot = _has_upcoming_scheduled_slot(client, jch, within_minutes=10)
+                if upcoming_slot:
+                    print(
+                        f"[ops_worker:{host}] Process job #{job_id} ({jch}) failed, "
+                        f"skipping auto-retry because scheduled slot {upcoming_slot} IST is due within 10m.",
+                        flush=True,
+                    )
+                else:
+                    pj = rr.get("progress_json") if isinstance(rr.get("progress_json"), dict) else {}
+                    raw_slot = str(job.get("slot_key") or f"job_{job_id}")
+                    base_slot = str(params.get("base_slot") or raw_slot.split("|autoretry|")[0])
+                    updated_params = dict(params)
+                    updated_params["auto_retry_pending"] = True
+                    updated_params["auto_retry_count"] = prev_auto + 1
+                    updated_params["base_slot"] = base_slot
+                    if pj.get("batch_id") and not updated_params.get("batch_id") and jch != "flex":
+                        updated_params["batch_id"] = str(pj["batch_id"])
+                    job_update["params"] = updated_params
+                    print(
+                        f"[ops_worker:{host}] Process job #{job_id} ({jch}) failed cleanly; "
+                        f"armed 1x automatic retry in 90s.",
+                        flush=True,
+                    )
 
         if final_job_status == "error" and str(job.get("source") or "") == "schedule" and last_rc != 2:
             err_blob_sched = f"{(locals().get('run_row') or {}).get('error_summary') or ''} {(locals().get('tail_str') or '')[-1000:]}"
@@ -1785,6 +1988,16 @@ def _try_insert_slot_job(client: Any, payload: dict[str, Any]) -> bool:
 
 def _planner_tick(client: Any, host: str) -> None:
     """Evaluate `ops_schedule` in IST and enqueue due slots, mark >45m missed slots, and schedule syncs."""
+    if not _is_network_reachable():
+        now_t = time.time()
+        if now_t - _YIELD_LOG_LAST.get("planner_net", 0.0) >= 30.0:
+            _YIELD_LOG_LAST["planner_net"] = now_t
+            print(
+                f"[planner:{host}] Outage gate open ({_NET_OK_CACHE.get('reason') or 'offline'}); "
+                "pausing slot/retry enqueue until OMS DNS/HTTPS returns.",
+                flush=True,
+            )
+        return
     if is_auto_paused(client):
         print(f"[planner:{host}] Automation paused (ops_auto_paused.json); skipping scheduled orders/sync.", flush=True)
         return
@@ -2155,6 +2368,15 @@ def _planner_tick(client: Any, host: str) -> None:
                 continue
             cleared_ep = {**ep, "auto_retry_pending": False}
             ech = str(ej.get("channel") or "flex").strip().lower()
+            upcoming_slot = _has_upcoming_scheduled_slot(client, ech, within_minutes=10)
+            if upcoming_slot and not ep.get("oms_outage_retry_idx"):
+                client.table("ops_jobs").update({"params": cleared_ep}).eq("id", ej["id"]).execute()
+                print(
+                    f"[planner:{host}] Skipping auto-retry for {ech} job #{ej['id']} "
+                    f"(scheduled slot {upcoming_slot} IST due within 10m).",
+                    flush=True,
+                )
+                continue
             max_age_sec = 7200.0 if ep.get("oms_outage_retry_idx") else 1800.0
             if age_sec > max_age_sec:
                 client.table("ops_jobs").update({"params": cleared_ep}).eq("id", ej["id"]).execute()
@@ -3014,10 +3236,28 @@ def _claim_next_job_for_lane(
         .execute()
     )
     rows = res.data or []
+    is_bg_lane = lane not in ("orders", "print")
+    orders_only = is_orders_only_mode(client) if is_bg_lane else False
+    yield_to_orders = _has_active_order_job(client) if (is_bg_lane and not orders_only) else False
     for cand in rows:
         if not isinstance(cand, dict):
             continue
         if classify_job_lane(cand) != lane:
+            continue
+        cand_ch = str(cand.get("channel") or "").strip().lower()
+        cand_type = str(cand.get("type") or "").strip().lower()
+        is_admin_fast = cand_type == "scan" and cand_ch in _ADMIN_FAST_PATH_CHANNELS
+        if is_bg_lane and not is_admin_fast and (orders_only or yield_to_orders):
+            now_t = time.time()
+            log_key = f"yield:{lane_host}"
+            if now_t - _YIELD_LOG_LAST.get(log_key, 0.0) >= 30.0:
+                _YIELD_LOG_LAST[log_key] = now_t
+                why = "Orders Only mode ON" if orders_only else "active pick/process order job"
+                with _LOG_LOCK:
+                    print(
+                        f"[ops_worker:{lane_host}] Yielding {cand_type}/{cand_ch or '-'} #{cand.get('id')} ({why}).",
+                        flush=True,
+                    )
             continue
         lease = try_acquire_job_locks(
             cand,
@@ -3127,6 +3367,7 @@ def run_lane_worker_loop(
     last_hb = 0.0
     last_reap = 0.0
     last_prune = 0.0
+    last_ghost_reconcile = 0.0
     try:
         while not _STOP_REQUESTED and not _RELOAD_REQUESTED:
             now_t = time.time()
@@ -3159,6 +3400,40 @@ def run_lane_worker_loop(
                 if pruned > 0:
                     with _LOG_LOCK:
                         print(f"[ops_worker:{lane_host}] Pruned {pruned} finished ops_runs row(s) >30d.", flush=True)
+
+            if norm_lane == "background" and not once and now_t - last_ghost_reconcile >= 900.0:
+                last_ghost_reconcile = now_t
+                if _is_network_reachable():
+                    try:
+                        from ghost_batch_reconciler import reconcile_ghost_batches
+
+                        gr = reconcile_ghost_batches(client)
+                        if gr.get("ghosts"):
+                            with _LOG_LOCK:
+                                print(
+                                    f"[ops_worker:{lane_host}] Ghost-batch reconciler: "
+                                    f"checked={gr['checked']} ghosts={len(gr['ghosts'])} "
+                                    f"enqueued={len(gr['enqueued'])} escalated={len(gr['escalated'])}",
+                                    flush=True,
+                                )
+                    except Exception as gr_exc:
+                        with _LOG_LOCK:
+                            print(f"[ops_worker:{lane_host}] ghost_batch_reconciler skipped ({gr_exc})", flush=True)
+
+            if not _is_network_reachable():
+                log_key = f"net:{lane_host}"
+                if now_t - _YIELD_LOG_LAST.get(log_key, 0.0) >= 30.0:
+                    _YIELD_LOG_LAST[log_key] = now_t
+                    with _LOG_LOCK:
+                        print(
+                            f"[ops_worker:{lane_host}] Outage gate open ({_NET_OK_CACHE.get('reason') or 'offline'}); "
+                            "holding lane until OMS DNS/HTTPS recovers.",
+                            flush=True,
+                        )
+                if once:
+                    break
+                time.sleep(max(2.0, effective_poll))
+                continue
 
             claimed_pair: tuple[dict[str, Any], TrafficLease] | None = None
             try:

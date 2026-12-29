@@ -16,7 +16,7 @@ interface OrdersJobHistoryProps {
   jobs: OpsJob[];
   runs: OpsRun[];
   onSelectRun: (run: OpsRun) => void;
-  onCancelJob?: (jobId: number) => void;
+  onCancelJob?: (jobId: number, restart?: boolean) => void;
   busyCancelId?: number | null;
 }
 
@@ -86,6 +86,35 @@ function renderJobStatusBadge(job: OpsJob) {
         </span>
       );
   }
+}
+
+function extractExactOmsBatchIds(job: OpsJob, run: OpsRun | undefined): string[] {
+  const out: string[] = [];
+  const push = (val: unknown) => {
+    const s = String(val ?? '').trim();
+    if (s && !out.includes(s)) out.push(s);
+  };
+  const prog = (run?.progress_json || {}) as Record<string, unknown>;
+  push(prog.batch_name);
+  if (Array.isArray(prog.batch_names)) {
+    for (const bn of prog.batch_names) push(bn);
+  }
+  if (Array.isArray(prog.oms_batch_ids)) {
+    for (const bn of prog.oms_batch_ids) push(bn);
+  }
+  if (Array.isArray(prog.pending_picklists)) {
+    for (const pl of prog.pending_picklists) {
+      if (pl && typeof pl === 'object') {
+        push((pl as Record<string, unknown>).picklist_id);
+      }
+    }
+  }
+  if (out.length === 0 && job.params && typeof job.params === 'object') {
+    const p = job.params as Record<string, unknown>;
+    push(p.batch_name);
+    if (p.batch_id) push(p.batch_id);
+  }
+  return out;
 }
 
 function summarizeRunResult(job: OpsJob, run: OpsRun | undefined): string {
@@ -277,6 +306,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
             {filteredJobs.map((job) => {
               const run = runByJobId.get(job.id);
               const ts = job.started_at || job.created_at;
+              const batchIds = extractExactOmsBatchIds(job, run);
               return (
                 <div
                   key={job.id}
@@ -297,6 +327,20 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                     </div>
                     {renderJobStatusBadge(job)}
                   </div>
+                  {batchIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[10.5px] font-semibold text-fg-muted">OMS Batch:</span>
+                      {batchIds.map((bid) => (
+                        <span
+                          key={bid}
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-subtle border border-line text-fg select-all"
+                        >
+                          {bid}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="text-[11px] text-fg-2 break-words">
                     {summarizeRunResult(job, run)}
                   </div>
@@ -304,6 +348,32 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                     <span>{job.requested_by || 'planner'} · {job.worker_host || 'unassigned'}</span>
                     <span className="font-mono-num">{formatDur(job.started_at || job.created_at, job.finished_at)}</span>
                   </div>
+                  {(job.status === 'queued' || job.status === 'running') && onCancelJob && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busyCancelId === job.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCancelJob(job.id, false);
+                        }}
+                        className="px-2.5 py-1 rounded border border-danger/35 bg-danger-soft text-[11px] font-semibold text-danger cursor-pointer disabled:opacity-50"
+                      >
+                        {busyCancelId === job.id ? 'Stopping...' : 'Cancel'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyCancelId === job.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCancelJob(job.id, true);
+                        }}
+                        className="px-2.5 py-1 rounded border border-warning/35 bg-warning-soft text-[11px] font-semibold text-warning cursor-pointer disabled:opacity-50"
+                      >
+                        Cancel &amp; Restart
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -317,6 +387,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                   <th className="py-2.5 pl-4 pr-2">Job / Time (IST)</th>
                   <th className="py-2.5 px-2">Source</th>
                   <th className="py-2.5 px-2">Channel · Type</th>
+                  <th className="py-2.5 px-2">OMS Batch ID</th>
                   <th className="py-2.5 px-2">Worker</th>
                   <th className="py-2.5 px-2">Status</th>
                   <th className="py-2.5 px-2 text-right">Duration</th>
@@ -327,6 +398,7 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                 {filteredJobs.map((job) => {
                   const run = runByJobId.get(job.id);
                   const ts = job.started_at || job.created_at;
+                  const batchIds = extractExactOmsBatchIds(job, run);
                   return (
                     <tr
                       key={job.id}
@@ -362,6 +434,23 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                           <span className="text-fg-muted font-normal">· {job.type}</span>
                         </span>
                       </td>
+                      <td className="py-2.5 px-2">
+                        {batchIds.length > 0 ? (
+                          <div className="flex flex-wrap gap-1 max-w-[230px]">
+                            {batchIds.map((bid) => (
+                              <span
+                                key={bid}
+                                onClick={(e) => e.stopPropagation()}
+                                className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-subtle border border-line text-fg select-all whitespace-nowrap"
+                              >
+                                {bid}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-fg-muted">—</span>
+                        )}
+                      </td>
                       <td className="py-2.5 px-2 whitespace-nowrap text-[11px] text-fg-2">
                         <span className="inline-flex items-center gap-1">
                           <Cpu className="w-3 h-3 text-fg-muted" />
@@ -376,26 +465,33 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate max-w-md">{summarizeRunResult(job, run)}</span>
                           <div className="flex items-center gap-2 shrink-0">
-                            {job.status === 'queued' && onCancelJob && (
-                              <button
-                                type="button"
-                                disabled={busyCancelId === job.id}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onCancelJob(job.id);
-                                }}
-                                className="px-2 py-0.5 rounded border border-danger/35 bg-danger-soft hover:bg-danger-soft text-[11px] font-semibold text-danger cursor-pointer disabled:opacity-50"
-                              >
-                                {busyCancelId === job.id ? 'Cancelling...' : 'Cancel'}
-                              </button>
-                            )}
-                            {job.status === 'running' && (
-                              <span
-                                title="Running jobs cannot be cancelled in Phase 1"
-                                className="text-[11px] text-fg-muted"
-                              >
-                                In progress
-                              </span>
+                            {(job.status === 'queued' || job.status === 'running') && onCancelJob && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busyCancelId === job.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onCancelJob(job.id, false);
+                                  }}
+                                  title={job.status === 'running' ? 'Stop this running job' : 'Cancel this queued job'}
+                                  className="px-2 py-0.5 rounded border border-danger/35 bg-danger-soft hover:opacity-90 text-[11px] font-semibold text-danger cursor-pointer disabled:opacity-50"
+                                >
+                                  {busyCancelId === job.id ? 'Stopping...' : 'Cancel'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyCancelId === job.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onCancelJob(job.id, true);
+                                  }}
+                                  title="Cancel this run and immediately queue a fresh restart"
+                                  className="px-2 py-0.5 rounded border border-warning/35 bg-warning-soft hover:opacity-90 text-[11px] font-semibold text-warning cursor-pointer disabled:opacity-50"
+                                >
+                                  Restart
+                                </button>
+                              </>
                             )}
                             {run && (
                               <span className="text-[11px] font-semibold text-accent-text underline">

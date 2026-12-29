@@ -209,7 +209,12 @@ class FileLock:
 
 
 class BrowserSlotGate:
-    """Global browser slot gate capping concurrent Chromium instances across the PC."""
+    """Global browser slot gate capping concurrent Chromium instances across the PC.
+
+    When `max_slots >= 2`, Slot 1 is reserved exclusively for the `orders` lane
+    (`pick`/`process`) and Slots 2..N serve background lanes (`sync`/`audit`/`ads`),
+    so background jobs can never starve live order processing.
+    """
 
     def __init__(self, max_slots: int | None = None, locks_dir: Path | None = None) -> None:
         self.max_slots = max(1, int(max_slots if max_slots is not None else get_max_concurrent_browsers()))
@@ -218,8 +223,21 @@ class BrowserSlotGate:
     def slot_path(self, slot_index: int) -> Path:
         return self.locks_dir / f"browser_slot_{slot_index}.lock"
 
-    def try_acquire(self, owner: str = "") -> tuple[int, FileLock] | None:
-        for idx in range(1, self.max_slots + 1):
+    def candidate_slots(self, lane: str = "") -> tuple[int, ...]:
+        """Return allowed slot indices for `lane`."""
+        norm_lane = str(lane or "").strip().lower()
+        if self.max_slots < 2:
+            return (1,)
+        if norm_lane == "orders":
+            # Orders get Slot 1 first (reserved), and may spill onto higher slots if free.
+            return tuple(range(1, self.max_slots + 1))
+        if norm_lane:
+            # Background lanes (sync/audit/ads/background) are restricted to Slots 2..N.
+            return tuple(range(2, self.max_slots + 1))
+        return tuple(range(1, self.max_slots + 1))
+
+    def try_acquire(self, owner: str = "", *, lane: str = "") -> tuple[int, FileLock] | None:
+        for idx in self.candidate_slots(lane):
             lk = FileLock(self.slot_path(idx), owner=owner)
             if lk.try_acquire():
                 return idx, lk
@@ -230,16 +248,18 @@ class BrowserSlotGate:
         timeout_sec: float = 180.0,
         owner: str = "",
         poll_sec: float = 0.25,
+        *,
+        lane: str = "",
     ) -> tuple[int, FileLock]:
         deadline = time.monotonic() + max(0.0, timeout_sec)
         while True:
-            got = self.try_acquire(owner=owner)
+            got = self.try_acquire(owner=owner, lane=lane)
             if got is not None:
                 return got
             if time.monotonic() >= deadline:
                 raise TimeoutError(
                     f"Timed out after {timeout_sec:.1f}s waiting for a browser slot "
-                    f"(MAX_CONCURRENT_BROWSERS={self.max_slots})"
+                    f"(MAX_CONCURRENT_BROWSERS={self.max_slots}, lane={lane or 'any'})"
                 )
             time.sleep(max(0.05, poll_sec))
 
@@ -360,7 +380,7 @@ def try_acquire_job_locks(
             acquired_portals.append(lk)
 
         gate = BrowserSlotGate(max_slots=max_browsers, locks_dir=ldir)
-        got = gate.try_acquire(owner=owner)
+        got = gate.try_acquire(owner=owner, lane=norm_lane)
         if got is None:
             return None
         browser_slot, browser_lock = got
@@ -418,7 +438,7 @@ def acquire_job_locks(
 
         rem = max(0.0, deadline - time.monotonic())
         gate = BrowserSlotGate(max_slots=max_browsers, locks_dir=ldir)
-        browser_slot, browser_lock = gate.acquire(timeout_sec=rem, owner=owner)
+        browser_slot, browser_lock = gate.acquire(timeout_sec=rem, owner=owner, lane=norm_lane)
 
         return TrafficLease(
             portals=portals,

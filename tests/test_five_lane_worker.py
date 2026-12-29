@@ -122,9 +122,9 @@ class TestTrafficControllerLocks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ldir = Path(tmp)
             l1 = tc.acquire_job_locks(
-                {"type": "sync", "channel": "amazon_sc"},
-                lane="sync",
-                owner="office-pc:sync",
+                {"type": "process", "channel": "flex"},
+                lane="orders",
+                owner="office-pc:orders",
                 wait_timeout_sec=0.3,
                 max_browsers=2,
                 locks_dir=ldir,
@@ -138,7 +138,7 @@ class TestTrafficControllerLocks(unittest.TestCase):
                 locks_dir=ldir,
             )
             try:
-                self.assertEqual(sorted([l1.browser_slot, l2.browser_slot]), [1, 2])
+                self.assertEqual([l1.browser_slot, l2.browser_slot], [1, 2])
                 # Third distinct portal (firstcry) MUST be blocked by 2-browser cap
                 with self.assertRaises(TimeoutError):
                     tc.acquire_job_locks(
@@ -150,8 +150,8 @@ class TestTrafficControllerLocks(unittest.TestCase):
                         locks_dir=ldir,
                     )
 
-                # Once slot 1 is released, third job can immediately acquire it
-                l1.release()
+                # Once background Slot 2 is released, another background job can acquire Slot 2
+                l2.release()
                 l3 = tc.acquire_job_locks(
                     {"type": "sync", "channel": "firstcry"},
                     lane="background",
@@ -161,7 +161,7 @@ class TestTrafficControllerLocks(unittest.TestCase):
                     locks_dir=ldir,
                 )
                 try:
-                    self.assertEqual(l3.browser_slot, 1)
+                    self.assertEqual(l3.browser_slot, 2)
                 finally:
                     l3.release()
             finally:
@@ -172,8 +172,8 @@ class TestTrafficControllerLocks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ldir = Path(tmp)
             l1 = tc.acquire_job_locks(
-                {"type": "sync", "channel": "amazon_sc"},
-                lane="sync",
+                {"type": "process", "channel": "flex"},
+                lane="orders",
                 wait_timeout_sec=0.3,
                 max_browsers=2,
                 locks_dir=ldir,
@@ -225,7 +225,7 @@ class TestTrafficControllerLocks(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             ldir = Path(tmp)
-            # Audit acquires only browser_slot_1 and leaves amazon/flipkart/oms free
+            # Audit acquires background browser_slot_2 and leaves Slot 1 reserved for orders + portals free
             audit_lease = tc.try_acquire_job_locks(
                 {"type": "scan", "channel": "portal_audit"},
                 lane="audit",
@@ -237,24 +237,24 @@ class TestTrafficControllerLocks(unittest.TestCase):
             assert audit_lease is not None
             try:
                 self.assertEqual(audit_lease.portals, ())
-                self.assertEqual(audit_lease.browser_slot, 1)
+                self.assertEqual(audit_lease.browser_slot, 2)
 
-                # While audit audits Flipkart, sync_amazon can acquire amazon.lock + browser_slot_2
+                # While audit holds Slot 2 (auditing Flipkart), orders can immediately grab reserved Slot 1 + amazon.lock
                 with tc.acquire_portal_lock("flipkart", owner="audit:fk", locks_dir=ldir):
-                    amz_lease = tc.try_acquire_job_locks(
-                        {"type": "sync", "channel": "amazon_sc"},
-                        lane="sync_amazon",
-                        owner="office-pc:sync_amazon",
+                    ord_lease = tc.try_acquire_job_locks(
+                        {"type": "process", "channel": "flex"},
+                        lane="orders",
+                        owner="office-pc:orders",
                         max_browsers=2,
                         locks_dir=ldir,
                     )
-                    self.assertIsNotNone(amz_lease)
-                    assert amz_lease is not None
+                    self.assertIsNotNone(ord_lease)
+                    assert ord_lease is not None
                     try:
-                        self.assertEqual(amz_lease.portals, ("amazon",))
-                        self.assertEqual(amz_lease.browser_slot, 2)
+                        self.assertEqual(ord_lease.portals, ("amazon", "oms"))
+                        self.assertEqual(ord_lease.browser_slot, 1)
                     finally:
-                        amz_lease.release()
+                        ord_lease.release()
             finally:
                 audit_lease.release()
 

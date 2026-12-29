@@ -1083,6 +1083,165 @@ def _get_notification_links(page: Page) -> list[dict[str, str]]:
     )
 
 
+BATCH_STATE_OBJECT_NAME = "oms_batch_state.json"
+S3_RETRY_DELAYS: tuple[int, ...] = (2, 5, 10, 20, 30)
+PER_BATCH_TIMEOUT_SEC = 300.0
+_BATCH_STATE_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def is_transient_download_error(exc_or_msg: Exception | str) -> bool:
+    """Return True for retryable DNS/TCP/S3/socket blips (ENOTFOUND, WinError 10054, TimeoutError, etc.)."""
+    msg = str(exc_or_msg or "").lower()
+    return any(
+        tok in msg
+        for tok in (
+            "enotfound",
+            "getaddrinfo",
+            "10054",
+            "forcibly closed",
+            "econnreset",
+            "econnaborted",
+            "etimedout",
+            "timeouterror",
+            "timeout",
+            "network_changed",
+            "connection reset",
+            "server disconnected",
+            "eof",
+        )
+    )
+
+
+def _retry_with_backoff(
+    fn: Any,
+    *,
+    delays: tuple[int, ...] = S3_RETRY_DELAYS,
+    label: str = "download",
+    sleep_fn: Any = time.sleep,
+) -> Any:
+    """Execute `fn()` with up to `len(delays)` attempts (exponential backoff on transient errors)."""
+    last_exc: Exception | None = None
+    total = len(delays)
+    for idx in range(total):
+        try:
+            return fn()
+        except Exception as exc:
+            last_exc = exc
+            if not is_transient_download_error(exc) or idx + 1 >= total:
+                raise
+            wait_s = delays[idx]
+            print(
+                f"[WARN] Transient {label} error on attempt {idx + 1}/{total} "
+                f"({str(exc)[:140]}); retrying in {wait_s}s...",
+                flush=True,
+            )
+            sleep_fn(wait_s)
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"{label} failed after {total} attempts")
+
+
+def _goto_queue_doc_download(page: Page, url: str, *, delays: tuple[int, ...] = S3_RETRY_DELAYS) -> None:
+    """Navigate to OMSGuru queueDocumentDownload URL with 5-attempt backoff."""
+    _retry_with_backoff(
+        lambda: page.goto(url, wait_until="domcontentloaded", timeout=35000),
+        delays=delays,
+        label="queueDocumentDownload",
+    )
+
+
+def load_batch_state(client: Any = None) -> dict[str, dict[str, Any]]:
+    """Load persisted per-batch phase state from `bot-sessions/oms_batch_state.json`."""
+    try:
+        from amazon_session_store import BUCKET_NAME, _get_supabase_client
+
+        sb = client or _get_supabase_client()
+        if sb is None:
+            return dict(_BATCH_STATE_CACHE)
+        raw = sb.storage.from_(BUCKET_NAME).download(BATCH_STATE_OBJECT_NAME)
+        data = json.loads(raw.decode("utf-8"))
+        if isinstance(data, dict):
+            _BATCH_STATE_CACHE.clear()
+            for k, v in data.items():
+                if isinstance(v, dict):
+                    _BATCH_STATE_CACHE[str(k)] = v
+    except Exception:
+        pass
+    return dict(_BATCH_STATE_CACHE)
+
+
+def save_batch_state(state: dict[str, dict[str, Any]], client: Any = None) -> None:
+    """Persist per-batch phase state to `bot-sessions/oms_batch_state.json` (trimmed to last 200 entries)."""
+    items = sorted(
+        state.items(),
+        key=lambda kv: str((kv[1] or {}).get("updated_at") or ""),
+        reverse=True,
+    )[:200]
+    trimmed = dict(items)
+    _BATCH_STATE_CACHE.clear()
+    _BATCH_STATE_CACHE.update(trimmed)
+    try:
+        from amazon_session_store import BUCKET_NAME, _get_supabase_client
+
+        sb = client or _get_supabase_client()
+        if sb is None:
+            return
+        sb.storage.from_(BUCKET_NAME).upload(
+            BATCH_STATE_OBJECT_NAME,
+            json.dumps(trimmed).encode("utf-8"),
+            {"content-type": "application/json", "x-upsert": "true"},
+        )
+    except Exception:
+        pass
+
+
+def get_batch_phase(batch_id: str, client: Any = None) -> str:
+    bid = str(batch_id or "").strip()
+    if not bid:
+        return ""
+    state = load_batch_state(client=client)
+    return str((state.get(bid) or {}).get("phase") or "").strip().lower()
+
+
+def set_batch_phase(
+    batch_id: str,
+    phase: str,
+    *,
+    batch_name: str = "",
+    channel: str = "",
+    client: Any = None,
+) -> None:
+    bid = str(batch_id or "").strip()
+    if not bid:
+        return
+    state = load_batch_state(client=client)
+    state[bid] = {
+        "phase": str(phase or "").strip().lower(),
+        "batch_name": batch_name or (state.get(bid) or {}).get("batch_name") or "",
+        "channel": channel or (state.get(bid) or {}).get("channel") or "",
+        "updated_at": now_ist().isoformat(),
+    }
+    save_batch_state(state, client=client)
+
+
+def _start_heartbeat_ticker(jr: Any, interval_sec: float = 30.0) -> tuple[Any, Any]:
+    """Start a daemon thread emitting `heartbeat(jr)` every `interval_sec` during multi-batch runs."""
+    import threading
+
+    stop_ev = threading.Event()
+
+    def _run() -> None:
+        while not stop_ev.wait(interval_sec):
+            try:
+                heartbeat(jr)
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_run, daemon=True, name="oms-hb-ticker")
+    t.start()
+    return stop_ev, t
+
+
 def _download_packing_docs(
     ctx: Any,
     page: Page,
@@ -1135,15 +1294,18 @@ def _download_packing_docs(
     resp = None
     body = b""
     last_dl_exc: Exception | None = None
-    for dl_attempt in range(1, 4):
+    total_attempts = len(S3_RETRY_DELAYS)
+    for dl_attempt in range(1, total_attempts + 1):
         try:
             resp = ctx.request.get(target_href, timeout=45000)
-            if resp.status in (502, 503, 504) and dl_attempt < 3:
+            if resp.status in (502, 503, 504) and dl_attempt < total_attempts:
+                wait_s = S3_RETRY_DELAYS[dl_attempt - 1]
                 print(
                     f"[WARN] Download HTTP {resp.status} for {target_href} "
-                    f"(attempt {dl_attempt}/3); retrying in {2 * dl_attempt}s..."
+                    f"(attempt {dl_attempt}/{total_attempts}); retrying in {wait_s}s...",
+                    flush=True,
                 )
-                time.sleep(2 * dl_attempt)
+                time.sleep(wait_s)
                 continue
             if not resp.ok:
                 raise RuntimeError(f"Download failed HTTP {resp.status} for {target_href}")
@@ -1151,31 +1313,18 @@ def _download_packing_docs(
             last_dl_exc = None
             break
         except Exception as exc:
-            msg = str(exc).lower()
-            transient = any(
-                tok in msg
-                for tok in (
-                    "econnreset",
-                    "econnaborted",
-                    "etimedout",
-                    "timeout",
-                    "network_changed",
-                    "connection reset",
-                    "server disconnected",
-                    "eof",
-                )
-            )
-            if not transient or dl_attempt >= 3:
+            if not is_transient_download_error(exc) or dl_attempt >= total_attempts:
                 raise
             last_dl_exc = exc
-            wait_s = 2 * dl_attempt
+            wait_s = S3_RETRY_DELAYS[dl_attempt - 1]
             print(
-                f"[WARN] Transient download error on attempt {dl_attempt}/3 "
-                f"({str(exc)[:140]}); retrying in {wait_s}s..."
+                f"[WARN] Transient download error on attempt {dl_attempt}/{total_attempts} "
+                f"({str(exc)[:140]}); retrying in {wait_s}s...",
+                flush=True,
             )
             time.sleep(wait_s)
     if resp is None or last_dl_exc is not None:
-        raise RuntimeError(f"Download failed after 3 attempts for {target_href}: {last_dl_exc}")
+        raise RuntimeError(f"Download failed after {total_attempts} attempts for {target_href}: {last_dl_exc}")
     cd = resp.headers.get("content-disposition", "") or ""
     m = re.search(r'filename="?([^";]+)"?', cd, re.I)
     raw_name = m.group(1).strip() if m else f"{batch_name}_packing_docs.pdf"
@@ -3108,18 +3257,18 @@ def _process_batch_id_impl(
                 packed_visible = page.locator("input.orders_cb_select").count()
                 if packed_visible == 0:
                     pre_stat = _read_batch_status(page, batch_id)
-                    if re.search(r"\bReady to ship\s*:\s*[1-9]", pre_stat, re.I) and not dry_run:
-                        post_status = pre_stat
+                    saved_phase = get_batch_phase(batch_id)
+                    if (saved_phase == "dispatched" or re.search(r"\bReady to ship\s*:\s*[1-9]", pre_stat, re.I)) and not dry_run:
+                        post_status = pre_stat or "Ready to ship : 1"
                         processed_orders = _extract_status_count(pre_stat, max(1, len(oms_shipment_ids)))
-                        print(f"Batch {batch_name} ({batch_id}) already Ready to ship ({pre_stat}); downloading docs...")
+                        print(f"Batch {batch_name} ({batch_id}) phase={saved_phase or 'ready'} ({pre_stat}); skipping dispatch and downloading docs...")
                         doc_lock = ProfileLock("omsguru_docs", timeout_sec=60.0)
                         doc_lock.acquire()
                         try:
                             prev_links = {x["href"] for x in _get_notification_links(page)}
-                            page.goto(
+                            _goto_queue_doc_download(
+                                page,
                                 f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/Ready to ship",
-                                wait_until="domcontentloaded",
-                                timeout=35000,
                             )
                             page.wait_for_timeout(1500)
                             saved_files = _download_packing_docs(
@@ -3133,6 +3282,8 @@ def _process_batch_id_impl(
                                 channel_keywords=[channel_label],
                                 sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
                             )
+                            if saved_files:
+                                set_batch_phase(batch_id, "docs_downloaded", batch_name=batch_name, channel=channel_label)
                             step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
                         finally:
                             doc_lock.release()
@@ -3177,9 +3328,10 @@ def _process_batch_id_impl(
                         )
                         processed_orders = _extract_status_count(post_status, packed_visible)
                         print("POST_DISPATCH_STATUS:", post_status)
+                        set_batch_phase(batch_id, "dispatched", batch_name=batch_name, channel=channel_label)
                         step(jr, "dispatched", {"ready": processed_orders, "packed": packed_visible})
                         doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
-                        page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
+                        _goto_queue_doc_download(page, f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}")
                         page.wait_for_timeout(1500)
                         saved_files = _download_packing_docs(
                             ctx,
@@ -3192,6 +3344,8 @@ def _process_batch_id_impl(
                             channel_keywords=[channel_label],
                             sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
                         )
+                        if saved_files:
+                            set_batch_phase(batch_id, "docs_downloaded", batch_name=batch_name, channel=channel_label)
                         step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
                         if not re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I):
                             refreshed_b = _read_batch_status(page, batch_id)
@@ -3253,13 +3407,14 @@ def _process_batch_id_impl(
                     print("POST_DISPATCH_STATUS:", post_status)
 
                     processed_orders = _extract_status_count(post_status, max(new_visible, len(oms_shipment_ids)))
+                    set_batch_phase(batch_id, "dispatched", batch_name=batch_name, channel=channel_label)
                     step(jr, "dispatched", {"ready": processed_orders, "packed": packed_orders})
                     if skipped_batch_orders:
                         post_status = f"{post_status} | Skipped {len(skipped_batch_orders)} bad: {', '.join(skipped_batch_orders[:3])}"
 
                     # 4) Queue bulk Packing Document download for the entire batch directly from OMSGuru batch view
                     doc_stage = "Ready to ship" if "ready to ship" in post_status.lower() else "Packed"
-                    page.goto(f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}", wait_until="domcontentloaded", timeout=35000)
+                    _goto_queue_doc_download(page, f"{OMS_BASE}/invoice_pack_logs/queueDocumentDownload/{batch_id}/{doc_stage}")
                     page.wait_for_timeout(2000)
 
                     try:
@@ -3283,6 +3438,8 @@ def _process_batch_id_impl(
                         channel_keywords=[channel_label],
                         sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
                     )
+                    if saved_files:
+                        set_batch_phase(batch_id, "docs_downloaded", batch_name=batch_name, channel=channel_label)
                     step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
                     if not re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I):
                         refreshed_b = _read_batch_status(page, batch_id)
@@ -3802,55 +3959,74 @@ def main() -> None:
                             consecutive_clean_zero = 0
                             outage_deferral: dict[str, Any] | None = None
                             completed_batch_ids: list[str] = []
-                            for idx, b in enumerate(batches):
-                                is_short_b = bool(re.search(r"\bShort\s+[1-9]\d*\b", str(b.get("summary") or ""), re.I))
-                                rc = process_batch_id(
-                                    b["batch_id"],
-                                    channel_label="Amazon Flex",
-                                    dry_run=args.dry_run,
-                                    run_tag=batch_run_tag,
-                                    target_date=effective_target_date,
-                                    shared_ctx=ctx,
-                                    shared_page=pg,
-                                    skip_final_scan=(idx < len(batches) - 1),
-                                    warehouse_verified=(idx > 0),
-                                )
-                                if rc == 0:
-                                    completed_batch_ids.append(str(b.get("batch_id") or ""))
-                                    consecutive_clean_zero = 0
-                                else:
-                                    worst_rc = max(worst_rc, rc)
-                                    overall_rc = max(overall_rc, rc)
-                                    if not is_short_b:
-                                        recheck_st = ""
-                                        try:
-                                            recheck_st = _read_batch_status(pg, str(b.get("batch_id") or ""))
-                                        except Exception:
+                            _hb_stop, _hb_thread = _start_heartbeat_ticker(jr_wait, interval_sec=30.0)
+                            try:
+                                for idx, b in enumerate(batches):
+                                    is_short_b = bool(re.search(r"\bShort\s+[1-9]\d*\b", str(b.get("summary") or ""), re.I))
+                                    _batch_start_ts = time.monotonic()
+                                    rc = process_batch_id(
+                                        b["batch_id"],
+                                        channel_label="Amazon Flex",
+                                        dry_run=args.dry_run,
+                                        run_tag=batch_run_tag,
+                                        target_date=effective_target_date,
+                                        shared_ctx=ctx,
+                                        shared_page=pg,
+                                        skip_final_scan=(idx < len(batches) - 1),
+                                        warehouse_verified=(idx > 0),
+                                    )
+                                    _batch_elapsed = time.monotonic() - _batch_start_ts
+                                    if _batch_elapsed > PER_BATCH_TIMEOUT_SEC:
+                                        print(
+                                            f"[PER_BATCH_TIMEOUT] Batch {b.get('batch_id')} took {_batch_elapsed:.0f}s "
+                                            f"(>{PER_BATCH_TIMEOUT_SEC:.0f}s cap); stopping wave so remaining batches can recover cleanly.",
+                                            flush=True,
+                                        )
+                                        if rc == 0:
+                                            completed_batch_ids.append(str(b.get("batch_id") or ""))
+                                        else:
+                                            worst_rc = max(worst_rc, 124)
+                                            overall_rc = max(overall_rc, 124)
+                                        break
+                                    if rc == 0:
+                                        completed_batch_ids.append(str(b.get("batch_id") or ""))
+                                        consecutive_clean_zero = 0
+                                    else:
+                                        worst_rc = max(worst_rc, rc)
+                                        overall_rc = max(overall_rc, rc)
+                                        if not is_short_b:
                                             recheck_st = ""
-                                        if re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", recheck_st, re.I):
-                                            print(
-                                                f"[OUTAGE_BREAKER] Fresh re-check shows batch {b.get('batch_id')} progressed ({recheck_st}); not counting as 0-move.",
-                                                flush=True,
-                                            )
-                                            resolve_attention(
-                                                channel="flex",
-                                                kinds=("missed_slot", "worker_error", "label_mismatch", "dispatch_pending", "pack_failed"),
-                                                batch_id=str(b.get("batch_id") or ""),
-                                                resolved_by="auto_reconciled",
-                                            )
-                                            consecutive_clean_zero = 0
-                                            continue
-                                        consecutive_clean_zero += 1
-                                        if consecutive_clean_zero >= 2:
-                                            outage_deferral = compute_outage_deferral(prepack_manifest, idx)
-                                            print(
-                                                f"[OUTAGE_BREAKER] 2 consecutive clean Flex batches moved 0 orders; "
-                                                f"deferring {len(outage_deferral['deferred_batches'])} batch(es) "
-                                                f"with offsets {outage_deferral['retry_offsets_min']}m.",
-                                                flush=True,
-                                            )
-                                            overall_rc = 3
-                                            break
+                                            try:
+                                                recheck_st = _read_batch_status(pg, str(b.get("batch_id") or ""))
+                                            except Exception:
+                                                recheck_st = ""
+                                            if re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", recheck_st, re.I):
+                                                print(
+                                                    f"[OUTAGE_BREAKER] Fresh re-check shows batch {b.get('batch_id')} progressed ({recheck_st}); not counting as 0-move.",
+                                                    flush=True,
+                                                )
+                                                resolve_attention(
+                                                    channel="flex",
+                                                    kinds=("missed_slot", "worker_error", "label_mismatch", "dispatch_pending", "pack_failed"),
+                                                    batch_id=str(b.get("batch_id") or ""),
+                                                    resolved_by="auto_reconciled",
+                                                )
+                                                consecutive_clean_zero = 0
+                                                continue
+                                            consecutive_clean_zero += 1
+                                            if consecutive_clean_zero >= 2:
+                                                outage_deferral = compute_outage_deferral(prepack_manifest, idx)
+                                                print(
+                                                    f"[OUTAGE_BREAKER] 2 consecutive clean Flex batches moved 0 orders; "
+                                                    f"deferring {len(outage_deferral['deferred_batches'])} batch(es) "
+                                                    f"with offsets {outage_deferral['retry_offsets_min']}m.",
+                                                    flush=True,
+                                                )
+                                                overall_rc = 3
+                                                break
+                            finally:
+                                _hb_stop.set()
+                                _hb_thread.join(timeout=2.0)
                             finish_prog: dict[str, Any] = {
                                 "batches": len(batches),
                                 "completed_batch_ids": completed_batch_ids,
@@ -3983,6 +4159,23 @@ def main() -> None:
             message=err_msg,
             dry_run=args.dry_run,
         )
+        try:
+            err_ch = ch_list[0] if ch_list else "oms"
+            err_bid = str(getattr(args, "batch_id", "") or "").strip()
+            record_attention(
+                "worker_error",
+                channel=err_ch,
+                batch_id=err_bid,
+                summary=(
+                    f"{err_lbl} crashed before saving PDFs"
+                    + (f" (batch {err_bid})" if err_bid else "")
+                    + f": {err_msg[:260]}"
+                ),
+                details={"batch_id": err_bid, "error": err_msg, "unhandled": True},
+                status="open",
+            )
+        except Exception:
+            pass
         try:
             from notify_ntfy import send_ntfy_card
 

@@ -222,6 +222,163 @@ def short_batch_code(batch_name: str, channel_code: str) -> str:
     return clean[-8:] if len(clean) > 8 else clean
 
 
+def build_short_to_full_batch_map(date_str: str | None = None, *, lookback_days: int = 5) -> dict[tuple[str, str], str]:
+    """Build {(channel_code, SHORT_CODE): full_oms_batch_id} from `_archive/raw_batches/_index.json`."""
+    d_base_str = (date_str or today_ist_str()).strip()
+    try:
+        d_base = datetime.strptime(d_base_str, "%Y-%m-%d").date()
+    except ValueError:
+        d_base = _now_ist().date()
+
+    mapping: dict[tuple[str, str], str] = {}
+
+    def _register(ch_raw: str, full_id: str) -> None:
+        fid = str(full_id or "").strip()
+        if not fid:
+            return
+        ch = channel_code_from_text(ch_raw) if ch_raw else ""
+        sc = short_batch_code(fid, ch).upper()
+        if not sc:
+            return
+        if ch:
+            mapping.setdefault((ch, sc), fid)
+        mapping.setdefault(("", sc), fid)
+        m_pl = re.fullmatch(r"P(\d{6,})", fid, re.I)
+        if m_pl:
+            sc6 = f"P{m_pl.group(1)[-6:]}".upper()
+            if ch:
+                mapping.setdefault((ch, sc6), fid)
+            mapping.setdefault(("", sc6), fid)
+
+    for offset in range(max(0, lookback_days) + 1):
+        d_cur = (d_base - timedelta(days=offset)).strftime("%Y-%m-%d")
+        raw_dir = DAILY_SLIPS_ROOT / d_cur / "_archive" / "raw_batches"
+        if not raw_dir.exists():
+            continue
+        idx_path = raw_dir / "_index.json"
+        if idx_path.is_file():
+            try:
+                data = json.loads(idx_path.read_text(encoding="utf-8"))
+                files_map = data.get("files") if isinstance(data, dict) else {}
+                if isinstance(files_map, dict):
+                    for info in files_map.values():
+                        if isinstance(info, dict):
+                            _register(str(info.get("channel") or ""), str(info.get("batch_id") or ""))
+            except Exception:
+                pass
+        try:
+            for p in raw_dir.iterdir():
+                if not p.is_file() or p.name.startswith("_"):
+                    continue
+                m = re.match(r"^([^_]+(?:_[^_]+)?)__([A-Za-z0-9-]+?)_(?:Shipping|Invoices|packinglist)", p.name, re.I)
+                if m:
+                    _register(m.group(1), m.group(2))
+        except Exception:
+            pass
+    return mapping
+
+
+def resolve_full_batch_ids(
+    raw_code: str,
+    channel_code: str = "",
+    date_str: str | None = None,
+    *,
+    batch_map: dict[tuple[str, str], str] | None = None,
+) -> list[str]:
+    """Resolve short or merged batch codes (e.g. `P7511`, `B29-B25-B23`) to exact full OMS batch IDs."""
+    s = str(raw_code or "").strip()
+    if not s:
+        return []
+    bmap = batch_map if batch_map is not None else build_short_to_full_batch_map(date_str)
+    ch = channel_code_from_text(channel_code) if channel_code else ""
+    if ch == "OTHER" and (channel_code or "").strip().upper() not in ("OTHER", ""):
+        ch = (channel_code or "").strip().upper()
+
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d+", s) or re.fullmatch(r"P\d{10,}", s, re.I):
+        return [s]
+
+    out: list[str] = []
+    for tok in (t.strip() for t in s.split("-") if t.strip()):
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d+", tok) or re.fullmatch(r"P\d{10,}", tok, re.I):
+            full = tok
+        else:
+            key_u = tok.upper()
+            full = (ch and bmap.get((ch, key_u))) or bmap.get(("", key_u)) or tok
+        if full not in out:
+            out.append(full)
+    return out
+
+
+def compute_sumatra_timeout(page_count: int) -> int:
+    """Dynamic SumatraPDF spool timeout: max(90, 30 + 4 * page_count)."""
+    return max(90, 30 + 4 * max(0, int(page_count or 0)))
+
+
+def chunk_pdf_for_spool(
+    pdf_path: Path,
+    *,
+    max_pages: int = 15,
+    chunk_size: int = 12,
+    out_dir: Path | None = None,
+) -> list[Path]:
+    """Split large PDFs (> max_pages) into chunk_size-page temp PDFs to prevent HP spooler timeouts."""
+    total = _pdf_page_count(pdf_path)
+    if total <= max_pages or total <= 0 or chunk_size <= 0:
+        return [pdf_path]
+    from pypdf import PdfReader, PdfWriter
+    import tempfile
+
+    reader = PdfReader(str(pdf_path))
+    target_dir = out_dir or Path(tempfile.mkdtemp(prefix="ehk_spool_chunk_"))
+    target_dir.mkdir(parents=True, exist_ok=True)
+    chunks: list[Path] = []
+    for idx, start in enumerate(range(0, len(reader.pages), chunk_size), start=1):
+        writer = PdfWriter()
+        for p_idx in range(start, min(start + chunk_size, len(reader.pages))):
+            writer.add_page(reader.pages[p_idx])
+        cpath = target_dir / f"{pdf_path.stem}_part{idx}.pdf"
+        with open(cpath, "wb") as fh:
+            writer.write(fh)
+        chunks.append(cpath)
+    return chunks
+
+
+def _has_active_spool_job(printer_name: str, doc_hint: str = "") -> bool:
+    """Return True if Windows Print Spooler (`Get-PrintJob`) still shows an active job on `printer_name`."""
+    if os.name != "nt" or not printer_name:
+        return False
+    safe_pr = str(printer_name).replace("'", "''")
+    ps = (
+        f"Get-PrintJob -PrinterName '{safe_pr}' -ErrorAction SilentlyContinue "
+        "| Select-Object -Property DocumentName,JobStatus | ConvertTo-Json -Compress"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            creationflags=_SUBPROC_NO_WINDOW,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return False
+        raw = json.loads(proc.stdout.strip())
+        jobs = [raw] if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+        hint_low = str(doc_hint or "").lower()
+        for j in jobs:
+            if not isinstance(j, dict):
+                continue
+            status_txt = str(j.get("JobStatus") or "").lower()
+            doc_txt = str(j.get("DocumentName") or "").lower()
+            if hint_low and hint_low in doc_txt:
+                return True
+            if any(tok in status_txt for tok in ("printing", "spooling", "paused", "sent")):
+                return True
+        return bool(jobs)
+    except Exception:
+        return False
+
+
 def format_clean_packet_name(
     channel_name: str,
     kind: str,
@@ -524,6 +681,12 @@ def scan_print_queue(date_str: str | None = None, *, include_printers: bool = Tr
             else:
                 g["extra_files"].append(p.name)
 
+    batch_map = build_short_to_full_batch_map(d)
+    for g in groups.values():
+        fids = resolve_full_batch_ids(g.get("code") or "", g.get("channel") or "", d, batch_map=batch_map)
+        g["full_batch_ids"] = fids
+        g["full_batch_id"] = ", ".join(fids)
+
     items = sorted(groups.values(), key=lambda x: (x["modified_at"], x["id"]), reverse=True)
     printed_count = sum(1 for _ in pr_dir.rglob("*.pdf")) if pr_dir.exists() else 0
     deleted_count = sum(1 for _ in del_dir.glob("*.pdf")) if del_dir.exists() else 0
@@ -583,6 +746,10 @@ def scan_print_queue(date_str: str | None = None, *, include_printers: bool = Tr
                 grp["large_mrp_count"] = pgs
             grp["size_bytes"] += int(pdf.stat().st_size)
             grp["modified_at"] = datetime.fromtimestamp(pdf.stat().st_mtime, tz=IST).isoformat()
+    for grp in printed_batches_map.values():
+        fids = resolve_full_batch_ids(grp.get("code") or "", grp.get("channel") or "", d, batch_map=batch_map)
+        grp["full_batch_ids"] = fids
+        grp["full_batch_id"] = ", ".join(fids)
     printed_batches = sorted(printed_batches_map.values(), key=lambda g: g.get("modified_at") or "", reverse=True)
     raw_batch_names = _load_raw_batch_names(d)
     for it in items:
@@ -1321,24 +1488,49 @@ def print_items_on_pc(
                     raise RuntimeError(f"Raw TSPL print failed for {sp.name} on {target_printer!r}: {exc}") from exc
             elif sumatra is not None:
                 psettings = _build_sumatra_settings(opts)
-                proc = subprocess.run(
-                    [
-                        str(sumatra),
-                        "-print-to",
-                        target_printer,
-                        "-print-settings",
-                        psettings,
-                        "-silent",
-                        str(sp),
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=120,
-                    check=False,
-                    creationflags=_SUBPROC_NO_WINDOW,
+                spool_files = (
+                    chunk_pdf_for_spool(sp, max_pages=15, chunk_size=12)
+                    if kind == "mrp_a5"
+                    else [sp]
                 )
-                if proc.returncode != 0:
-                    raise RuntimeError(f"SumatraPDF returned exit code {proc.returncode} for {sp.name}")
+                try:
+                    for chunk_p in spool_files:
+                        chunk_pages = _pdf_page_count(chunk_p)
+                        spool_timeout = compute_sumatra_timeout(chunk_pages)
+                        try:
+                            proc = subprocess.run(
+                                [
+                                    str(sumatra),
+                                    "-print-to",
+                                    target_printer,
+                                    "-print-settings",
+                                    psettings,
+                                    "-silent",
+                                    str(chunk_p),
+                                ],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                timeout=spool_timeout,
+                                check=False,
+                                creationflags=_SUBPROC_NO_WINDOW,
+                            )
+                            if proc.returncode != 0:
+                                raise RuntimeError(f"SumatraPDF returned exit code {proc.returncode} for {chunk_p.name}")
+                        except subprocess.TimeoutExpired as tex:
+                            if _has_active_spool_job(target_printer, chunk_p.stem):
+                                print(
+                                    f"[print_queue] SumatraPDF timed out ({spool_timeout}s) for {chunk_p.name}, "
+                                    f"but Get-PrintJob shows active spool job on {target_printer!r} — NOT retrying to avoid double-print.",
+                                    flush=True,
+                                )
+                            else:
+                                raise RuntimeError(
+                                    f"SumatraPDF timed out after {spool_timeout}s for {chunk_p.name} "
+                                    f"(no active spool job on {target_printer!r})"
+                                ) from tex
+                finally:
+                    if spool_files and spool_files[0] != sp:
+                        shutil.rmtree(spool_files[0].parent, ignore_errors=True)
             elif acrobat.exists():
                 for _ in range(copies):
                     subprocess.Popen(
@@ -2237,10 +2429,18 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         return audit_windows_print_events(date_str)
     if action == "merge":
         res = merge_print_items(date_str, files)
+        bmap = build_short_to_full_batch_map(date_str)
+        merge_batch_ids: list[str] = []
+        for fn in (res.get("moved_sources") or files):
+            meta = _parse_pdf_filename(Path(str(fn)).name)
+            for bid in resolve_full_batch_ids(meta.get("code") or "", meta.get("channel") or "", date_str, batch_map=bmap):
+                if bid not in merge_batch_ids:
+                    merge_batch_ids.append(bid)
         _append_print_log(date_str, {
             "action": "merge",
             "user": actor,
             "files": res.get("moved_sources") or files,
+            "batch_ids": merge_batch_ids,
             "output": [x for x in (res.get("labels_file"), res.get("invoices_file")) if x],
             "pages": int(res.get("labels_pages") or 0) + int(res.get("invoices_pages") or 0),
             "order_ids": [],
@@ -2248,12 +2448,18 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         return res
     if action == "mark_printed":
         tp_dir, _, _ = _get_day_dirs(date_str)
+        bmap = build_short_to_full_batch_map(date_str)
+        mp_batch_ids: list[str] = []
         oids: list[str] = []
         pgs = 0
         for fn in files:
             sp = _safe_resolve_pdf(tp_dir, fn)
             if sp is not None:
                 pgs += _pdf_page_count(sp)
+                meta = _parse_pdf_filename(sp.name)
+                for bid in resolve_full_batch_ids(meta.get("code") or "", meta.get("channel") or "", date_str, batch_map=bmap):
+                    if bid not in mp_batch_ids:
+                        mp_batch_ids.append(bid)
                 for oid in _extract_order_ids_from_pdf(sp):
                     if oid not in oids:
                         oids.append(oid)
@@ -2262,6 +2468,7 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             "action": "mark_printed",
             "user": actor,
             "files": res.get("moved") or files,
+            "batch_ids": mp_batch_ids,
             "pages": pgs,
             "order_ids": oids[:200],
         })
@@ -2541,6 +2748,7 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         }
     if action == "print":
         tp_dir, _, _ = _get_day_dirs(date_str)
+        bmap = build_short_to_full_batch_map(date_str)
         oids = []
         pgs = 0
         batch_ids: list[str] = []
@@ -2549,8 +2757,9 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             if sp is not None:
                 pgs += _pdf_page_count(sp)
                 meta = _parse_pdf_filename(sp.name)
-                if meta.get("code") and meta["code"] not in batch_ids:
-                    batch_ids.append(meta["code"])
+                for bid in resolve_full_batch_ids(meta.get("code") or "", meta.get("channel") or "", date_str, batch_map=bmap):
+                    if bid not in batch_ids:
+                        batch_ids.append(bid)
                 for oid in _extract_order_ids_from_pdf(sp):
                     if oid not in oids:
                         oids.append(oid)

@@ -437,6 +437,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [trackedJobId, setTrackedJobId] = useState<number | null>(null);
   const [busyCancelId, setBusyCancelId] = useState<number | null>(null);
   const [busyAttentionId, setBusyAttentionId] = useState<number | null>(null);
+  const [ordersOnly, setOrdersOnly] = useState<boolean>(false);
+  const [busyOrdersOnly, setBusyOrdersOnly] = useState<boolean>(false);
   const [selectedOpsRunId, setSelectedOpsRunId] = useState<number | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     null | { kind: 'activate_sf' } | { kind: 'activate_chain' } | { kind: 'process_ch'; channel: ChannelKey }
@@ -456,6 +458,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       });
       if (!resp.ok) return;
       const data = await resp.json();
+      if (typeof data?.ordersOnly === 'boolean') {
+        setOrdersOnly(data.ordersOnly);
+      }
       if (data?.config && revAtStart === configRevRef.current && saveInFlightRef.current === 0) {
         setConfig(data.config);
         setDirtySchedule(false);
@@ -952,6 +957,100 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       });
     } finally {
       setBusyAttentionId(null);
+    }
+  };
+
+  const handleToggleOrdersOnly = async () => {
+    if (!session?.access_token) return;
+    const nextVal = !ordersOnly;
+    setBusyOrdersOnly(true);
+    try {
+      const resp = await fetch('/api/order-actions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ action: 'set_orders_only', enabled: nextVal }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setActionBanner({
+          tone: 'err',
+          text: data?.error || `Failed toggling Orders Only mode (HTTP ${resp.status})`,
+        });
+      } else {
+        setOrdersOnly(Boolean(data?.ordersOnly));
+        setActionBanner({
+          tone: 'ok',
+          text: data?.message || (nextVal ? 'Orders Only ON.' : 'Orders Only OFF.'),
+        });
+      }
+    } catch (err: unknown) {
+      setActionBanner({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Network error.',
+      });
+    } finally {
+      setBusyOrdersOnly(false);
+    }
+  };
+
+  const handleCancelJob = async (jobId: number, restart = false) => {
+    if (!session?.access_token) return;
+    const msg = restart
+      ? `Cancel job #${jobId} right now (even if running) and immediately start a fresh run?`
+      : `Cancel job #${jobId} right now (even if running)?`;
+    if (!window.confirm(msg)) return;
+    setBusyCancelId(jobId);
+    try {
+      const resp = await fetch('/api/order-actions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ action: 'cancel_job', job_id: jobId, ...(restart ? { restart: true } : {}) }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setActionBanner({
+          tone: 'err',
+          text: data?.error || `Cancel failed (HTTP ${resp.status})`,
+        });
+      } else {
+        const nowIso = new Date().toISOString();
+        setActionBanner({
+          tone: 'ok',
+          text: data?.message || (restart ? `Cancelled job #${jobId} and queued restart.` : `Cancelled job #${jobId}.`),
+        });
+        setOpsJobs((prev) =>
+          prev.map((j) => (j.id === jobId ? { ...j, status: 'cancelled', finished_at: nowIso } : j))
+        );
+        setOpsRuns((prev) =>
+          prev.map((r) =>
+            r.job_id === jobId && (r.status === 'queued' || r.status === 'running')
+              ? { ...r, status: 'cancelled', current_step: 'cancelled by user', finished_at: nowIso }
+              : r
+          )
+        );
+        if (restart && typeof data?.restartedJobId === 'number') {
+          setActiveTrigger({
+            key: `restart_${data.restartedJobId}`,
+            label: `Restarted #${data.restartedJobId}`,
+            mode: 'queue',
+            jobId: data.restartedJobId,
+            startedAt: Date.now(),
+          });
+        }
+      }
+    } catch (err: unknown) {
+      setActionBanner({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Network error.',
+      });
+    } finally {
+      setBusyCancelId(null);
     }
   };
 
@@ -1800,6 +1899,28 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   >
                     Dry Run
                   </button>
+                  {liveInfo.activeJob && (
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        disabled={busyCancelId === liveInfo.activeJob.id}
+                        onClick={() => handleCancelJob(liveInfo.activeJob!.id, false)}
+                        title="Cancel this active run"
+                        className="min-h-[28px] px-1.5 py-0.5 rounded-lg border border-danger/35 bg-danger-soft hover:opacity-90 disabled:opacity-50 text-[11px] font-semibold text-danger cursor-pointer transition-colors touch-manipulation"
+                      >
+                        {busyCancelId === liveInfo.activeJob.id ? '...' : 'Cancel'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyCancelId === liveInfo.activeJob.id}
+                        onClick={() => handleCancelJob(liveInfo.activeJob!.id, true)}
+                        title="Cancel this run and immediately start again"
+                        className="min-h-[28px] px-1.5 py-0.5 rounded-lg border border-warning/35 bg-warning-soft hover:opacity-90 disabled:opacity-50 text-[11px] font-semibold text-warning cursor-pointer transition-colors touch-manipulation"
+                      >
+                        Restart
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -1848,6 +1969,26 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 {config.kpi_snapshot?.updated_at ? formatIstTime(config.kpi_snapshot.updated_at) : ''}
               </span>
             </div>
+            <button
+              type="button"
+              disabled={busyOrdersOnly || !canDispatch}
+              onClick={handleToggleOrdersOnly}
+              title="Pause background syncs, portal audits & ads so Orders and Print run immediately without waiting"
+              className={`w-full flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer disabled:opacity-50 transition-colors ${
+                ordersOnly
+                  ? 'border-warning/50 bg-warning-soft text-warning'
+                  : 'border-line bg-subtle text-fg-2 hover:bg-card'
+              }`}
+            >
+              <span>Orders Only Mode</span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                  ordersOnly ? 'bg-warning text-white' : 'bg-card border border-line text-fg-muted'
+                }`}
+              >
+                {busyOrdersOnly ? '...' : ordersOnly ? 'ON' : 'OFF'}
+              </span>
+            </button>
             {realtimeStatus !== 'SUBSCRIBED' && (
               <div className="text-[11px] text-warning bg-warning-soft border border-warning/35 rounded-md px-2 py-0.5 font-semibold">
                 Realtime: {realtimeStatus}
@@ -2161,6 +2302,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         latestLog={logs[0] || null}
         opsRuns={opsRuns}
         onSelectOpsRun={(r) => setSelectedOpsRunId(r.id)}
+        busyCancelId={busyCancelId}
+        onCancelJob={handleCancelJob}
         onRunSettled={() => {
           onRefreshLogs();
           loadConfig();
@@ -2201,30 +2344,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         runs={opsRuns}
         onSelectRun={(r) => setSelectedOpsRunId(r.id)}
         busyCancelId={busyCancelId}
-        onCancelJob={async (jobId) => {
-          if (!session?.access_token) return;
-          if (!window.confirm(`Cancel queued job #${jobId}?`)) return;
-          setBusyCancelId(jobId);
-          try {
-            const resp = await fetch('/api/order-actions', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${session.access_token}`,
-              },
-              body: JSON.stringify({ action: 'cancel_job', job_id: jobId }),
-            });
-            const data = await resp.json().catch(() => ({}));
-            if (!resp.ok) {
-              setActionBanner({ tone: 'err', text: data?.error || `Cancel failed (HTTP ${resp.status})` });
-            } else {
-              setActionBanner({ tone: 'ok', text: data?.message || `Cancelled job #${jobId}.` });
-              setOpsJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, status: 'cancelled' } : j)));
-            }
-          } finally {
-            setBusyCancelId(null);
-          }
-        }}
+        onCancelJob={handleCancelJob}
       />
 
       {/* CONFIRMATION SHEET / MODAL FOR LIVE PACK & PICKLIST ACTIVATION */}

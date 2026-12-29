@@ -68,6 +68,8 @@ interface LiveRunnerBannerProps {
   latestLog: AdsBudgetLog | null;
   opsRuns?: OpsRun[];
   onSelectOpsRun?: (run: OpsRun) => void;
+  onCancelJob?: (jobId: number, restart?: boolean) => void;
+  busyCancelId?: number | null;
   onRunSettled?: () => void;
   onClearTrigger?: () => void;
 }
@@ -87,6 +89,8 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
   latestLog,
   opsRuns: externalOpsRuns,
   onSelectOpsRun,
+  onCancelJob,
+  busyCancelId,
   onRunSettled,
   onClearTrigger,
 }) => {
@@ -500,9 +504,31 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                     Position {idx + 1} · waiting for free profile/worker
                   </span>
                 </div>
-                <span className="font-mono-num text-[11px] font-semibold text-warning">
-                  {formatElapsed(waitSec)}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono-num text-[11px] font-semibold text-warning">
+                    {formatElapsed(waitSec)}
+                  </span>
+                  {onCancelJob && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyCancelId === qjob.id}
+                        onClick={() => onCancelJob(qjob.id, false)}
+                        className="px-2 py-0.5 rounded border border-danger/35 bg-danger-soft hover:opacity-90 text-[11px] font-semibold text-danger cursor-pointer disabled:opacity-50"
+                      >
+                        {busyCancelId === qjob.id ? 'Stopping...' : 'Cancel'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyCancelId === qjob.id}
+                        onClick={() => onCancelJob(qjob.id, true)}
+                        className="px-2 py-0.5 rounded border border-warning/35 bg-card hover:opacity-90 text-[11px] font-semibold text-warning cursor-pointer disabled:opacity-50"
+                      >
+                        Restart
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -538,12 +564,60 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
                     <span className="font-mono-num text-[11px] font-bold">
                       {formatElapsed(elapsedSec)}
                     </span>
+                    {onCancelJob && orun.job_id !== null && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyCancelId === orun.job_id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCancelJob(orun.job_id as number, false);
+                          }}
+                          className="px-2 py-0.5 rounded border border-danger/35 bg-danger-soft hover:opacity-90 text-[11px] font-semibold text-danger cursor-pointer disabled:opacity-50"
+                        >
+                          {busyCancelId === orun.job_id ? 'Stopping...' : 'Cancel'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyCancelId === orun.job_id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCancelJob(orun.job_id as number, true);
+                          }}
+                          className="px-2 py-0.5 rounded border border-warning/35 bg-warning-soft hover:opacity-90 text-[11px] font-semibold text-warning cursor-pointer disabled:opacity-50"
+                        >
+                          Restart
+                        </button>
+                      </>
+                    )}
                     <span className="text-[11px] font-semibold underline text-accent-text">
                       Timeline ({stepsDone}) →
                     </span>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-accent-text">
+                  {typeof prog.batch_name === 'string' && prog.batch_name.trim() && (
+                    <span
+                      onClick={(e) => e.stopPropagation()}
+                      className="font-mono font-semibold px-1.5 py-0.5 rounded bg-card/80 border border-accent/35 text-fg select-all"
+                    >
+                      {prog.batch_name}
+                    </span>
+                  )}
+                  {Array.isArray(prog.pending_picklists) &&
+                    prog.pending_picklists.map((pl: Record<string, unknown>, idx: number) => {
+                      const pid = String(pl?.picklist_id || '').trim();
+                      if (!pid || pid === prog.batch_name) return null;
+                      return (
+                        <span
+                          key={`${pid}-${idx}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-mono font-semibold px-1.5 py-0.5 rounded bg-card/80 border border-accent/35 text-fg select-all"
+                        >
+                          {pid}
+                        </span>
+                      );
+                    })}
                   {typeof prog.ready === 'number' && <span>Ready: <b>{prog.ready}</b></span>}
                   {typeof prog.packed === 'number' && <span>Packed: <b>{prog.packed}</b></span>}
                   {typeof prog.new === 'number' && <span>New: <b>{prog.new}</b></span>}
