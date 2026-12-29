@@ -24,6 +24,7 @@ import type {
   OpsScheduleRow,
   OpsWorker,
 } from '../types';
+import { FULL_WORKER_LANES, OMS_ONLY_MODE, OMS_ONLY_WORKER_LANES } from '../config/features';
 import {
   fetchLastSyncOkByChannel,
   fetchLatestOrderSyncTime,
@@ -1727,65 +1728,67 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 </div>
 
                 {/* 2. Centered Portal Proof Thumbnail */}
-                <div className="relative rounded-lg border border-line bg-subtle overflow-hidden w-full">
-                  <div className="px-2 py-1 border-b border-line text-[11px] font-semibold text-fg-2 flex items-center justify-between gap-1">
-                    <span className="truncate">
-                      Portal Proof{proofTs ? ` · ${formatIstTime(proofTs)} IST` : ''}
-                    </span>
+                {!OMS_ONLY_MODE && (
+                  <div className="relative rounded-lg border border-line bg-subtle overflow-hidden w-full">
+                    <div className="px-2 py-1 border-b border-line text-[11px] font-semibold text-fg-2 flex items-center justify-between gap-1">
+                      <span className="truncate">
+                        Portal Proof{proofTs ? ` · ${formatIstTime(proofTs)} IST` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null || !canDispatch}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          callOrderApi(`portal_audit_${meta.key}`, {
+                            action: 'portal_audit',
+                            channels: [meta.key],
+                          });
+                        }}
+                        title={`Refresh ${meta.title} portal audit only`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line bg-card hover:bg-accent-soft text-[10px] font-semibold text-fg-2 hover:text-accent-text cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `portal_audit_${meta.key}` ? 'animate-spin' : ''}`} />
+                        Audit
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      disabled={busyAction !== null || !canDispatch}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        callOrderApi(`portal_audit_${meta.key}`, {
-                          action: 'portal_audit',
-                          channels: [meta.key],
-                        });
-                      }}
-                      title={`Refresh ${meta.title} portal audit only`}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line bg-card hover:bg-accent-soft text-[10px] font-semibold text-fg-2 hover:text-accent-text cursor-pointer disabled:opacity-50 shrink-0"
+                      disabled={!proofUrl}
+                      onClick={() =>
+                        proofUrl &&
+                        setProofModal({
+                          ch: meta.key,
+                          title: `${meta.title} · Portal Proof`,
+                          ts: proofTs,
+                          url: proofUrl,
+                        })
+                      }
+                      className="group w-full text-left hover:border-accent/50 transition-colors cursor-pointer disabled:cursor-default"
                     >
-                      <RefreshCw className={`w-2.5 h-2.5 ${busyAction === `portal_audit_${meta.key}` ? 'animate-spin' : ''}`} />
-                      Audit
+                      <div className="bg-card h-[84px] flex items-center justify-center overflow-hidden relative">
+                        {proofUrl ? (
+                          renderProofCrop(
+                            proofUrl,
+                            `${meta.title} portal proof`,
+                            PROOF_CROP_PRESETS[meta.key]
+                          )
+                        ) : (
+                          <span className="text-[11px] text-fg-muted px-2 text-center">
+                            No screenshot yet
+                          </span>
+                        )}
+                      </div>
+                      {proofUrl && (
+                        <div className="px-2 py-1 border-t border-line bg-subtle/80 flex items-center justify-end">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card border border-line text-[10px] font-semibold text-fg shadow-2xs group-hover:bg-accent group-hover:text-on-accent group-hover:border-accent transition-colors">
+                            <ZoomIn className="w-3 h-3" />
+                            View Full Proof
+                          </span>
+                        </div>
+                      )}
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={!proofUrl}
-                    onClick={() =>
-                      proofUrl &&
-                      setProofModal({
-                        ch: meta.key,
-                        title: `${meta.title} · Portal Proof`,
-                        ts: proofTs,
-                        url: proofUrl,
-                      })
-                    }
-                    className="group w-full text-left hover:border-accent/50 transition-colors cursor-pointer disabled:cursor-default"
-                  >
-                    <div className="bg-card h-[84px] flex items-center justify-center overflow-hidden relative">
-                      {proofUrl ? (
-                        renderProofCrop(
-                          proofUrl,
-                          `${meta.title} portal proof`,
-                          PROOF_CROP_PRESETS[meta.key]
-                        )
-                      ) : (
-                        <span className="text-[11px] text-fg-muted px-2 text-center">
-                          No screenshot yet
-                        </span>
-                      )}
-                    </div>
-                    {proofUrl && (
-                      <div className="px-2 py-1 border-t border-line bg-subtle/80 flex items-center justify-end">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-card border border-line text-[10px] font-semibold text-fg shadow-2xs group-hover:bg-accent group-hover:text-on-accent group-hover:border-accent transition-colors">
-                          <ZoomIn className="w-3 h-3" />
-                          View Full Proof
-                        </span>
-                      </div>
-                    )}
-                  </button>
-                </div>
+                )}
 
                 {/* 3. Today's Portal Truth */}
                 <div className="min-w-0 space-y-1.5">
@@ -2090,15 +2093,17 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           </div>
 
           <div className="pt-1.5 border-t border-line grid grid-cols-2 xl:grid-cols-1 gap-1">
-            <button
-              type="button"
-              disabled={busyAction !== null || !canDispatch}
-              onClick={() => callOrderApi('portal_audit', { action: 'portal_audit', channels: ['flex', 'df', 'flipkart', 'fc'] })}
-              className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-success-soft hover:bg-success-soft border border-success/35 text-[11px] font-semibold text-success cursor-pointer disabled:opacity-50 touch-manipulation"
-            >
-              <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'portal_audit' ? 'animate-spin' : ''}`} />
-              <span className="truncate">{busyAction === 'portal_audit' ? 'Auditing' : 'Audit Portals'}</span>
-            </button>
+            {!OMS_ONLY_MODE && (
+              <button
+                type="button"
+                disabled={busyAction !== null || !canDispatch}
+                onClick={() => callOrderApi('portal_audit', { action: 'portal_audit', channels: ['flex', 'df', 'flipkart', 'fc'] })}
+                className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-success-soft hover:bg-success-soft border border-success/35 text-[11px] font-semibold text-success cursor-pointer disabled:opacity-50 touch-manipulation"
+              >
+                <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'portal_audit' ? 'animate-spin' : ''}`} />
+                <span className="truncate">{busyAction === 'portal_audit' ? 'Auditing' : 'Audit Portals'}</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}
@@ -2188,12 +2193,13 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               type="button"
               disabled={busyAction !== null || !canDispatch}
               onClick={() => {
-                if (window.confirm('Restart all 8 worker lanes on office-pc now? (No UAC / PowerShell needed.)')) {
+                const count = (OMS_ONLY_MODE ? OMS_ONLY_WORKER_LANES : FULL_WORKER_LANES).length;
+                if (window.confirm(`Restart all ${count} worker lanes on office-pc now? (No UAC / PowerShell needed.)`)) {
                   callOrderApi('restart_workers', { action: 'restart_workers' });
                 }
               }}
               className="w-full min-h-[32px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-warning-soft hover:bg-warning-soft border border-warning/35 text-[11px] font-semibold text-warning cursor-pointer disabled:opacity-50 touch-manipulation"
-              title="Remote zero-UAC restart of all 8 lanes via restart_ops_worker_now.ps1"
+              title={`Remote zero-UAC restart of all ${(OMS_ONLY_MODE ? OMS_ONLY_WORKER_LANES : FULL_WORKER_LANES).length} lanes via restart_ops_worker_now.ps1`}
             >
               <RefreshCw className={`w-3 h-3 shrink-0 ${busyAction === 'restart_workers' ? 'animate-spin' : ''}`} />
               <span className="truncate">Restart Workers</span>
@@ -2201,16 +2207,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           </div>
 
           {(() => {
-            const laneNames = [
-              { id: 'print', label: 'print' },
-              { id: 'orders', label: 'orders' },
-              { id: 'audit', label: 'audit' },
-              { id: 'sync_amazon', label: 'sync amz' },
-              { id: 'sync_flipkart', label: 'sync fk' },
-              { id: 'sync_firstcry', label: 'sync fc' },
-              { id: 'sync_oms', label: 'sync oms' },
-              { id: 'background', label: 'background' },
-            ] as const;
+            const laneNames = OMS_ONLY_MODE ? OMS_ONLY_WORKER_LANES : FULL_WORKER_LANES;
             const laneRows = laneNames.map(({ id, label }) => {
               const wk = opsWorkers.find((w) => w.host.endsWith(`:${id}`));
               const hb = wk?.last_heartbeat_at ? new Date(wk.last_heartbeat_at).getTime() : 0;
@@ -2223,7 +2220,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
               <div className="pt-1.5 border-t border-line space-y-1">
                 <div className="flex items-center justify-between gap-1 px-0.5">
                   <div className="text-[10.5px] font-semibold text-fg-muted uppercase tracking-wide">
-                    Worker Lanes (8)
+                    Worker Lanes ({laneNames.length})
                   </div>
                   {(() => {
                     const ramWk = opsWorkers.find(
@@ -2642,7 +2639,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         </div>
       )}
 
-      {proofModal && (
+      {!OMS_ONLY_MODE && proofModal && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setProofModal(null)}

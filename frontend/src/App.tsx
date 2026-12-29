@@ -71,6 +71,7 @@ function mergeOrdersBySubId(prev: OmsOrder[], incoming: OmsOrder[], keepDays = 3
 }
 
 const SHOW_ACCOUNTING_CSV_TAB = import.meta.env.VITE_SHOW_ACCOUNTING_CSV === 'true';
+import { OMS_ONLY_MODE } from './config/features';
 import { OrdersPrintQueue } from './components/OrdersPrintQueue';
 import { isOrderProcessingLog } from './lib/logFilters';
 import { AmazonSessionModal, type PortalReloginTarget } from './components/AmazonSessionModal';
@@ -641,7 +642,7 @@ export function App() {
   }, [session, demoMode, fetchAccessAndProfits]);
 
   useEffect(() => {
-    if (demoMode || !session?.access_token) return;
+    if (OMS_ONLY_MODE || demoMode || !session?.access_token) return;
     let cancelled = false;
     const fetchPrintCount = async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -669,7 +670,7 @@ export function App() {
   }, [demoMode, session?.access_token]);
 
   useEffect(() => {
-    if (demoMode || !session?.access_token) return;
+    if (OMS_ONLY_MODE || demoMode || !session?.access_token) return;
     let cancelled = false;
     const fetchCptUrgent = async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -707,7 +708,7 @@ export function App() {
   }, [demoMode, session?.access_token]);
 
   useEffect(() => {
-    if (demoMode || !session?.access_token) return;
+    if (OMS_ONLY_MODE || demoMode || !session?.access_token) return;
     let cancelled = false;
     const fetchHeroSuppressed = async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -735,10 +736,18 @@ export function App() {
 
   const touchStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
   const visibleTabs = useMemo<DashboardTab[]>(() => {
-    const base: DashboardTab[] = ['sales', 'orders', 'cpt', 'print', 'ads', 'asin_health'];
+    const base: DashboardTab[] = OMS_ONLY_MODE
+      ? ['sales', 'orders', 'cpt', 'print']
+      : ['sales', 'orders', 'cpt', 'print', 'ads', 'asin_health'];
     if (SHOW_ACCOUNTING_CSV_TAB) base.splice(3, 0, 'accounting');
     return base;
   }, []);
+
+  useEffect(() => {
+    if (OMS_ONLY_MODE && (activeTab === 'ads' || activeTab === 'asin_health')) {
+      setActiveTab('sales');
+    }
+  }, [activeTab]);
 
   const handleMainTouchStart = useCallback((e: React.TouchEvent<HTMLElement>) => {
     if (e.touches.length !== 1) {
@@ -868,7 +877,7 @@ export function App() {
           </div>
         )}
 
-        {activeTab === 'sales' && (amazonSessionNeedsRefresh || omsSessionNeedsRefresh || activeWaitingLoginLog) && (
+        {activeTab === 'sales' && ((!OMS_ONLY_MODE && amazonSessionNeedsRefresh) || omsSessionNeedsRefresh || activeWaitingLoginLog) && (
           <div className="bg-warning-soft border border-warning/45 text-warning text-xs rounded-xl px-4 py-2 flex flex-wrap items-center justify-between gap-2">
             <span>
               {activeWaitingLoginLog
@@ -918,7 +927,7 @@ export function App() {
           <Suspense fallback={<div className="p-6 text-center text-xs text-fg-muted">Loading Accounting…</div>}>
             <AccountingCsvTab session={session} isDemoMode={demoMode} />
           </Suspense>
-        ) : activeTab === 'ads' ? (
+        ) : !OMS_ONLY_MODE && activeTab === 'ads' ? (
           <Suspense fallback={<div className="p-6 text-center text-xs text-fg-muted">Loading Ads Bot…</div>}>
             <AdsBudgetLogTab
               logs={onlyAdsLogs}
@@ -929,7 +938,7 @@ export function App() {
               onRefreshLogs={refreshAdsLogsOnly}
             />
           </Suspense>
-        ) : activeTab === 'asin_health' ? (
+        ) : !OMS_ONLY_MODE && activeTab === 'asin_health' ? (
           <Suspense fallback={<div className="p-6 text-center text-xs text-fg-muted">Loading ASIN Health…</div>}>
             <AsinHealthTab
               session={session}
