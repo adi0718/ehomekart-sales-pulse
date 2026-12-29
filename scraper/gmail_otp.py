@@ -72,6 +72,14 @@ def extract_otp_code(subject: str, body: str) -> str | None:
     )
     if m:
         return m.group(1)
+    # Also match "<OTP> is your Seller Hub login OTP"
+    m_before = re.search(
+        r"\b(\d{4,6})\b\s+is\s+your\s+.{0,40}\b(?:otp|verification\s+code|code)\b",
+        combined,
+        re.I,
+    )
+    if m_before:
+        return m_before.group(1)
     # Fallback: standalone 6-digit code in subject or body
     m6 = re.search(r"\b(\d{6})\b", subject)
     if m6:
@@ -103,14 +111,24 @@ def fetch_latest_otp(
     while time.time() < deadline:
         conn: imaplib.IMAP4_SSL | None = None
         try:
-            conn = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
+            conn = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT, timeout=15)
             conn.login(user, pwd)
-            conn.select("INBOX", readonly=True)
-            status, data = conn.search(None, "ALL")
-            if status == "OK" and data and data[0]:
-                ids = data[0].split()
-                # Check newest 15 emails first
-                for msg_id in reversed(ids[-15:]):
+            st_sel, sel_data = conn.select("INBOX", readonly=True)
+            ids: list[bytes] = []
+            if st_sel == "OK" and sel_data and sel_data[0]:
+                try:
+                    total_msgs = int(sel_data[0])
+                    start_seq = max(1, total_msgs - 24)
+                    ids = [str(n).encode("ascii") for n in range(start_seq, total_msgs + 1)]
+                except (TypeError, ValueError):
+                    ids = []
+            if not ids:
+                status, data = conn.search(None, "UNSEEN")
+                if status == "OK" and data and data[0]:
+                    ids = data[0].split()[-25:]
+            if ids:
+                # Check newest 25 emails first (avoid SEARCH ALL on 100k+ message inboxes)
+                for msg_id in reversed(ids):
                     st, msg_data = conn.fetch(msg_id, "(RFC822)")
                     if st != "OK" or not msg_data or not msg_data[0]:
                         continue
