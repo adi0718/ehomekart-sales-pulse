@@ -85,8 +85,6 @@ def classify_job_lane(job: dict[str, Any]) -> str:
 
     if jtype == "scan" and channel == "print_queue":
         return "print"
-    if jtype == "pick" and channel in ("sellerflex", "flex", "amazon_flex"):
-        return "flex_pick"
     if jtype in ("pick", "process"):
         if channel in ("df", "amazon_df", "flipkart", "fk", "firstcry", "fc"):
             return "orders_oms2"

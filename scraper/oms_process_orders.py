@@ -2440,26 +2440,31 @@ def _process_channel_orders_impl(
                         and re.search(r"\bPacked\s+[1-9]\d*", x["txt"])
                     ]
                     try:
-                        day_layout = ensure_day_layout(date_ist=day_str)
-                        raw_dir = day_layout["raw_batches"]
-                        idx_path = raw_dir / "_index.json"
+                        # Union target_date + today so post-18:00 rollover to tomorrow never
+                        # re-downloads already-printed today batches (e.g. B2/B6/B8/B11/B13).
                         fetched_batches: set[str] = set()
-                        if idx_path.exists():
-                            idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
-                            for meta in (idx_data.get("files") or {}).values():
-                                bid_val = str((meta or {}).get("batch_id") or "").strip()
-                                bname_val = str((meta or {}).get("batch_name") or "").strip()
-                                fetched_batches.update(batch_alias_tokens(bid_val, bname_val))
-                        # Also recognize already-emitted/printed short-code PDFs (e.g. FC_0927_Labels1_B10.pdf)
-                        for folder_key in ("to_print", "printed"):
-                            fdir = day_layout.get(folder_key)
-                            if not fdir or not Path(fdir).exists():
-                                continue
-                            for pdf_p in Path(fdir).glob("*.pdf"):
-                                for m_tok in re.findall(r"(?:^|[_-])(B\d+)(?:$|[_\-.])", pdf_p.stem, re.I):
-                                    fetched_batches.add(m_tok.lower())
-                                for m_id in re.findall(r"(?:^|[_-])(\d{7,10})(?:$|[_\-.])", pdf_p.stem):
-                                    fetched_batches.add(m_id.lower())
+                        today_iso = run_dt.strftime("%Y-%m-%d")
+                        check_dates = list(dict.fromkeys([day_str, today_iso]))
+                        for d_chk in check_dates:
+                            chk_layout = ensure_day_layout(date_ist=d_chk, create=False)
+                            raw_dir = chk_layout["raw_batches"]
+                            idx_path = raw_dir / "_index.json"
+                            if idx_path.exists():
+                                idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+                                for meta in (idx_data.get("files") or {}).values():
+                                    bid_val = str((meta or {}).get("batch_id") or "").strip()
+                                    bname_val = str((meta or {}).get("batch_name") or "").strip()
+                                    fetched_batches.update(batch_alias_tokens(bid_val, bname_val))
+                            # Also recognize already-emitted/printed short-code PDFs (e.g. FC_0927_Labels1_B10.pdf)
+                            for folder_key in ("to_print", "printed"):
+                                fdir = chk_layout.get(folder_key)
+                                if not fdir or not Path(fdir).exists():
+                                    continue
+                                for pdf_p in Path(fdir).glob("*.pdf"):
+                                    for m_tok in re.findall(r"(?:^|[_-])(B\d+)(?:$|[_\-.])", pdf_p.stem, re.I):
+                                        fetched_batches.add(m_tok.lower())
+                                    for m_id in re.findall(r"(?:^|[_-])(\d{7,10})(?:$|[_\-.])", pdf_p.stem):
+                                        fetched_batches.add(m_id.lower())
                         for x in packed_today:
                             if x["id"] in recover_ids:
                                 continue
