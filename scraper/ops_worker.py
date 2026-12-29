@@ -2103,6 +2103,41 @@ def is_oms_only_mode() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
+def _fmt_supa_err(exc: Exception) -> str:
+    s = str(exc)
+    if "<!DOCTYPE html>" in s or "<html" in s:
+        m = re.search(r"'code':\s*'(\d+)'", s)
+        code = m.group(1) if m else "5xx"
+        return f"HTTP {code} (Cloudflare/origin timeout HTML omitted)"
+    return s[:220]
+
+
+def _is_transient_supa_error(exc: Exception) -> bool:
+    s = str(exc).lower()
+    return any(
+        tok in s
+        for tok in (
+            "timed out",
+            "timeout",
+            "429",
+            "too_many_connections",
+            "520",
+            "521",
+            "522",
+            "524",
+            "525",
+            "544",
+            "502",
+            "503",
+            "connection reset",
+        )
+    )
+
+
+_SUPA_BACKOFF_STEPS = (5.0, 15.0, 30.0, 60.0)
+_SUPA_CLAIM_BACKOFF: dict[str, int] = {}
+
+
 def _planner_tick(client: Any, host: str) -> None:
     """Evaluate `ops_schedule` in IST and enqueue due slots, mark >45m missed slots, and schedule syncs."""
     if not _is_network_reachable():
@@ -2159,7 +2194,7 @@ def _planner_tick(client: Any, host: str) -> None:
             # Scheduled Flex: NO 15-min pre-pick lag. At the exact scheduled time, activate ->
             # direct savePicklist push (~2s) -> chain process/flex (~45s later) ONLY if activated > 0.
             if 0.0 <= diff_min <= 45.0:
-                if ch_key == "flex":
+                if ch_key == "flex" and not is_oms_only_mode():
                     pick_slot_key = f"{today_str}|flex_pick|{slot_norm}"
                     try:
                         inserted = _try_insert_slot_job(
@@ -2216,7 +2251,7 @@ def _planner_tick(client: Any, host: str) -> None:
                 # Guard against firing missed alerts for morning slots when enabling a channel mid-day
                 if upd_ist is not None and (slot_dt + timedelta(minutes=45)) < upd_ist:
                     continue
-                if ch_key == "flex":
+                if ch_key == "flex" and not is_oms_only_mode():
                     try:
                         ex = (
                             client.table("ops_jobs")
@@ -3264,6 +3299,7 @@ def run_print_sniper_loop(*, host: str, poll_sec: float = 1.5, once: bool = Fals
     sniper_host = host if host.endswith(":print") else f"{host}:print"
     print(f"[sniper_print:{sniper_host}] Started dedicated fast-path print lane (poll={poll_sec:.1f}s)", flush=True)
     last_hb = 0.0
+    supa_backoff_step = 0
     try:
         while not _STOP_REQUESTED:
             now_t = time.time()
@@ -3296,9 +3332,15 @@ def run_print_sniper_loop(*, host: str, poll_sec: float = 1.5, once: bool = Fals
                     )
                     if upd.data:
                         claimed = upd.data[0]
+                supa_backoff_step = 0
             except Exception as exc:
                 with _LOG_LOCK:
-                    print(f"[sniper_print:{sniper_host}] poll error ({exc})", flush=True)
+                    print(f"[sniper_print:{sniper_host}] poll error ({_fmt_supa_err(exc)})", flush=True)
+                if _is_transient_supa_error(exc) and not once:
+                    wait_s = _SUPA_BACKOFF_STEPS[min(supa_backoff_step, len(_SUPA_BACKOFF_STEPS) - 1)]
+                    supa_backoff_step += 1
+                    time.sleep(wait_s)
+                    continue
 
             if claimed is not None:
                 _execute_sniper_print_job(client, sniper_host, claimed)
@@ -3541,9 +3583,16 @@ def run_lane_worker_loop(
             claimed_pair: tuple[dict[str, Any], TrafficLease] | None = None
             try:
                 claimed_pair = _claim_next_job_for_lane(client, lane_host, norm_lane)
+                _SUPA_CLAIM_BACKOFF[lane_host] = 0
             except Exception as exc:
                 with _LOG_LOCK:
-                    print(f"[ops_worker:{lane_host}] claim error ({exc})", flush=True)
+                    print(f"[ops_worker:{lane_host}] claim error ({_fmt_supa_err(exc)})", flush=True)
+                if _is_transient_supa_error(exc) and not once:
+                    step = _SUPA_CLAIM_BACKOFF.get(lane_host, 0)
+                    wait_s = _SUPA_BACKOFF_STEPS[min(step, len(_SUPA_BACKOFF_STEPS) - 1)]
+                    _SUPA_CLAIM_BACKOFF[lane_host] = step + 1
+                    time.sleep(wait_s)
+                    continue
 
             if claimed_pair is not None:
                 claimed, lease = claimed_pair
