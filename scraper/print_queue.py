@@ -414,6 +414,57 @@ def _safe_resolve_pdf(base_dir: Path, filename: str) -> Path | None:
     return cand if cand.is_file() else None
 
 
+def _load_raw_batch_names(date_str: str) -> list[str]:
+    """Read known full batch/picklist names from today's and yesterday's raw_batches/_index.json."""
+    names: list[str] = []
+    seen: set[str] = set()
+    try:
+        cur_dt = datetime.strptime(date_str, "%Y-%m-%d")
+        days = [date_str, (cur_dt - timedelta(days=1)).strftime("%Y-%m-%d")]
+    except Exception:
+        days = [date_str]
+    for day in days:
+        idx_path = DAILY_SLIPS_ROOT / day / "_archive" / "raw_batches" / "_index.json"
+        if not idx_path.exists():
+            continue
+        try:
+            idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+            for meta in (idx_data.get("files") or {}).values():
+                for key in ("batch_name", "picklist_name", "batch_id"):
+                    val = str((meta or {}).get(key) or "").strip()
+                    if val and val not in seen:
+                        seen.add(val)
+                        names.append(val)
+        except Exception:
+            continue
+    return names
+
+
+def resolve_full_batch_name(code: str, date_str: str, raw_names: list[str] | None = None) -> str:
+    """Expand short packet codes (B12 -> 2026-12-29-12, P8022 -> P179...8022) for display."""
+    raw = str(code or "").strip()
+    if not raw:
+        return ""
+    known = raw_names or []
+    parts = [p.strip() for p in raw.split("-") if p.strip()]
+    expanded: list[str] = []
+    for tok in parts:
+        m_b = re.fullmatch(r"B(\d+)", tok, re.I)
+        if m_b:
+            num = m_b.group(1)
+            hit = next((n for n in known if re.fullmatch(rf"\d{{4}}-\d{{2}}-\d{{2}}-{num}", n)), "")
+            expanded.append(hit or f"{date_str}-{num}")
+            continue
+        m_p = re.fullmatch(r"P(\d{3,6})", tok, re.I)
+        if m_p:
+            suf = m_p.group(1)
+            hit = next((n for n in known if n.upper().startswith("P") and len(n) > len(tok) and n.endswith(suf)), "")
+            expanded.append(hit or tok)
+            continue
+        expanded.append(tok)
+    return " · ".join(expanded) if len(expanded) > 1 else (expanded[0] if expanded else raw)
+
+
 def scan_print_queue(date_str: str | None = None, *, include_printers: bool = True) -> dict[str, Any]:
     """Scan `TO_PRINT/` and `PRINTED/` for `date_str` and return a grouped UI manifest."""
     d = (date_str or today_ist_str()).strip()
@@ -533,6 +584,11 @@ def scan_print_queue(date_str: str | None = None, *, include_printers: bool = Tr
             grp["size_bytes"] += int(pdf.stat().st_size)
             grp["modified_at"] = datetime.fromtimestamp(pdf.stat().st_mtime, tz=IST).isoformat()
     printed_batches = sorted(printed_batches_map.values(), key=lambda g: g.get("modified_at") or "", reverse=True)
+    raw_batch_names = _load_raw_batch_names(d)
+    for it in items:
+        it["full_batch_name"] = resolve_full_batch_name(str(it.get("code") or ""), d, raw_batch_names)
+    for pb in printed_batches:
+        pb["full_batch_name"] = resolve_full_batch_name(str(pb.get("code") or ""), d, raw_batch_names)
 
     payload: dict[str, Any] = {
         "date": d,
