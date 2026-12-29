@@ -989,19 +989,38 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                 for c in stale_chs:
                     _GHOST_RESYNC_LAST_TS[c] = now_ep_rs
             if stale_chs and not skip_auto_resync:
+                defer_wait_sec = max(0, int(os.getenv("EHK_PORTAL_TRUTH_DEFER_SEC", "300")))
                 ts_rs = _now_iso()
                 with _LOG_LOCK:
                     print(
                         f"[ops_worker:{host}] portal_audit #{job_id}: stale OMS New=0 mismatch on {stale_chs}; "
-                        f"running 1x sync_oms.py and re-auditing",
+                        f"waiting {defer_wait_sec}s (5-min timer) before OMS Fetch New Orders + re-audit (no alert yet)",
                         flush=True,
                     )
+                if defer_wait_sec > 0:
+                    remaining_wait = defer_wait_sec
+                    while remaining_wait > 0:
+                        step_sleep = min(30, remaining_wait)
+                        mins_left = max(1, (remaining_wait + 59) // 60)
+                        if run_id is not None:
+                            _update_run_row(
+                                client,
+                                run_id,
+                                {
+                                    "current_step": f"waiting ~{mins_left}m before OMS fetch & re-audit ({','.join(stale_chs)})",
+                                    "heartbeat_at": _now_iso(),
+                                },
+                            )
+                        _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+                        time.sleep(step_sleep)
+                        remaining_wait -= step_sleep
+                ts_rs = _now_iso()
                 if run_id is not None:
                     _update_run_row(
                         client,
                         run_id,
                         {
-                            "current_step": f"resyncing OMS & retrying ({','.join(stale_chs)})",
+                            "current_step": f"fetching new OMS orders & re-auditing ({','.join(stale_chs)})",
                             "heartbeat_at": ts_rs,
                         },
                     )
@@ -1032,6 +1051,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                     defer_stale_oms_alert=False,
                 )
                 aud_res["auto_resynced_channels"] = stale_chs
+                aud_res["defer_wait_sec"] = defer_wait_sec
             # Immediately rebuild all_orders_cpt.json so CPT Channel Status reflects the fresh portal audit.
             try:
                 from sla_monitor import sync_all_orders_cpt_feed
