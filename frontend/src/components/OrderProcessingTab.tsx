@@ -1650,8 +1650,18 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 ? fc?.proof_updated_at || fc?.updated_at || portalAudit?.updated_at || ''
                 : '';
 
-            const truthCells: { label: string; value: number; alert?: boolean }[] =
-              meta.key === 'flex'
+            const truthCells: { label: string; value: number; alert?: boolean }[] = OMS_ONLY_MODE
+              ? (() => {
+                  const omsToday = snap.today ?? 0;
+                  const omsTomorrow = snap.tomorrow ?? 0;
+                  const omsAll = snap.total ?? omsToday + omsTomorrow + (snap.future ?? 0);
+                  return [
+                    { label: 'Today', value: omsToday, alert: omsToday > 0 },
+                    { label: 'Tomorrow', value: omsTomorrow, alert: omsTomorrow > 0 },
+                    { label: 'All', value: omsAll, alert: omsAll > 0 },
+                  ];
+                })()
+              : meta.key === 'flex'
                 ? [
                     { label: 'New', value: fl?.new_orders ?? 0, alert: (fl?.new_orders ?? 0) > 0 },
                     { label: 'Assigned', value: fl?.assigned_picklist ?? 0, alert: (fl?.assigned_picklist ?? 0) > 0 },
@@ -1697,7 +1707,11 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             return (
               <div
                 key={meta.key}
-                className={`rounded-xl border border-line bg-card px-3.5 py-3 shadow-2xs grid grid-cols-1 lg:grid-cols-[165px_230px_minmax(0,1.2fr)_minmax(0,0.95fr)_150px] gap-3 items-center min-w-0`}
+                className={`rounded-xl border border-line bg-card px-3.5 py-3 shadow-2xs grid grid-cols-1 ${
+                  OMS_ONLY_MODE
+                    ? 'lg:grid-cols-[165px_minmax(0,1.4fr)_minmax(0,1fr)_150px]'
+                    : 'lg:grid-cols-[165px_230px_minmax(0,1.2fr)_minmax(0,0.95fr)_150px]'
+                } gap-3 items-center min-w-0`}
               >
                 {/* 1. Channel Logo + Status Pill */}
                 <div className="flex flex-col items-start gap-2 min-w-0">
@@ -1790,10 +1804,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                   </div>
                 )}
 
-                {/* 3. Today's Portal Truth */}
+                {/* 3. OMS Counts / Today's Portal Truth */}
                 <div className="min-w-0 space-y-1.5">
                   <div className="text-[11px] font-bold text-fg-2">
-                    Today&apos;s Portal Truth
+                    {OMS_ONLY_MODE ? 'OMS Counts' : "Today's Portal Truth"}
                   </div>
                   <div
                     className={`grid gap-1.5 ${
@@ -1822,7 +1836,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                       </div>
                     ))}
                   </div>
-                  {meta.key === 'flex' && (
+                  {!OMS_ONLY_MODE && meta.key === 'flex' && (
                     <div className="text-[11px] font-mono-num text-fg-muted">
                       Today&apos;s Total: <b className="text-fg">{flexTotal}</b>
                     </div>
