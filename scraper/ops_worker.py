@@ -54,6 +54,7 @@ LANE_NAMES = (
     "print",
     "flex_pick",
     "orders",
+    "orders_oms2",
     "audit",
     "sync_amazon",
     "sync_flipkart",
@@ -67,6 +68,7 @@ LANE_POLL_SEC: dict[str, float] = {
     "print": 1.5,
     "flex_pick": 2.0,
     "orders": 2.0,
+    "orders_oms2": 2.0,
     "audit": 5.0,
     "sync_amazon": 5.0,
     "sync_flipkart": 5.0,
@@ -86,6 +88,8 @@ def classify_job_lane(job: dict[str, Any]) -> str:
     if jtype == "pick" and channel in ("sellerflex", "flex", "amazon_flex"):
         return "flex_pick"
     if jtype in ("pick", "process"):
+        if channel in ("df", "amazon_df", "flipkart", "fk", "firstcry", "fc"):
+            return "orders_oms2"
         return "orders"
     if jtype == "scan" and channel in ("portal_audit", "portal_canary", "platform_fallback"):
         return "audit"
