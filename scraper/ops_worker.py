@@ -1207,6 +1207,47 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                         },
                     )
                 _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
+                # 1) Click OMSGuru 'Fetch New Orders' per stale channel BEFORE running sync_oms + re-audit
+                try:
+                    import oms_process_orders as _opo
+                    from amazon_session_store import close_portal_context, open_portal_context
+                    from auto_relogin import try_auto_relogin
+                    from playwright.sync_api import sync_playwright as _spw
+
+                    for _sch in stale_chs:
+                        _cfg = _opo.OMSGURU_CHANNELS.get(_sch)
+                        if not _cfg:
+                            continue
+                        _oms_id = _opo._resolve_oms_identity(_sch)
+                        with _spw() as _pw:
+                            _br, _ctx, _src, _pdir = open_portal_context(
+                                _pw,
+                                profile_name=_oms_id["profile_name"],
+                                cloud_object_name=_oms_id["cloud_object_name"],
+                                env_keys=_oms_id["env_keys"],
+                                local_fallbacks=_oms_id["local_fallbacks"],
+                                tmp_out=_oms_id["tmp_out"],
+                                domain_filter="omsguru",
+                                headless=True,
+                            )
+                            try:
+                                _pg = _ctx.pages[0] if _ctx.pages else _ctx.new_page()
+                                _pg.goto(f"{_opo.OMS_BASE}/orders/newOrders", wait_until="domcontentloaded", timeout=30000)
+                                if "login" in _pg.url.lower() or _pg.locator("input[type='password']").count() > 0:
+                                    try_auto_relogin(_pg, _oms_id["relogin_portal"])
+                                _opo._trigger_fetch_new_orders(_pg, channel_id=_cfg["id"], wait_sec=10)
+                            finally:
+                                close_portal_context(
+                                    _br,
+                                    _ctx,
+                                    cloud_object_name=_oms_id["cloud_object_name"],
+                                    domain_filter="omsguru",
+                                    profile_dir=_pdir,
+                                    persist_cloud=False,
+                                )
+                except Exception as _fetch_exc:
+                    with _LOG_LOCK:
+                        print(f"[ops_worker:{host}] auto OMS Fetch New Orders skipped ({_fetch_exc})", flush=True)
                 try:
                     sync_proc = subprocess.run(
                         [sys.executable, str(SCRAPER_DIR / "sync_oms.py"), "--days", "1", "--scan-counts"],
