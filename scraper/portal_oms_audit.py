@@ -1478,6 +1478,17 @@ def _audit_sellerflex(p: Any, sb: Any = None, *, force_proof: bool = False) -> d
             pass
         body_txt = _safe_evaluate_with_nav_retry(pg, "() => (document.body?.innerText || '')")
         ok_flex, flex_reason = validate_portal_page("flex", pg.url, body_txt, has_flex_table=bool(slots))
+        if not ok_flex and flex_reason == "flex_missing_summary_table":
+            # One bounded reload fallback for slow Seller Flex SPA hydration before emitting audit_nav_error
+            try:
+                pg.reload(wait_until="domcontentloaded", timeout=30000)
+                if _wait_flex_ready(pg, timeout_ms=20000):
+                    pg.wait_for_timeout(1500)
+                    slots = _parse_flex_today_slots(pg)
+                body_txt = _safe_evaluate_with_nav_retry(pg, "() => (document.body?.innerText || '')")
+                ok_flex, flex_reason = validate_portal_page("flex", pg.url, body_txt, has_flex_table=bool(slots))
+            except Exception:
+                pass
         if not ok_flex:
             return _record_wrong_page(sb, "flex", pg, out, flex_reason)
         m_new = re.search(r"New\s+orders?\s*\n?\s*(\d+)", body_txt, re.I)

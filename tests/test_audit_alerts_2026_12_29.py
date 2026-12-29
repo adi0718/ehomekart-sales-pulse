@@ -48,6 +48,25 @@ class TestAuditAlertFixes20261229(unittest.TestCase):
         signin_url = "https://seller.flipkart.com/login"
         self.assertTrue(poa._is_signin_url(signin_url) or poa._is_fk_marketing_page(body_txt) or False)
 
+    def test_flex_missing_summary_table_emits_audit_nav_error(self) -> None:
+        pg = MagicMock()
+        pg.url = "https://sellerflex.amazon.in/pick"
+        out = {"status": "error", "unshipped_count": 1}
+        ok, reason = poa.validate_portal_page("flex", pg.url, "Shipout time\nActivate pick list", has_flex_table=False)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "flex_missing_summary_table")
+        with (
+            patch.object(poa, "_upload_debug_screenshot", return_value="portal_debug_flex.jpg"),
+            patch.object(poa, "record_attention") as mock_rec,
+            patch("notify_ntfy.send_ntfy_card"),
+        ):
+            res = poa._record_wrong_page(MagicMock(), "flex", pg, out, reason)
+        self.assertEqual(res["status"], "wrong_page")
+        self.assertIsNone(res["unshipped_count"])
+        mock_rec.assert_called_once()
+        self.assertEqual(mock_rec.call_args[0][0], "audit_nav_error")
+        self.assertEqual(mock_rec.call_args[1]["channel"], "flex")
+
 
 if __name__ == "__main__":
     unittest.main()

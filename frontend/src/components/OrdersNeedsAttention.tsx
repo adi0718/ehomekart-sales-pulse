@@ -27,6 +27,7 @@ const KIND_META: Record<string, { label: string; cls: string }> = {
   missed_slot: { label: 'Missed Slot', cls: 'bg-danger-soft text-danger border-danger/35' },
   label_mismatch: { label: 'Label Mismatch', cls: 'bg-danger-soft text-danger border-danger/35' },
   portal_oms_mismatch: { label: 'Portal Truth Mismatch', cls: 'bg-fuchsia-100 text-fuchsia-900 border-fuchsia-300' },
+  audit_nav_error: { label: 'Audit Nav Error', cls: 'bg-warning-soft text-warning border-warning/35' },
   dispatch_pending: { label: 'Dispatch Pending', cls: 'bg-warning-soft text-warning border-warning/35' },
   pack_failed: { label: 'Pack Failed', cls: 'bg-danger-soft text-danger border-danger/35' },
   worker_error: { label: 'Worker Timeout / Error', cls: 'bg-danger-soft text-danger border-danger/35' },
