@@ -1113,6 +1113,17 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         return
 
     if jtype_fast == "scan" and jch_fast == "portal_audit":
+        if is_oms_only_mode():
+            with _LOG_LOCK:
+                print(
+                    f"[ops_worker:{host}] portal_audit #{job_id}: paused (EHK_OMS_ONLY_MODE=1).",
+                    flush=True,
+                )
+            try:
+                client.table("ops_jobs").update({"status": "cancelled", "finished_at": _now_iso()}).eq("id", job_id).execute()
+            except Exception:
+                pass
+            return
         if not _is_network_reachable():
             with _LOG_LOCK:
                 print(
@@ -2086,6 +2097,12 @@ def _try_insert_slot_job(client: Any, payload: dict[str, Any]) -> bool:
         raise
 
 
+def is_oms_only_mode() -> bool:
+    """When True (default since 2026-12-30), pause all direct Amazon/Flipkart scraping & audits."""
+    raw = str(os.getenv("EHK_OMS_ONLY_MODE", "1")).strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
 def _planner_tick(client: Any, host: str) -> None:
     """Evaluate `ops_schedule` in IST and enqueue due slots, mark >45m missed slots, and schedule syncs."""
     if not _is_network_reachable():
@@ -2274,7 +2291,10 @@ def _planner_tick(client: Any, host: str) -> None:
         active_dispatch_exists = False
 
     now_utc = datetime.now(timezone.utc)
+    oms_only = is_oms_only_mode()
     for sync_ch, cadence_sec in _current_sync_cadences(now_ist_dt).items():
+        if oms_only and sync_ch != "oms":
+            continue
         if active_dispatch_exists and sync_ch in ("flipkart", "amazon_sc"):
             continue
         try:
@@ -2549,7 +2569,7 @@ def _planner_tick(client: Any, host: str) -> None:
         (14 * 60 + 45, "flex"),      # 14:45 IST (flex.lock)
         (15 * 60 + 45, "flex"),      # 15:45 IST (flex.lock)
     )
-    if not active_dispatch_exists:
+    if not active_dispatch_exists and not oms_only:
         try:
             now_min = now_ist_dt.hour * 60 + now_ist_dt.minute
             for target_m, ch in SNIPER_AUDIT_SCHEDULE:
@@ -2575,9 +2595,11 @@ def _planner_tick(client: Any, host: str) -> None:
             if "23505" not in str(exc):
                 print(f"[planner:{host}] sniper portal audit enqueue skipped ({exc})", flush=True)
 
-    # 7) Scheduled Amazon Ads: 00:01 IST reset + 30-min boost/portfolio (:17 and :47 IST, skipping 00:17)
+    # 7) Scheduled Amazon Ads: paused in OMS-only mode (EHK_OMS_ONLY_MODE=1)
     try:
-        if now_ist_dt.hour == 0 and 1 <= now_ist_dt.minute <= 45:
+        if oms_only:
+            pass
+        elif now_ist_dt.hour == 0 and 1 <= now_ist_dt.minute <= 45:
             ads_slot_key = f"ads|{today_str}|reset"
             inserted_ads = _try_insert_slot_job(
                 client,
@@ -2630,7 +2652,7 @@ def _planner_tick(client: Any, host: str) -> None:
 
     # 9) Lowest-priority rotating Amazon.in ASIN Health scan at 02:00 IST (02:00-03:59 window, NO ntfy)
     #    Mon/Wed/Fri: hero_1_50 (3 pins) | Tue/Thu/Sat: hero_51_100 (3 pins) | Sun: full (Pin-1 only)
-    if not active_dispatch_exists and (2 <= now_ist_dt.hour < 4):
+    if not active_dispatch_exists and not oms_only and (2 <= now_ist_dt.hour < 4):
         try:
             from asin_health_scan import should_enqueue_scheduled_asin_scan
 
@@ -2689,7 +2711,7 @@ def _planner_tick(client: Any, host: str) -> None:
             except Exception:
                 pass
 
-            due_cohort, due_slot = should_enqueue_scheduled_asin_scan(now_ist_dt, last_hero_date, last_full_date)
+            due_cohort, due_slot = (None, None) if oms_only else should_enqueue_scheduled_asin_scan(now_ist_dt, last_hero_date, last_full_date)
             if due_cohort and due_slot:
                 due_type = "full" if due_cohort == "full" else "hero"
                 ins_ah = _try_insert_slot_job(

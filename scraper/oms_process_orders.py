@@ -4223,7 +4223,10 @@ def main() -> None:
                         else ("df" if _ch_l in ("df", "amazon_df")
                         else ("fc" if _ch_l in ("fc", "firstcry") else "")))
                     )
-                    if _pa_ch:
+                    _oms_only_on = str(os.getenv("EHK_OMS_ONLY_MODE", "1")).strip().lower() not in ("0", "false", "no", "off")
+                    if _pa_ch and _oms_only_on:
+                        print(f"[POST_PROCESS_AUDIT] {_pa_ch} skipped (EHK_OMS_ONLY_MODE=1).", flush=True)
+                    elif _pa_ch:
                         try:
                             print(f"[POST_PROCESS_AUDIT] Updating audit screenshot for {_pa_ch} only...", flush=True)
                             from portal_oms_audit import run_portal_oms_audit
