@@ -1209,101 +1209,121 @@ def print_items_on_pc(
 
     printed: list[str] = []
     printed_paths: list[Path] = []
+    moved: list[str] = []
     used_printers: dict[str, str] = {}
     used_acrobat = False
+    hhmm = _now_ist().strftime("%H%M")
 
-    for fn in files:
-        sp = _safe_resolve_pdf(tp_dir, fn)
-        if sp is None:
-            continue
-        meta = _parse_pdf_filename(sp.name)
-        kind = meta["kind"]
-        if kind == "invoices":
-            target_printer = _pick_printer(eff_invoice_printer, "invoice")
-            opts = {**DEFAULT_INVOICE_SETTINGS, **(invoice_settings if isinstance(invoice_settings, dict) else {})}
-        elif kind == "mrp_a5":
-            target_printer = _pick_printer(eff_df_large_printer, "df_large_label")
-            opts = {**DEFAULT_DF_LARGE_LABEL_SETTINGS, **(df_large_label_settings if isinstance(df_large_label_settings, dict) else {})}
-        elif kind == "mrp_small":
-            target_printer = _pick_printer(eff_mrp_printer, "df_small_label")
-            opts = {**DEFAULT_DF_SMALL_LABEL_SETTINGS, **(df_small_label_settings if isinstance(df_small_label_settings, dict) else {})}
-        else:
-            target_printer = _pick_printer(eff_label_printer, "label")
-            opts = {**DEFAULT_LABEL_SETTINGS, **(label_settings if isinstance(label_settings, dict) else {})}
+    def _move_to_printed_now(src_path: Path) -> None:
+        if not auto_move_printed or not src_path.exists():
+            return
+        pr_dir.mkdir(parents=True, exist_ok=True)
+        dest = pr_dir / src_path.name
+        if dest.exists():
+            dest = pr_dir / f"{src_path.stem}_{hhmm}{src_path.suffix}"
+        shutil.move(str(src_path), str(dest))
+        moved.append(src_path.name)
 
-        try:
-            copies = max(1, min(20, int(opts.get("copies") or 1)))
-        except Exception:
-            copies = 1
+    try:
+        for fn in files:
+            sp = _safe_resolve_pdf(tp_dir, fn)
+            if sp is None:
+                continue
+            meta = _parse_pdf_filename(sp.name)
+            kind = meta["kind"]
+            if kind == "invoices":
+                target_printer = _pick_printer(eff_invoice_printer, "invoice")
+                opts = {**DEFAULT_INVOICE_SETTINGS, **(invoice_settings if isinstance(invoice_settings, dict) else {})}
+            elif kind == "mrp_a5":
+                target_printer = _pick_printer(eff_df_large_printer, "df_large_label")
+                opts = {**DEFAULT_DF_LARGE_LABEL_SETTINGS, **(df_large_label_settings if isinstance(df_large_label_settings, dict) else {})}
+            elif kind == "mrp_small":
+                target_printer = _pick_printer(eff_mrp_printer, "df_small_label")
+                opts = {**DEFAULT_DF_SMALL_LABEL_SETTINGS, **(df_small_label_settings if isinstance(df_small_label_settings, dict) else {})}
+            else:
+                target_printer = _pick_printer(eff_label_printer, "label")
+                opts = {**DEFAULT_LABEL_SETTINGS, **(label_settings if isinstance(label_settings, dict) else {})}
 
-        from tsc_tspl import print_pdf_small_mrp_tspl, should_use_raw_tspl
-
-        if should_use_raw_tspl(kind, target_printer):
             try:
-                tspl_res = print_pdf_small_mrp_tspl(sp, target_printer, copies=copies, doc_name="eHomeKart MRP")
-                print(
-                    f"[print_queue] RAW TSPL printed {sp.name} -> {target_printer!r} "
-                    f"pages={tspl_res['pages']} bytes={tspl_res['bytes']} dpi={tspl_res['dpi']} job={tspl_res['job_id']}",
-                    flush=True,
-                )
-            except Exception as exc:
-                print(f"[print_queue] RAW TSPL FAILED for {sp.name} -> {target_printer!r}: {exc}", flush=True)
-                raise RuntimeError(f"Raw TSPL print failed for {sp.name} on {target_printer!r}: {exc}") from exc
-        elif sumatra is not None:
-            psettings = _build_sumatra_settings(opts)
-            proc = subprocess.run(
-                [
-                    str(sumatra),
-                    "-print-to",
-                    target_printer,
-                    "-print-settings",
-                    psettings,
-                    "-silent",
-                    str(sp),
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=60,
-                check=False,
-                creationflags=_SUBPROC_NO_WINDOW,
-            )
-            if proc.returncode != 0:
-                raise RuntimeError(f"SumatraPDF returned exit code {proc.returncode} for {sp.name}")
-        elif acrobat.exists():
-            for _ in range(copies):
-                subprocess.Popen(
-                    [str(acrobat), "/N", "/T", str(sp), target_printer],
+                copies = max(1, min(20, int(opts.get("copies") or 1)))
+            except Exception:
+                copies = 1
+
+            from tsc_tspl import print_pdf_small_mrp_tspl, should_use_raw_tspl
+
+            spooled_with_acrobat = False
+            if should_use_raw_tspl(kind, target_printer):
+                try:
+                    tspl_res = print_pdf_small_mrp_tspl(sp, target_printer, copies=copies, doc_name="eHomeKart MRP")
+                    print(
+                        f"[print_queue] RAW TSPL printed {sp.name} -> {target_printer!r} "
+                        f"pages={tspl_res['pages']} bytes={tspl_res['bytes']} dpi={tspl_res['dpi']} job={tspl_res['job_id']}",
+                        flush=True,
+                    )
+                except Exception as exc:
+                    print(f"[print_queue] RAW TSPL FAILED for {sp.name} -> {target_printer!r}: {exc}", flush=True)
+                    raise RuntimeError(f"Raw TSPL print failed for {sp.name} on {target_printer!r}: {exc}") from exc
+            elif sumatra is not None:
+                psettings = _build_sumatra_settings(opts)
+                proc = subprocess.run(
+                    [
+                        str(sumatra),
+                        "-print-to",
+                        target_printer,
+                        "-print-settings",
+                        psettings,
+                        "-silent",
+                        str(sp),
+                    ],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    timeout=120,
+                    check=False,
                     creationflags=_SUBPROC_NO_WINDOW,
                 )
-            used_acrobat = True
-        else:
-            for _ in range(copies):
-                os.startfile(str(sp), "print")  # type: ignore[attr-defined]
-            used_acrobat = True
+                if proc.returncode != 0:
+                    raise RuntimeError(f"SumatraPDF returned exit code {proc.returncode} for {sp.name}")
+            elif acrobat.exists():
+                for _ in range(copies):
+                    subprocess.Popen(
+                        [str(acrobat), "/N", "/T", str(sp), target_printer],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=_SUBPROC_NO_WINDOW,
+                    )
+                used_acrobat = True
+                spooled_with_acrobat = True
+            else:
+                for _ in range(copies):
+                    os.startfile(str(sp), "print")  # type: ignore[attr-defined]
+                used_acrobat = True
+                spooled_with_acrobat = True
 
-        printed.append(sp.name)
-        printed_paths.append(sp)
-        used_printers[sp.name] = target_printer
-
-    moved: list[str] = []
-    if auto_move_printed and printed_paths:
-        # Give Acrobat / shell print handler time to read the PDFs before moving them out of TO_PRINT\
-        if used_acrobat:
-            time.sleep(8.0)
-        pr_dir.mkdir(parents=True, exist_ok=True)
-        hhmm = _now_ist().strftime("%H%M")
-        for sp in printed_paths:
-            if not sp.exists():
-                continue
-            dest = pr_dir / sp.name
-            if dest.exists():
-                dest = pr_dir / f"{sp.stem}_{hhmm}{sp.suffix}"
-            shutil.move(str(sp), str(dest))
-            moved.append(sp.name)
-
-    sync_print_queue_manifest(d, force=True)
+            printed.append(sp.name)
+            printed_paths.append(sp)
+            used_printers[sp.name] = target_printer
+            # CRITICAL: Move each completed file immediately so a later file timeout
+            # NEVER leaves already-printed files stuck in TO_PRINT\ (double-print risk!).
+            if not spooled_with_acrobat:
+                _move_to_printed_now(sp)
+    except Exception as exc:
+        if printed:
+            raise RuntimeError(
+                f"Partial print ({len(printed)} printed, moved={len(moved)}): {exc}"
+            ) from exc
+        raise
+    finally:
+        if auto_move_printed and used_acrobat and printed_paths:
+            remaining = [p for p in printed_paths if p.exists()]
+            if remaining:
+                time.sleep(8.0)
+                for sp in remaining:
+                    _move_to_printed_now(sp)
+        if printed or moved:
+            try:
+                sync_print_queue_manifest(d, force=True)
+            except Exception:
+                pass
     return {
         "action": "print",
         "date": d,
