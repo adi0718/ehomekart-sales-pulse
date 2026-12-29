@@ -2169,6 +2169,14 @@ export default async function handler(req, res) {
   }
 
   if (action === 'ads_run') {
+    const omsOnlyMode =
+      process.env.EHK_OMS_ONLY_MODE !== '0' && process.env.VITE_OMS_ONLY_MODE !== 'false';
+    if (omsOnlyMode) {
+      return res.status(403).json({
+        error: 'OMS_ONLY_MODE',
+        message: 'Amazon Ads automation is paused in OMS-only mode.',
+      });
+    }
     const mode = ['boost', 'portfolio', 'reset'].includes(body.mode) ? body.mode : 'boost';
     const isDry = Boolean(body.dry_run);
     if (!isDry && !auth.hasFullOpsAccess) {
