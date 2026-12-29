@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatIstTime, getIstDateStr } from '../lib/logFilters';
+import { supabase } from '../lib/supabase';
 import { readSwrCache, writeSwrCache } from '../lib/swrCache';
 
 export interface PrintLogEntry {
@@ -195,65 +196,125 @@ const OrdersPrintLogsInner: React.FC<OrdersPrintLogsProps> = ({ session }) => {
     return { query: orderLookup.trim(), labels, invoices, matchedEntries, matchedPrintIds };
   }, [orderLookup, logs]);
 
-  const load = useCallback(async (opts?: { offset?: number; append?: boolean }) => {
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const latestTsRef = useRef<string>(cachedInit?.logs?.[0]?.ts || '');
+  const lastManualRefreshRef = useRef<number>(0);
+
+  const load = useCallback(async (opts?: { offset?: number; append?: boolean; delta?: boolean; manual?: boolean }) => {
     if (!session?.access_token) return;
     const offset = opts?.offset ?? 0;
     const append = Boolean(opts?.append);
-    if (append) setLoadingMore(true);
-    try {
-      const resp = await fetch(
-        `/api/order-actions?print_logs=1&date=${encodeURIComponent(todayIst)}&limit=30&offset=${offset}`,
-        {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-          cache: 'no-store',
-        }
-      );
-      if (!resp.ok) return;
-      const data = await resp.json();
-      const nextLogs: PrintLogEntry[] = Array.isArray(data?.logs) ? data.logs : [];
-      if (append) {
-        setLogs((prev) => {
-          const seen = new Set(prev.map((x) => x.id));
-          return [...prev, ...nextLogs.filter((x) => !seen.has(x.id))];
-        });
-      } else if (Array.isArray(data?.logs)) {
-        setLogs(nextLogs);
-      }
-      if (typeof data?.hasMore === 'boolean') setHasMore(data.hasMore);
-      if (typeof data?.total === 'number') setTotalLogs(data.total);
-      if (Array.isArray(data?.queuedJobs)) setQueuedJobs(data.queuedJobs);
-      if (data?.audit) setAudit(data.audit);
-      if (data?.printSchedule) {
-        setSched(data.printSchedule);
-        if (Array.isArray(data.printSchedule.times)) {
-          setTimesText(data.printSchedule.times.join(', '));
-        }
-      }
-      if (!append) {
-        writeSwrCache(swrKey, {
-          logs: nextLogs,
-          audit: data?.audit || null,
-          printSchedule: data?.printSchedule,
-          hasMore: Boolean(data?.hasMore),
-          total: Number(data?.total || nextLogs.length),
-        });
-      }
-    } catch {
-      // ignore transient poll error
-    } finally {
-      if (append) setLoadingMore(false);
+    const useDelta = Boolean(opts?.delta) && !append && offset === 0 && Boolean(latestTsRef.current);
+    if (opts?.manual) {
+      const now = Date.now();
+      if (now - lastManualRefreshRef.current < 2500) return;
+      lastManualRefreshRef.current = now;
     }
+    if (!append && inFlightRef.current) {
+      return inFlightRef.current;
+    }
+    if (append) setLoadingMore(true);
+    const run = (async () => {
+      try {
+        const sincePart = useDelta ? `&since=${encodeURIComponent(latestTsRef.current)}` : '';
+        const resp = await fetch(
+          `/api/order-actions?print_logs=1&date=${encodeURIComponent(todayIst)}&limit=30&offset=${offset}${sincePart}`,
+          {
+            headers: { Authorization: `Bearer ${session.access_token}` },
+            cache: 'no-store',
+          }
+        );
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const nextLogs: PrintLogEntry[] = Array.isArray(data?.logs) ? data.logs : [];
+        const isDelta = Boolean(data?.isDelta) && useDelta;
+        let mergedForCache: PrintLogEntry[] | null = null;
+        if (append) {
+          setLogs((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            return [...prev, ...nextLogs.filter((x) => !seen.has(x.id))];
+          });
+        } else if (isDelta) {
+          if (nextLogs.length > 0) {
+            setLogs((prev) => {
+              const seen = new Set(prev.map((x) => x.id));
+              const fresh = nextLogs.filter((x) => !seen.has(x.id));
+              mergedForCache = fresh.length ? [...fresh, ...prev] : prev;
+              return mergedForCache;
+            });
+          }
+        } else if (Array.isArray(data?.logs)) {
+          mergedForCache = nextLogs;
+          setLogs(nextLogs);
+        }
+        if (typeof data?.latestTs === 'string' && data.latestTs) {
+          latestTsRef.current = data.latestTs;
+        } else if (nextLogs.length > 0 && nextLogs[0]?.ts && !append) {
+          latestTsRef.current = nextLogs[0].ts;
+        }
+        if (typeof data?.hasMore === 'boolean') setHasMore(data.hasMore);
+        if (typeof data?.total === 'number') setTotalLogs(data.total);
+        if (Array.isArray(data?.queuedJobs)) setQueuedJobs(data.queuedJobs);
+        if (data?.audit) setAudit(data.audit);
+        if (data?.printSchedule) {
+          setSched(data.printSchedule);
+          if (Array.isArray(data.printSchedule.times)) {
+            setTimesText(data.printSchedule.times.join(', '));
+          }
+        }
+        if (!append && mergedForCache) {
+          writeSwrCache(swrKey, {
+            logs: mergedForCache,
+            audit: data?.audit || null,
+            printSchedule: data?.printSchedule,
+            hasMore: Boolean(data?.hasMore),
+            total: Number(data?.total || mergedForCache.length),
+          });
+        }
+      } catch {
+        // ignore transient poll error
+      } finally {
+        if (append) setLoadingMore(false);
+        if (!append) inFlightRef.current = null;
+      }
+    })();
+    if (!append) inFlightRef.current = run;
+    return run;
   }, [session?.access_token, todayIst, swrKey]);
 
   useEffect(() => {
-    if (open) load();
+    if (open) load({ delta: Boolean(latestTsRef.current) });
   }, [open, load]);
+
+  useEffect(() => {
+    if (!open || !supabase) return;
+    let sub: ReturnType<typeof supabase.channel> | null = null;
+    try {
+      sub = supabase
+        .channel(`print_logs_jobs_${todayIst}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'ops_jobs', filter: 'channel=eq.print_queue' },
+          () => {
+            load({ delta: true });
+          }
+        )
+        .subscribe();
+    } catch {
+      // graceful fallback to polling when Realtime is unavailable
+    }
+    return () => {
+      if (sub && supabase) {
+        supabase.removeChannel(sub);
+      }
+    };
+  }, [open, todayIst, load]);
 
   useEffect(() => {
     if (!open || queuedJobs.length === 0) return;
     const t = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      load();
+      load({ delta: true });
     }, 5000);
     return () => window.clearInterval(t);
   }, [open, queuedJobs.length, load]);

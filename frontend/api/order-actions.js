@@ -668,6 +668,9 @@ export default async function handler(req, res) {
       const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(300, Math.floor(rawLimit)) : 30;
       const rawOffset = Number(req.query?.offset ?? 0);
       const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+      const sinceRaw = String(req.query?.since || '').trim();
+      const sinceMs = sinceRaw ? Date.parse(sinceRaw) : NaN;
+      const hasSince = Number.isFinite(sinceMs) && offset === 0;
 
       // Parallelize all Storage & queued-job reads instead of a 5-step sequential waterfall.
       const [dayLogs, dayAudit, printSchedule, queuedRes] = await Promise.all([
@@ -685,8 +688,19 @@ export default async function handler(req, res) {
       ]);
       const allLogs = Array.isArray(dayLogs) ? dayLogs : Array.isArray(fallbackLogs) ? fallbackLogs : [];
       const total = allLogs.length;
-      const logs = allLogs.slice(offset, offset + limit);
-      const hasMore = offset + logs.length < total;
+      const latestTs = allLogs.length > 0 ? String(allLogs[0]?.ts || '') : '';
+      let logs;
+      let hasMore;
+      if (hasSince) {
+        logs = allLogs.filter((entry) => {
+          const t = Date.parse(String(entry?.ts || ''));
+          return Number.isFinite(t) && t > sinceMs;
+        }).slice(0, limit);
+        hasMore = total > limit;
+      } else {
+        logs = allLogs.slice(offset, offset + limit);
+        hasMore = offset + logs.length < total;
+      }
       const audit = dayAudit || fallbackAudit || null;
       let queuedJobs = [];
       if (queuedRes && queuedRes.ok) {
@@ -700,6 +714,8 @@ export default async function handler(req, res) {
         offset,
         limit,
         hasMore,
+        isDelta: hasSince,
+        latestTs,
         audit,
         printSchedule: printSchedule || {
           enabled: true,

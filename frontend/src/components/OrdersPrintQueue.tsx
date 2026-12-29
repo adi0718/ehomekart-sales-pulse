@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChannelLogo } from './ChannelLogo';
 import type { Session } from '@supabase/supabase-js';
 import {
@@ -15,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { formatIstTime, getIstDateStr } from '../lib/logFilters';
+import { supabase } from '../lib/supabase';
 import { readSwrCache, writeSwrCache } from '../lib/swrCache';
 
 export interface PrintQueueFailedOrder {
@@ -348,88 +349,97 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
     [session?.access_token]
   );
 
+  const inFlightManifestRef = useRef<Promise<void> | null>(null);
+  const lastManualScanRef = useRef<number>(0);
+
   const loadManifest = useCallback(async () => {
     if (!session?.access_token) return;
+    if (inFlightManifestRef.current) return inFlightManifestRef.current;
     setLoading(true);
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => ctrl.abort(), 12000);
-    try {
-      const resp = await fetch(
-        `/api/order-actions?print_queue=1&date=${encodeURIComponent(dateStr)}`,
-        {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-          cache: 'no-store',
-          signal: ctrl.signal,
+    const run = (async () => {
+      try {
+        const resp = await fetch(
+          `/api/order-actions?print_queue=1&date=${encodeURIComponent(dateStr)}`,
+          {
+            headers: { Authorization: `Bearer ${session.access_token}` },
+            cache: 'no-store',
+            signal: ctrl.signal,
+          }
+        );
+        if (resp.status === 504) {
+          setToast({ kind: 'err', text: 'Supabase DB timing out (504) — retrying automatically.' });
+          return;
         }
-      );
-      if (resp.status === 504) {
-        setToast({ kind: 'err', text: 'Supabase DB timing out (504) — retrying automatically.' });
-        return;
-      }
-      if (!resp.ok) return;
-      const data = await resp.json();
-      const m = (data?.manifest || null) as PrintQueueManifest | null;
-      if (Array.isArray(data?.failedOrders)) setFailedOrders(data.failedOrders);
-      setManifest(m);
-      writeSwrCache(`print_manifest_${dateStr}`, {
-        manifest: m,
-        failedOrders: Array.isArray(data?.failedOrders) ? data.failedOrders : [],
-        tomorrowItemCount: typeof data?.tomorrowItemCount === 'number' ? data.tomorrowItemCount : 0,
-        autoPrintEnabled: Boolean(data?.printConfig?.auto_print_enabled),
-        daytimeOnly: data?.printConfig?.daytime_only !== false,
-      });
-      if (typeof data?.tomorrowItemCount === 'number') {
-        setTomorrowCount(data.tomorrowItemCount);
-      }
-      if (data?.printConfig && typeof data.printConfig === 'object') {
-        setAutoPrintEnabled(Boolean(data.printConfig.auto_print_enabled));
-        setDaytimeOnly(data.printConfig.daytime_only !== false);
-      }
-      if (dateStr === todayIst) {
-        onCountChange?.(m?.summary?.item_count ?? 0);
-      }
-      if (m?.items) {
-        const validSet = new Set(m.items.map((it) => it.id));
-        setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
-      }
-      if (Array.isArray(m?.printers) && m.printers.length > 0) {
-        const pList = m.printers;
-        setPrefs((prev) => {
-          const valid = new Set(pList.map((p) => p.name));
-          let nextLabel = prev.labelPrinter && valid.has(prev.labelPrinter) ? prev.labelPrinter : '';
-          let nextInv = prev.invoicePrinter && valid.has(prev.invoicePrinter) ? prev.invoicePrinter : '';
-          if (!nextLabel) {
-            const lblP = pList.find((p) => p.is_label_printer) || pList.find((p) => p.default) || pList[0];
-            nextLabel = lblP?.name || '';
-          }
-          if (!nextInv) {
-            const invP = pList.find((p) => !p.is_label_printer) || pList.find((p) => p.default) || pList[0];
-            nextInv = invP?.name || '';
-          }
-          let nextMrp = prev.mrpPrinter && valid.has(prev.mrpPrinter) ? prev.mrpPrinter : '';
-          if (!nextMrp) {
-            const mrpP =
-              pList.find((p) => p.name.toLowerCase().includes('copy 2')) ||
-              pList.find((p) => p.is_label_printer) ||
-              pList[0];
-            nextMrp = mrpP?.name || '';
-          }
-          if (
-            nextLabel === prev.labelPrinter &&
-            nextInv === prev.invoicePrinter &&
-            nextMrp === prev.mrpPrinter
-          ) {
-            return prev;
-          }
-          return { ...prev, labelPrinter: nextLabel, invoicePrinter: nextInv, mrpPrinter: nextMrp };
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const m = (data?.manifest || null) as PrintQueueManifest | null;
+        if (Array.isArray(data?.failedOrders)) setFailedOrders(data.failedOrders);
+        setManifest(m);
+        writeSwrCache(`print_manifest_${dateStr}`, {
+          manifest: m,
+          failedOrders: Array.isArray(data?.failedOrders) ? data.failedOrders : [],
+          tomorrowItemCount: typeof data?.tomorrowItemCount === 'number' ? data.tomorrowItemCount : 0,
+          autoPrintEnabled: Boolean(data?.printConfig?.auto_print_enabled),
+          daytimeOnly: data?.printConfig?.daytime_only !== false,
         });
+        if (typeof data?.tomorrowItemCount === 'number') {
+          setTomorrowCount(data.tomorrowItemCount);
+        }
+        if (data?.printConfig && typeof data.printConfig === 'object') {
+          setAutoPrintEnabled(Boolean(data.printConfig.auto_print_enabled));
+          setDaytimeOnly(data.printConfig.daytime_only !== false);
+        }
+        if (dateStr === todayIst) {
+          onCountChange?.(m?.summary?.item_count ?? 0);
+        }
+        if (m?.items) {
+          const validSet = new Set(m.items.map((it) => it.id));
+          setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
+        }
+        if (Array.isArray(m?.printers) && m.printers.length > 0) {
+          const pList = m.printers;
+          setPrefs((prev) => {
+            const valid = new Set(pList.map((p) => p.name));
+            let nextLabel = prev.labelPrinter && valid.has(prev.labelPrinter) ? prev.labelPrinter : '';
+            let nextInv = prev.invoicePrinter && valid.has(prev.invoicePrinter) ? prev.invoicePrinter : '';
+            if (!nextLabel) {
+              const lblP = pList.find((p) => p.is_label_printer) || pList.find((p) => p.default) || pList[0];
+              nextLabel = lblP?.name || '';
+            }
+            if (!nextInv) {
+              const invP = pList.find((p) => !p.is_label_printer) || pList.find((p) => p.default) || pList[0];
+              nextInv = invP?.name || '';
+            }
+            let nextMrp = prev.mrpPrinter && valid.has(prev.mrpPrinter) ? prev.mrpPrinter : '';
+            if (!nextMrp) {
+              const mrpP =
+                pList.find((p) => p.name.toLowerCase().includes('copy 2')) ||
+                pList.find((p) => p.is_label_printer) ||
+                pList[0];
+              nextMrp = mrpP?.name || '';
+            }
+            if (
+              nextLabel === prev.labelPrinter &&
+              nextInv === prev.invoicePrinter &&
+              nextMrp === prev.mrpPrinter
+            ) {
+              return prev;
+            }
+            return { ...prev, labelPrinter: nextLabel, invoicePrinter: nextInv, mrpPrinter: nextMrp };
+          });
+        }
+      } catch {
+        // ignore transient network errors on background poll
+      } finally {
+        window.clearTimeout(timer);
+        inFlightManifestRef.current = null;
+        setLoading(false);
       }
-    } catch {
-      // ignore transient network errors on background poll
-    } finally {
-      window.clearTimeout(timer);
-      setLoading(false);
-    }
+    })();
+    inFlightManifestRef.current = run;
+    return run;
   }, [dateStr, onCountChange, session?.access_token, todayIst]);
 
   useEffect(() => {
@@ -440,6 +450,30 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
     }, 60000);
     return () => window.clearInterval(timer);
   }, [loadManifest]);
+
+  useEffect(() => {
+    if (!supabase) return;
+    let sub: ReturnType<typeof supabase.channel> | null = null;
+    try {
+      sub = supabase
+        .channel(`print_queue_jobs_${dateStr}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'ops_jobs', filter: 'channel=eq.print_queue' },
+          () => {
+            loadManifest();
+          }
+        )
+        .subscribe();
+    } catch {
+      // graceful fallback to polling when Realtime is unavailable
+    }
+    return () => {
+      if (sub && supabase) {
+        supabase.removeChannel(sub);
+      }
+    };
+  }, [dateStr, loadManifest]);
 
   useEffect(() => {
     if (!reprintPickerOpen || !session?.access_token) return;
@@ -474,6 +508,11 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
       extra: { printer?: string; confirmText?: string; extra?: Record<string, unknown> } = {}
     ) => {
       if (!session?.access_token) return;
+      if (printAction === 'scan') {
+        const now = Date.now();
+        if (now - lastManualScanRef.current < 2500) return;
+        lastManualScanRef.current = now;
+      }
       if (extra.confirmText && !window.confirm(extra.confirmText)) return;
       setBusyAction(printAction);
       setToast(null);
