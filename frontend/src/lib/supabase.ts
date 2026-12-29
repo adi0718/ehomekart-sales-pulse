@@ -115,6 +115,22 @@ export async function fetchAdsBudgetLogsFromSupabase(limit = 500): Promise<AdsBu
 const OPS_RUN_LIST_COLS =
   'id,job_id,job_type,channel,status,started_at,finished_at,heartbeat_at,runner_host,current_step,error_summary,progress_json';
 
+const OPS_JOB_LIST_COLS =
+  'id,type,channel,params,source,priority,status,slot_key,requested_by,worker_host,created_at,started_at,finished_at,resolved_by_job_id,resolved_at';
+
+const OPS_WORKER_COLS =
+  'host,last_heartbeat_at,active_job_id,status,meta_json';
+
+const OPS_SCHEDULE_COLS =
+  'channel,enabled,time_slots,date_filter,updated_by,updated_at';
+
+const OPS_ATTENTION_COLS =
+  'id,kind,channel,batch_id,shipment_id,order_id,slot_key,summary,details_json,status,run_id,created_at,handled_at,handled_by';
+
+function isoSinceHours(hours: number): string {
+  return new Date(Date.now() - Math.max(1, hours) * 3600 * 1000).toISOString();
+}
+
 export async function fetchOpsRunLogTail(runId: number): Promise<string> {
   if (!supabase || !runId) return '';
   const { data, error } = await supabase
@@ -144,13 +160,17 @@ export async function fetchOpsRunsFromSupabase(limit = 40): Promise<OpsRun[]> {
   })) as OpsRun[];
 }
 
-export async function fetchOpsJobsFromSupabase(limit = 25): Promise<OpsJob[]> {
+export async function fetchOpsJobsFromSupabase(limit = 30, sinceHours = 48): Promise<OpsJob[]> {
   if (!supabase) return [];
-  const { data, error } = await supabase
+  let q = supabase
     .from('ops_jobs')
-    .select('*')
+    .select(OPS_JOB_LIST_COLS)
     .order('id', { ascending: false })
     .limit(limit);
+  if (sinceHours > 0) {
+    q = q.gte('created_at', isoSinceHours(sinceHours));
+  }
+  const { data, error } = await q;
 
   if (error) {
     console.warn('Could not load ops_jobs:', error.message);
@@ -159,22 +179,54 @@ export async function fetchOpsJobsFromSupabase(limit = 25): Promise<OpsJob[]> {
   return (data as OpsJob[]) || [];
 }
 
-export async function fetchOpsRunsForOrdersTab(orderLimit = 30, syncLimit = 20): Promise<OpsRun[]> {
-  if (!supabase) return [];
-  const [orderRes, syncRes] = await Promise.all([
+/** Lightweight heartbeat/active-job poll (skips finished history rows). */
+export async function fetchActiveOpsJobsAndWorkers(): Promise<{
+  activeJobs: OpsJob[];
+  workers: OpsWorker[];
+}> {
+  if (!supabase) return { activeJobs: [], workers: [] };
+  const [jobsRes, workersRes] = await Promise.all([
     supabase
-      .from('ops_runs')
-      .select(OPS_RUN_LIST_COLS)
-      .in('job_type', ['pick', 'process'])
-      .order('started_at', { ascending: false })
-      .limit(orderLimit),
+      .from('ops_jobs')
+      .select(OPS_JOB_LIST_COLS)
+      .in('status', ['queued', 'running'])
+      .order('id', { ascending: false })
+      .limit(20),
     supabase
-      .from('ops_runs')
-      .select(OPS_RUN_LIST_COLS)
-      .in('job_type', ['sync', 'scan'])
-      .order('started_at', { ascending: false })
-      .limit(syncLimit),
+      .from('ops_workers')
+      .select(OPS_WORKER_COLS)
+      .order('host', { ascending: true }),
   ]);
+  return {
+    activeJobs: jobsRes.error ? [] : ((jobsRes.data as OpsJob[]) || []),
+    workers: workersRes.error ? [] : ((workersRes.data as OpsWorker[]) || []),
+  };
+}
+
+export async function fetchOpsRunsForOrdersTab(
+  orderLimit = 30,
+  syncLimit = 15,
+  sinceHours: number | null = 48
+): Promise<OpsRun[]> {
+  if (!supabase) return [];
+  let orderQ = supabase
+    .from('ops_runs')
+    .select(OPS_RUN_LIST_COLS)
+    .in('job_type', ['pick', 'process'])
+    .order('started_at', { ascending: false })
+    .limit(orderLimit);
+  let syncQ = supabase
+    .from('ops_runs')
+    .select(OPS_RUN_LIST_COLS)
+    .in('job_type', ['sync', 'scan'])
+    .order('started_at', { ascending: false })
+    .limit(syncLimit);
+  if (sinceHours !== null && sinceHours > 0) {
+    const sinceIso = isoSinceHours(sinceHours);
+    orderQ = orderQ.gte('started_at', sinceIso);
+    syncQ = syncQ.gte('started_at', sinceIso);
+  }
+  const [orderRes, syncRes] = await Promise.all([orderQ, syncQ]);
   if (orderRes.error) console.warn('Could not load order ops_runs:', orderRes.error.message);
   if (syncRes.error) console.warn('Could not load sync ops_runs:', syncRes.error.message);
   const merged = new Map<number, OpsRun>();
@@ -190,22 +242,30 @@ export async function fetchOpsRunsForOrdersTab(orderLimit = 30, syncLimit = 20):
   );
 }
 
-export async function fetchOpsJobsForOrdersTab(orderLimit = 30, syncLimit = 20): Promise<OpsJob[]> {
+export async function fetchOpsJobsForOrdersTab(
+  orderLimit = 30,
+  syncLimit = 15,
+  sinceHours: number | null = 48
+): Promise<OpsJob[]> {
   if (!supabase) return [];
-  const [orderRes, syncRes] = await Promise.all([
-    supabase
-      .from('ops_jobs')
-      .select('*')
-      .in('type', ['pick', 'process'])
-      .order('id', { ascending: false })
-      .limit(orderLimit),
-    supabase
-      .from('ops_jobs')
-      .select('*')
-      .in('type', ['sync', 'scan'])
-      .order('id', { ascending: false })
-      .limit(syncLimit),
-  ]);
+  let orderQ = supabase
+    .from('ops_jobs')
+    .select(OPS_JOB_LIST_COLS)
+    .in('type', ['pick', 'process'])
+    .order('id', { ascending: false })
+    .limit(orderLimit);
+  let syncQ = supabase
+    .from('ops_jobs')
+    .select(OPS_JOB_LIST_COLS)
+    .in('type', ['sync', 'scan'])
+    .order('id', { ascending: false })
+    .limit(syncLimit);
+  if (sinceHours !== null && sinceHours > 0) {
+    const sinceIso = isoSinceHours(sinceHours);
+    orderQ = orderQ.gte('created_at', sinceIso);
+    syncQ = syncQ.gte('created_at', sinceIso);
+  }
+  const [orderRes, syncRes] = await Promise.all([orderQ, syncQ]);
   if (orderRes.error) console.warn('Could not load order ops_jobs:', orderRes.error.message);
   if (syncRes.error) console.warn('Could not load sync ops_jobs:', syncRes.error.message);
   const merged = new Map<number, OpsJob>();
@@ -219,7 +279,7 @@ export async function fetchOpsWorkersFromSupabase(opts?: { throwOnError?: boolea
   if (!supabase) return [];
   const { data, error } = await supabase
     .from('ops_workers')
-    .select('*')
+    .select(OPS_WORKER_COLS)
     .order('host', { ascending: true });
 
   if (error) {
@@ -234,7 +294,7 @@ export async function fetchOpsSchedulesFromSupabase(): Promise<OpsScheduleRow[]>
   if (!supabase) return [];
   const { data, error } = await supabase
     .from('ops_schedule')
-    .select('*')
+    .select(OPS_SCHEDULE_COLS)
     .order('channel', { ascending: true });
 
   if (error) {
@@ -255,13 +315,13 @@ export async function fetchOpsAttentionFromSupabase(
     const [activeRes, resolvedRes] = await Promise.all([
       supabase
         .from('ops_attention')
-        .select('*')
+        .select(OPS_ATTENTION_COLS)
         .in('status', ['open', 'retrying'])
         .order('created_at', { ascending: false })
         .limit(limit),
       supabase
         .from('ops_attention')
-        .select('*')
+        .select(OPS_ATTENTION_COLS)
         .eq('status', 'handled')
         .ilike('handled_by', 'auto_resolved%')
         .gte('handled_at', startOfToday.toISOString())
@@ -273,7 +333,7 @@ export async function fetchOpsAttentionFromSupabase(
     if (activeRes.error) {
       const fb = await supabase
         .from('ops_attention')
-        .select('*')
+        .select(OPS_ATTENTION_COLS)
         .eq('status', 'open')
         .order('created_at', { ascending: false })
         .limit(limit);
@@ -288,7 +348,7 @@ export async function fetchOpsAttentionFromSupabase(
 
   const { data, error } = await supabase
     .from('ops_attention')
-    .select('*')
+    .select(OPS_ATTENTION_COLS)
     .eq('status', status)
     .order('created_at', { ascending: false })
     .limit(limit);

@@ -15,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { formatIstTime, getIstDateStr } from '../lib/logFilters';
+import { readSwrCache, writeSwrCache } from '../lib/swrCache';
 
 export interface PrintQueueFailedOrder {
   id: number;
@@ -200,7 +201,7 @@ function filesForItem(item: PrintQueueItem): string[] {
   return Array.from(new Set(out));
 }
 
-export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onCountChange }) => {
+const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCountChange }) => {
   const todayIst = useMemo(() => getIstDateStr(new Date()), []);
   const tomorrowIst = useMemo(() => {
     const ms = Date.now() + 5.5 * 3600 * 1000 + 86400000;
@@ -211,12 +212,23 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
     return hr >= 16;
   }, []);
   const [dateStr, setDateStr] = useState<string>(todayIst);
-  const [tomorrowCount, setTomorrowCount] = useState<number>(0);
-  const [autoPrintEnabled, setAutoPrintEnabled] = useState<boolean>(false);
-  const [daytimeOnly, setDaytimeOnly] = useState<boolean>(true);
+  const cachedManifestInit = useMemo(
+    () =>
+      readSwrCache<{
+        manifest: PrintQueueManifest | null;
+        failedOrders: PrintQueueFailedOrder[];
+        tomorrowItemCount: number;
+        autoPrintEnabled: boolean;
+        daytimeOnly: boolean;
+      }>(`print_manifest_${todayIst}`),
+    [todayIst]
+  );
+  const [tomorrowCount, setTomorrowCount] = useState<number>(() => cachedManifestInit?.tomorrowItemCount ?? 0);
+  const [autoPrintEnabled, setAutoPrintEnabled] = useState<boolean>(() => Boolean(cachedManifestInit?.autoPrintEnabled));
+  const [daytimeOnly, setDaytimeOnly] = useState<boolean>(() => cachedManifestInit?.daytimeOnly !== false);
   const [savingAutoCfg, setSavingAutoCfg] = useState<boolean>(false);
-  const [manifest, setManifest] = useState<PrintQueueManifest | null>(null);
-  const [failedOrders, setFailedOrders] = useState<PrintQueueFailedOrder[]>([]);
+  const [manifest, setManifest] = useState<PrintQueueManifest | null>(() => cachedManifestInit?.manifest ?? null);
+  const [failedOrders, setFailedOrders] = useState<PrintQueueFailedOrder[]>(() => cachedManifestInit?.failedOrders || []);
   const [markingFoId, setMarkingFoId] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -359,6 +371,13 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
       const m = (data?.manifest || null) as PrintQueueManifest | null;
       if (Array.isArray(data?.failedOrders)) setFailedOrders(data.failedOrders);
       setManifest(m);
+      writeSwrCache(`print_manifest_${dateStr}`, {
+        manifest: m,
+        failedOrders: Array.isArray(data?.failedOrders) ? data.failedOrders : [],
+        tomorrowItemCount: typeof data?.tomorrowItemCount === 'number' ? data.tomorrowItemCount : 0,
+        autoPrintEnabled: Boolean(data?.printConfig?.auto_print_enabled),
+        daytimeOnly: data?.printConfig?.daytime_only !== false,
+      });
       if (typeof data?.tomorrowItemCount === 'number') {
         setTomorrowCount(data.tomorrowItemCount);
       }
@@ -428,7 +447,7 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
     (async () => {
       try {
         const resp = await fetch(
-          `/api/order-actions?print_logs=1&date=${encodeURIComponent(dateStr)}`,
+          `/api/order-actions?print_logs=1&date=${encodeURIComponent(dateStr)}&limit=30`,
           {
             headers: { Authorization: `Bearer ${session.access_token}` },
             cache: 'no-store',
@@ -1946,3 +1965,5 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
     </section>
   );
 };
+
+export const OrdersPrintQueue = React.memo(OrdersPrintQueueInner);

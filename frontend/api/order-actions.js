@@ -664,31 +664,50 @@ export default async function handler(req, res) {
     if (wantPrintLogs) {
       const dateRaw = String(req.query?.date || '').trim();
       const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '';
-      const logs = (await readBucketJson(supabaseUrl, serviceKey, dateStr ? `print_logs_${dateStr}.json` : 'print_logs_latest.json'))
-        || (dateStr ? await readBucketJson(supabaseUrl, serviceKey, 'print_logs_latest.json') : null)
-        || [];
-      const audit = (await readBucketJson(supabaseUrl, serviceKey, dateStr ? `print_audit_${dateStr}.json` : 'print_audit_latest.json'))
-        || (dateStr ? await readBucketJson(supabaseUrl, serviceKey, 'print_audit_latest.json') : null)
-        || null;
-      const printSchedule = (await readBucketJson(supabaseUrl, serviceKey, 'print_schedule.json')) || {
-        enabled: true,
-        times: ['09:15', '11:15', '13:45', '16:05'],
-        alert_on_mismatch: true,
-      };
-      let queuedJobs = [];
-      try {
-        const qRes = await fetch(
+      const rawLimit = Number(req.query?.limit ?? 30);
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(300, Math.floor(rawLimit)) : 30;
+      const rawOffset = Number(req.query?.offset ?? 0);
+      const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+
+      // Parallelize all Storage & queued-job reads instead of a 5-step sequential waterfall.
+      const [dayLogs, dayAudit, printSchedule, queuedRes] = await Promise.all([
+        readBucketJsonCached(supabaseUrl, serviceKey, dateStr ? `print_logs_${dateStr}.json` : 'print_logs_latest.json', 10000),
+        readBucketJsonCached(supabaseUrl, serviceKey, dateStr ? `print_audit_${dateStr}.json` : 'print_audit_latest.json', 15000),
+        readBucketJsonCached(supabaseUrl, serviceKey, 'print_schedule.json', 60000),
+        fetch(
           `${supabaseUrl}/rest/v1/ops_jobs?select=id,status,priority,created_at,params&channel=eq.print_queue&status=in.(queued,running)&order=created_at.desc&limit=10`,
           { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
-        );
-        if (qRes.ok) {
-          const rows = await qRes.json();
-          if (Array.isArray(rows)) queuedJobs = rows;
-        }
-      } catch (_) {
-        // non-fatal
+        ).catch(() => null),
+      ]);
+      const [fallbackLogs, fallbackAudit] = await Promise.all([
+        !dayLogs && dateStr ? readBucketJsonCached(supabaseUrl, serviceKey, 'print_logs_latest.json', 10000) : Promise.resolve(null),
+        !dayAudit && dateStr ? readBucketJsonCached(supabaseUrl, serviceKey, 'print_audit_latest.json', 15000) : Promise.resolve(null),
+      ]);
+      const allLogs = Array.isArray(dayLogs) ? dayLogs : Array.isArray(fallbackLogs) ? fallbackLogs : [];
+      const total = allLogs.length;
+      const logs = allLogs.slice(offset, offset + limit);
+      const hasMore = offset + logs.length < total;
+      const audit = dayAudit || fallbackAudit || null;
+      let queuedJobs = [];
+      if (queuedRes && queuedRes.ok) {
+        const rows = await queuedRes.json().catch(() => []);
+        if (Array.isArray(rows)) queuedJobs = rows;
       }
-      return res.status(200).json({ ok: true, logs, audit, printSchedule, queuedJobs });
+      return res.status(200).json({
+        ok: true,
+        logs,
+        total,
+        offset,
+        limit,
+        hasMore,
+        audit,
+        printSchedule: printSchedule || {
+          enabled: true,
+          times: ['09:15', '11:15', '13:45', '16:05'],
+          alert_on_mismatch: true,
+        },
+        queuedJobs,
+      });
     }
     const wantAdsConfig = req.query?.ads_config === '1' || reqUrl.includes('ads_config=1');
     if (wantAdsConfig) {
@@ -751,7 +770,7 @@ export default async function handler(req, res) {
     }
     const wantPortalAudit = req.query?.portal_audit === '1' || reqUrl.includes('portal_audit=1');
     if (wantPortalAudit) {
-      const audit = (await readBucketJson(supabaseUrl, serviceKey, 'portal_oms_audit.json')) || null;
+      const audit = (await readBucketJsonCached(supabaseUrl, serviceKey, 'portal_oms_audit.json', 15000)) || null;
       return res.status(200).json({ ok: true, audit });
     }
     const wantProof = String(req.query?.portal_proof || '').trim().toLowerCase();
@@ -854,7 +873,7 @@ export default async function handler(req, res) {
         fetchLiveWorkflowRuns(githubPat),
         getWorkerStatus(supabaseUrl, serviceKey),
         runsOnly ? Promise.resolve(null) : loadSplitConfig(supabaseUrl, serviceKey),
-        readBucketJson(supabaseUrl, serviceKey, ORDERS_ONLY_OBJECT_NAME, { enabled: false }),
+        readBucketJsonCached(supabaseUrl, serviceKey, ORDERS_ONLY_OBJECT_NAME, 10000),
       ]);
       return res.status(200).json({
         ok: true,
@@ -874,7 +893,7 @@ export default async function handler(req, res) {
     }
     const [config, ordersOnlyDoc] = await Promise.all([
       loadSplitConfig(supabaseUrl, serviceKey),
-      readBucketJson(supabaseUrl, serviceKey, ORDERS_ONLY_OBJECT_NAME, { enabled: false }),
+      readBucketJsonCached(supabaseUrl, serviceKey, ORDERS_ONLY_OBJECT_NAME, 10000),
     ]);
     return res.status(200).json({
       ok: true,

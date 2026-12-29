@@ -67,6 +67,8 @@ interface LiveRunnerBannerProps {
   activeTrigger: ActiveTriggerHint | null;
   latestLog: AdsBudgetLog | null;
   opsRuns?: OpsRun[];
+  opsJobs?: OpsJob[];
+  opsWorkers?: OpsWorker[];
   onSelectOpsRun?: (run: OpsRun) => void;
   onCancelJob?: (jobId: number, restart?: boolean) => void;
   busyCancelId?: number | null;
@@ -81,13 +83,15 @@ function formatElapsed(secTotal: number): string {
   return m > 0 ? `${m}m ${String(r).padStart(2, '0')}s` : `${r}s`;
 }
 
-export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
+const LiveRunnerBannerInner: React.FC<LiveRunnerBannerProps> = ({
   session,
   isDemoMode,
   category,
   activeTrigger,
   latestLog,
   opsRuns: externalOpsRuns,
+  opsJobs: externalOpsJobs,
+  opsWorkers: externalOpsWorkers,
   onSelectOpsRun,
   onCancelJob,
   busyCancelId,
@@ -162,8 +166,14 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
     };
   }, [externalOpsRuns, isDemoMode, session, category]);
 
-  // Realtime subscription to ops_jobs & ops_workers (Stage 2 Postgres queue)
+  // Skip redundant Realtime subscription to ops_jobs & ops_workers when parent supplies them.
   useEffect(() => {
+    if (
+      externalOpsJobs !== undefined &&
+      externalOpsWorkers !== undefined
+    ) {
+      return;
+    }
     if (isDemoMode || !session || !supabase) return;
     let mounted = true;
     Promise.all([fetchOpsJobsFromSupabase(25), fetchOpsWorkersFromSupabase()]).then(([jRows, wRows]) => {
@@ -202,16 +212,18 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
       mounted = false;
       supabase?.removeChannel(ch);
     };
-  }, [isDemoMode, session, category]);
+  }, [externalOpsJobs, externalOpsWorkers, isDemoMode, session, category]);
 
   const effectiveOpsRuns = externalOpsRuns ?? internalOpsRuns;
+  const effectiveOpsJobs = externalOpsJobs ?? opsJobs;
+  const effectiveOpsWorkers = externalOpsWorkers ?? opsWorkers;
   const queuedOpsJobs = useMemo(
     () =>
-      opsJobs.filter((j) => {
+      effectiveOpsJobs.filter((j) => {
         if (j.status !== 'queued') return false;
         return category === 'ads' ? j.type === 'ads' : ['pick', 'process', 'scan', 'sync'].includes(j.type);
       }),
-    [opsJobs, category]
+    [effectiveOpsJobs, category]
   );
   const relevantOpsRuns = useMemo(
     () =>
@@ -353,7 +365,7 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
       )
   );
 
-  const onlineWorkers = opsWorkers.filter((w) => {
+  const onlineWorkers = effectiveOpsWorkers.filter((w) => {
     const hb = w.last_heartbeat_at ? new Date(w.last_heartbeat_at).getTime() : 0;
     return hb > 0 && nowMs - hb <= 120 * 1000 && w.status !== 'offline';
   });
@@ -361,16 +373,25 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
   const isFastPolling =
     activeRuns.length > 0 || activeOpsRuns.length > 0 || queuedOpsJobs.length > 0 || isExpectingTriggerRun;
 
-  // Poll GitHub Actions status fast (2.5s) while busy, 60s when local worker online & idle, 20s otherwise
+  // Avoid hammering GitHub Actions REST API when local ops_workers are online & handling jobs via Realtime.
   useEffect(() => {
     if (isDemoMode || !session?.access_token) return;
-    const intervalMs = isFastPolling ? 2500 : onlineWorkers.length > 0 ? 60000 : 20000;
+    const hasActiveGithubRun = activeRuns.length > 0 || isExpectingTriggerRun;
+    const intervalMs = hasActiveGithubRun
+      ? 5000
+      : onlineWorkers.length > 0
+      ? isFastPolling
+        ? 30000
+        : 120000
+      : isFastPolling
+      ? 10000
+      : 30000;
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       fetchLive();
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [fetchLive, isDemoMode, session, isFastPolling, onlineWorkers.length]);
+  }, [fetchLive, isDemoMode, session, isFastPolling, activeRuns.length, isExpectingTriggerRun, onlineWorkers.length]);
 
   // 1s live elapsed clock tick while active or recently finished
   useEffect(() => {
@@ -1003,3 +1024,5 @@ export const LiveRunnerBanner: React.FC<LiveRunnerBannerProps> = ({
     </div>
   );
 };
+
+export const LiveRunnerBanner = React.memo(LiveRunnerBannerInner);

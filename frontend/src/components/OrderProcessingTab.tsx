@@ -35,7 +35,10 @@ import {
   supabase,
 } from '../lib/supabase';
 import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
-import { LiveRunPanel } from './LiveRunPanel';
+const LazyLiveRunPanel = React.lazy(() =>
+  import('./LiveRunPanel').then((m) => ({ default: m.LiveRunPanel }))
+);
+import { readSwrCache, writeSwrCache } from '../lib/swrCache';
 import type { PortalReloginTarget } from './AmazonSessionModal';
 import { OrdersNeedsAttention } from './OrdersNeedsAttention';
 import { OrdersScheduleEditor, getSlotTime } from './OrdersScheduleEditor';
@@ -437,6 +440,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const [trackedJobId, setTrackedJobId] = useState<number | null>(null);
   const [busyCancelId, setBusyCancelId] = useState<number | null>(null);
   const [busyAttentionId, setBusyAttentionId] = useState<number | null>(null);
+  const [loadingMoreJobs, setLoadingMoreJobs] = useState<boolean>(false);
+  const [hasOlderJobs, setHasOlderJobs] = useState<boolean>(true);
   const [ordersOnly, setOrdersOnly] = useState<boolean>(false);
   const [busyOrdersOnly, setBusyOrdersOnly] = useState<boolean>(false);
   const [selectedOpsRunId, setSelectedOpsRunId] = useState<number | null>(null);
@@ -464,6 +469,11 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       if (data?.config && revAtStart === configRevRef.current && saveInFlightRef.current === 0) {
         setConfig(data.config);
         setDirtySchedule(false);
+        writeSwrCache('orders_config', {
+          config: data.config,
+          ordersOnly: Boolean(data?.ordersOnly),
+          hasGithubPat: Boolean(data?.hasGithubPat),
+        });
       }
       if (typeof data?.hasGithubPat === 'boolean') setHasGithubPat(data.hasGithubPat);
     } catch {
@@ -473,6 +483,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
 
   const [proofUrls, setProofUrls] = useState<Record<string, string>>({});
   const [proofModal, setProofModal] = useState<{ ch: string; title: string; ts: string; url: string } | null>(null);
+  const lastProofTsRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     if (isDemoMode || !session?.access_token || !portalAudit?.portals) return;
@@ -484,10 +495,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       { ch: 'fc', ts: portalAudit.portals.fc?.proof_updated_at || portalAudit.portals.fc?.updated_at },
     ];
     for (const t of targets) {
-      if (!t.ts) continue;
+      if (!t.ts || lastProofTsRef.current[t.ch] === t.ts) continue;
+      lastProofTsRef.current[t.ch] = t.ts;
       fetch(`/api/order-actions?portal_proof=${t.ch}&t=${encodeURIComponent(t.ts)}`, {
         headers: { Authorization: `Bearer ${session.access_token}` },
-        cache: 'no-store',
       })
         .then((r) => (r.ok ? r.blob() : null))
         .then((blob) => {
@@ -498,7 +509,9 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             return { ...prev, [t.ch]: nextUrl };
           });
         })
-        .catch(() => {});
+        .catch(() => {
+          delete lastProofTsRef.current[t.ch];
+        });
     }
     return () => {
       cancelled = true;
@@ -513,13 +526,24 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       });
       if (!resp.ok) return;
       const data = await resp.json();
-      if (data?.audit) setPortalAudit(data.audit);
+      if (data?.audit) {
+        setPortalAudit(data.audit);
+        writeSwrCache('orders_portal_audit', data.audit);
+      }
     } catch {
       // ignore blip
     }
   }, [isDemoMode, session]);
 
   useEffect(() => {
+    const cachedCfg = readSwrCache<{ config: typeof config; ordersOnly?: boolean; hasGithubPat?: boolean }>('orders_config');
+    if (cachedCfg?.config && saveInFlightRef.current === 0) {
+      setConfig(cachedCfg.config);
+      if (typeof cachedCfg.ordersOnly === 'boolean') setOrdersOnly(cachedCfg.ordersOnly);
+      if (typeof cachedCfg.hasGithubPat === 'boolean') setHasGithubPat(cachedCfg.hasGithubPat);
+    }
+    const cachedAudit = readSwrCache<typeof portalAudit>('orders_portal_audit');
+    if (cachedAudit) setPortalAudit(cachedAudit);
     loadConfig();
     loadPortalAudit();
   }, [loadConfig, loadPortalAudit]);
@@ -532,11 +556,31 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   useEffect(() => {
     if (isDemoMode || !session || !supabase) return;
     let mounted = true;
+    const cachedSnap = readSwrCache<{
+      runs: OpsRun[];
+      jobs: OpsJob[];
+      workers: OpsWorker[];
+      attn: OpsAttentionItem[];
+      scheds: OpsScheduleRow[];
+      syncAt: string | null;
+      byCh: Record<string, string | null>;
+    }>('orders_snapshot');
+    if (cachedSnap) {
+      setOpsRuns(cachedSnap.runs);
+      setOpsJobs(cachedSnap.jobs);
+      setOpsWorkers(cachedSnap.workers);
+      setAttentionItems(cachedSnap.attn);
+      setOpsSchedules(cachedSnap.scheds);
+      setLastOrderSyncAt(cachedSnap.syncAt);
+      setSyncOkByChannel(cachedSnap.byCh);
+      setOpsSnapshotStatus('ready');
+    }
+
     const refetchOpsSnapshot = () => {
       const seq = ++opsFetchSeqRef.current;
       Promise.all([
-        fetchOpsRunsForOrdersTab(30, 15),
-        fetchOpsJobsForOrdersTab(30, 15),
+        fetchOpsRunsForOrdersTab(30, 15, 48),
+        fetchOpsJobsForOrdersTab(30, 15, 48),
         fetchOpsWorkersFromSupabase({ throwOnError: true }),
         fetchOpsAttentionFromSupabase('active_and_resolved', 40),
         fetchOpsSchedulesFromSupabase(),
@@ -555,6 +599,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
           setOpsSnapshotStatus('ready');
           setOpsSnapshotError(null);
           setOpsSnapshotUpdatedAt(Date.now());
+          writeSwrCache('orders_snapshot', { runs, jobs, workers, attn, scheds, syncAt, byCh });
         })
         .catch((err: unknown) => {
           if (!mounted || seq !== opsFetchSeqRef.current) return;
@@ -2301,6 +2346,8 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         activeTrigger={activeTrigger}
         latestLog={logs[0] || null}
         opsRuns={opsRuns}
+        opsJobs={opsJobs}
+        opsWorkers={opsWorkers}
         onSelectOpsRun={(r) => setSelectedOpsRunId(r.id)}
         busyCancelId={busyCancelId}
         onCancelJob={handleCancelJob}
@@ -2345,6 +2392,33 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         onSelectRun={(r) => setSelectedOpsRunId(r.id)}
         busyCancelId={busyCancelId}
         onCancelJob={handleCancelJob}
+        hasMore={hasOlderJobs}
+        loadingMore={loadingMoreJobs}
+        onLoadMore={async () => {
+          if (loadingMoreJobs || isDemoMode || !session) return;
+          setLoadingMoreJobs(true);
+          try {
+            const [olderRuns, olderJobs] = await Promise.all([
+              fetchOpsRunsForOrdersTab(90, 45, null),
+              fetchOpsJobsForOrdersTab(90, 45, null),
+            ]);
+            setOpsRuns((prev) => {
+              const map = new Map<number, OpsRun>();
+              for (const r of [...prev, ...olderRuns]) map.set(r.id, r);
+              return Array.from(map.values()).sort(
+                (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime()
+              );
+            });
+            setOpsJobs((prev) => {
+              const map = new Map<number, OpsJob>();
+              for (const j of [...prev, ...olderJobs]) map.set(j.id, j);
+              return Array.from(map.values()).sort((a, b) => b.id - a.id);
+            });
+            setHasOlderJobs(olderJobs.length >= 90);
+          } finally {
+            setLoadingMoreJobs(false);
+          }
+        }}
       />
 
       {/* CONFIRMATION SHEET / MODAL FOR LIVE PACK & PICKLIST ACTIVATION */}
@@ -2599,11 +2673,13 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
       )}
 
       {selectedOpsRunId !== null && (
-        <LiveRunPanel
-          run={opsRuns.find((r) => r.id === selectedOpsRunId) || null}
-          orders={orders}
-          onClose={() => setSelectedOpsRunId(null)}
-        />
+        <React.Suspense fallback={null}>
+          <LazyLiveRunPanel
+            run={opsRuns.find((r) => r.id === selectedOpsRunId) || null}
+            orders={orders}
+            onClose={() => setSelectedOpsRunId(null)}
+          />
+        </React.Suspense>
       )}
     </div>
   );

@@ -18,6 +18,9 @@ interface OrdersJobHistoryProps {
   onSelectRun: (run: OpsRun) => void;
   onCancelJob?: (jobId: number, restart?: boolean) => void;
   busyCancelId?: number | null;
+  onLoadMore?: () => void;
+  hasMore?: boolean;
+  loadingMore?: boolean;
 }
 
 type ChannelFilter = 'all' | 'flex' | 'df' | 'fc' | 'flipkart';
@@ -156,16 +159,20 @@ function summarizeRunResult(job: OpsJob, run: OpsRun | undefined): string {
   return job.slot_key ? `Slot ${job.slot_key}` : '—';
 }
 
-export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
+const OrdersJobHistoryInner: React.FC<OrdersJobHistoryProps> = ({
   jobs,
   runs,
   onSelectRun,
   onCancelJob,
   busyCancelId,
+  onLoadMore,
+  hasMore = false,
+  loadingMore = false,
 }) => {
   const [logCategory, setLogCategory] = useState<LogCategoryTab>('orders');
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [visibleLimit, setVisibleLimit] = useState<number>(30);
 
   const runByJobId = useMemo(() => {
     const map = new Map<number, OpsRun>();
@@ -177,33 +184,37 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
     return map;
   }, [runs]);
 
-  const filteredJobs = useMemo(() => {
-    return jobs
-      .filter((j) => {
-        // Ads logs belong exclusively on the Ads Bot tab, never in Orders
-        if (j.type === 'ads') return false;
-        // Print Queue logs belong exclusively in Print Logs, never in Orders -> Sync Logs
-        if ((j.channel || '').toLowerCase() === 'print_queue') return false;
-        if (logCategory === 'orders') {
-          if (j.type !== 'pick' && j.type !== 'process') return false;
-        } else {
-          if (j.type !== 'sync' && j.type !== 'scan') return false;
-        }
-        const ch = (j.channel || '').toLowerCase();
-        if (channelFilter === 'flex' && ch !== 'flex' && ch !== 'sellerflex' && j.type !== 'pick') return false;
-        if (channelFilter === 'df' && ch !== 'df') return false;
-        if (channelFilter === 'fc' && ch !== 'fc') return false;
-        if (channelFilter === 'flipkart' && ch !== 'flipkart') return false;
+  const allFilteredJobs = useMemo(() => {
+    return jobs.filter((j) => {
+      // Ads logs belong exclusively on the Ads Bot tab, never in Orders
+      if (j.type === 'ads') return false;
+      // Print Queue logs belong exclusively in Print Logs, never in Orders -> Sync Logs
+      if ((j.channel || '').toLowerCase() === 'print_queue') return false;
+      if (logCategory === 'orders') {
+        if (j.type !== 'pick' && j.type !== 'process') return false;
+      } else {
+        if (j.type !== 'sync' && j.type !== 'scan') return false;
+      }
+      const ch = (j.channel || '').toLowerCase();
+      if (channelFilter === 'flex' && ch !== 'flex' && ch !== 'sellerflex' && j.type !== 'pick') return false;
+      if (channelFilter === 'df' && ch !== 'df') return false;
+      if (channelFilter === 'fc' && ch !== 'fc') return false;
+      if (channelFilter === 'flipkart' && ch !== 'flipkart') return false;
 
-        if (statusFilter === 'active' && !['queued', 'running'].includes(j.status)) return false;
-        if (statusFilter === 'ok' && j.status !== 'ok') return false;
-        if (statusFilter === 'partial' && j.status !== 'partial') return false;
-        if (statusFilter === 'error' && !['error', 'cancelled'].includes(j.status)) return false;
-        if (statusFilter === 'missed' && j.status !== 'missed') return false;
-        return true;
-      })
-      .slice(0, 20);
+      if (statusFilter === 'active' && !['queued', 'running'].includes(j.status)) return false;
+      if (statusFilter === 'ok' && j.status !== 'ok') return false;
+      if (statusFilter === 'partial' && j.status !== 'partial') return false;
+      if (statusFilter === 'error' && !['error', 'cancelled'].includes(j.status)) return false;
+      if (statusFilter === 'missed' && j.status !== 'missed') return false;
+      return true;
+    });
   }, [jobs, logCategory, channelFilter, statusFilter]);
+
+  const filteredJobs = useMemo(
+    () => allFilteredJobs.slice(0, visibleLimit),
+    [allFilteredJobs, visibleLimit]
+  );
+  const canLoadMore = allFilteredJobs.length > visibleLimit || hasMore;
 
   return (
     <section className="bg-card rounded-xl border border-line shadow-2xs overflow-hidden">
@@ -507,8 +518,25 @@ export const OrdersJobHistory: React.FC<OrdersJobHistoryProps> = ({
               </tbody>
             </table>
           </div>
+          {canLoadMore && (
+            <div className="px-4 py-2.5 border-t border-line bg-subtle/40 flex justify-center">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => {
+                  setVisibleLimit((prev) => prev + 30);
+                  if (allFilteredJobs.length <= visibleLimit && onLoadMore) onLoadMore();
+                }}
+                className="px-3.5 py-1.5 rounded-lg border border-line bg-card hover:bg-subtle text-xs font-semibold text-fg-2 cursor-pointer disabled:opacity-50"
+              >
+                {loadingMore ? 'Loading older jobs…' : 'Load more'}
+              </button>
+            </div>
+          )}
         </>
       )}
     </section>
   );
 };
+
+export const OrdersJobHistory = React.memo(OrdersJobHistoryInner);

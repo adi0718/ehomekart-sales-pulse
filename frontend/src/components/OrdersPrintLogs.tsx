@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatIstTime, getIstDateStr } from '../lib/logFilters';
+import { readSwrCache, writeSwrCache } from '../lib/swrCache';
 
 export interface PrintLogEntry {
   id: string;
@@ -84,14 +85,25 @@ function makePrintId(logId: string, tsIso: string, orderId: string): string {
   return `EHK-PRN-${tPart}-${shortHex(`print|${logId}|${orderId.trim().toUpperCase()}`)}`;
 }
 
-export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => {
+const OrdersPrintLogsInner: React.FC<OrdersPrintLogsProps> = ({ session }) => {
   const todayIst = getIstDateStr(new Date());
-  const [logs, setLogs] = useState<PrintLogEntry[]>([]);
+  const swrKey = `print_logs_${todayIst}`;
+  const cachedInit = readSwrCache<{
+    logs: PrintLogEntry[];
+    audit: PrintAuditReport | null;
+    printSchedule?: PrintScheduleConfig;
+    hasMore?: boolean;
+    total?: number;
+  }>(swrKey);
+  const [logs, setLogs] = useState<PrintLogEntry[]>(() => cachedInit?.logs || []);
+  const [hasMore, setHasMore] = useState<boolean>(() => Boolean(cachedInit?.hasMore));
+  const [totalLogs, setTotalLogs] = useState<number>(() => Number(cachedInit?.total || 0));
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [queuedJobs, setQueuedJobs] = useState<
     { id: number; status: string; priority?: number; created_at?: string; params?: Record<string, any> }[]
   >([]);
-  const [audit, setAudit] = useState<PrintAuditReport | null>(null);
-  const [sched, setSched] = useState<PrintScheduleConfig>({
+  const [audit, setAudit] = useState<PrintAuditReport | null>(() => cachedInit?.audit || null);
+  const [sched, setSched] = useState<PrintScheduleConfig>(() => cachedInit?.printSchedule || {
     enabled: true,
     times: ['09:15', '11:15', '13:45', '16:05'],
     alert_on_mismatch: true,
@@ -108,7 +120,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
   });
   const [inlineBusy, setInlineBusy] = useState<boolean>(false);
   const [inlineStatus, setInlineStatus] = useState<string>('');
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [orderLookup, setOrderLookup] = useState<string>('');
@@ -183,16 +195,32 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
     return { query: orderLookup.trim(), labels, invoices, matchedEntries, matchedPrintIds };
   }, [orderLookup, logs]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opts?: { offset?: number; append?: boolean }) => {
     if (!session?.access_token) return;
+    const offset = opts?.offset ?? 0;
+    const append = Boolean(opts?.append);
+    if (append) setLoadingMore(true);
     try {
-      const resp = await fetch(`/api/order-actions?print_logs=1&date=${encodeURIComponent(todayIst)}`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-        cache: 'no-store',
-      });
+      const resp = await fetch(
+        `/api/order-actions?print_logs=1&date=${encodeURIComponent(todayIst)}&limit=30&offset=${offset}`,
+        {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: 'no-store',
+        }
+      );
       if (!resp.ok) return;
       const data = await resp.json();
-      if (Array.isArray(data?.logs)) setLogs(data.logs);
+      const nextLogs: PrintLogEntry[] = Array.isArray(data?.logs) ? data.logs : [];
+      if (append) {
+        setLogs((prev) => {
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...nextLogs.filter((x) => !seen.has(x.id))];
+        });
+      } else if (Array.isArray(data?.logs)) {
+        setLogs(nextLogs);
+      }
+      if (typeof data?.hasMore === 'boolean') setHasMore(data.hasMore);
+      if (typeof data?.total === 'number') setTotalLogs(data.total);
       if (Array.isArray(data?.queuedJobs)) setQueuedJobs(data.queuedJobs);
       if (data?.audit) setAudit(data.audit);
       if (data?.printSchedule) {
@@ -201,10 +229,21 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
           setTimesText(data.printSchedule.times.join(', '));
         }
       }
+      if (!append) {
+        writeSwrCache(swrKey, {
+          logs: nextLogs,
+          audit: data?.audit || null,
+          printSchedule: data?.printSchedule,
+          hasMore: Boolean(data?.hasMore),
+          total: Number(data?.total || nextLogs.length),
+        });
+      }
     } catch {
       // ignore transient poll error
+    } finally {
+      if (append) setLoadingMore(false);
     }
-  }, [session?.access_token, todayIst]);
+  }, [session?.access_token, todayIst, swrKey]);
 
   useEffect(() => {
     if (open) load();
@@ -212,7 +251,10 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
 
   useEffect(() => {
     if (!open || queuedJobs.length === 0) return;
-    const t = window.setInterval(load, 5000);
+    const t = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      load();
+    }, 5000);
     return () => window.clearInterval(t);
   }, [open, queuedJobs.length, load]);
 
@@ -531,7 +573,7 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {logs.slice(0, 25).map((entry) => {
+                  {logs.map((entry) => {
                     const rowBatches = (entry.batch_ids && entry.batch_ids.length > 0)
                       ? entry.batch_ids
                       : Array.from(new Set((entry.files || []).map((f) => {
@@ -767,6 +809,20 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
                   })}
                 </tbody>
               </table>
+              {hasMore && (
+                <div className="px-3 py-2 border-t border-line bg-subtle/40 flex justify-center">
+                  <button
+                    type="button"
+                    disabled={loadingMore}
+                    onClick={() => load({ offset: logs.length, append: true })}
+                    className="px-3 py-1 rounded-lg border border-line bg-card hover:bg-subtle text-xs font-semibold text-fg-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingMore
+                      ? 'Loading…'
+                      : `Load more (${logs.length}${totalLogs > 0 ? ` / ${totalLogs}` : ''})`}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -845,3 +901,5 @@ export const OrdersPrintLogs: React.FC<OrdersPrintLogsProps> = ({ session }) => 
     </section>
   );
 };
+
+export const OrdersPrintLogs = React.memo(OrdersPrintLogsInner);
