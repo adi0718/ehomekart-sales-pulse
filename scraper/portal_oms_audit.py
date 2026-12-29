@@ -699,7 +699,7 @@ def _record_wrong_page(sb: Any, channel: str, pg: Any, out: dict[str, Any], reas
     out["note"] = f"wrong_page:{reason}" + (f" ({dbg_obj})" if dbg_obj else "")
     try:
         record_attention(
-            "portal_oms_mismatch",
+            "audit_nav_error",
             channel=channel,
             summary=f"{channel.upper()} audit landed on wrong page ({reason}) — counts skipped",
             details={"reason": reason, "debug_screenshot": dbg_obj, "url": str(getattr(pg, "url", "") or "")[:180]},
@@ -2514,7 +2514,13 @@ def _audit_flipkart(p: Any, sb: Any = None, *, force_proof: bool = False) -> dic
                 or re.search(r"\b(Forward\s+Orders|To\s+Dispatch|Upcoming\s+Orders|Active\s+Orders)\b", body_txt, re.I)
             )
             if not has_fk_orders_marker:
-                out["status"] = "session_expired"
+                has_pw_input = False
+                try:
+                    has_pw_input = pg.locator("input[type='password']").count() > 0
+                except Exception:
+                    pass
+                is_real_logout = _is_signin_url(pg.url) or _is_fk_marketing_page(body_txt) or has_pw_input
+                out["status"] = "session_expired" if is_real_logout else "error"
                 out["unshipped_count"] = None
                 out["note"] = f"fk_missing_orders_markers len={len((body_txt or '').strip())} url={pg.url[:80]}"
                 return out
@@ -2727,7 +2733,7 @@ def run_portal_oms_audit(
     for ch in wanted:
         pr = portal_results.get(ch) or {}
         if pr.get("status") == "ok":
-            resolve_attention(channel=ch, kinds=("session_expired",), resolved_by="auto_resolved:portal_audit")
+            resolve_attention(channel=ch, kinds=("session_expired", "audit_nav_error"), resolved_by="auto_resolved:portal_audit")
             if ch not in mismatch_chs and should_resolve_portal_mismatch(
                 ch,
                 pr,

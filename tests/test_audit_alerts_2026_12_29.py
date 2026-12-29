@@ -1,0 +1,53 @@
+"""Targeted tests for 2026-12-29 FK session_expired and DF audit_nav_error fixes."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRAPER = ROOT / "scraper"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(SCRAPER) not in sys.path:
+    sys.path.insert(0, str(SCRAPER))
+
+import portal_oms_audit as poa  # noqa: E402
+
+
+class TestAuditAlertFixes20261229(unittest.TestCase):
+    def test_record_wrong_page_emits_audit_nav_error_not_mismatch(self) -> None:
+        pg = MagicMock()
+        pg.url = "https://www.vendorcentral.in/account/choose?returnTo=%2Fhz%2Fvendor%2Fmembers%2Fdf%2Forders"
+        out = {"status": "error", "unshipped_count": 0, "due_today": 0}
+        with (
+            patch.object(poa, "_upload_debug_screenshot", return_value="portal_debug_df.jpg"),
+            patch.object(poa, "record_attention") as mock_rec,
+            patch("notify_ntfy.send_ntfy_card"),
+        ):
+            res = poa._record_wrong_page(MagicMock(), "df", pg, out, "post_login_interstitial")
+
+        self.assertEqual(res["status"], "wrong_page")
+        self.assertIsNone(res["unshipped_count"])
+        self.assertIsNone(res["due_today"])
+        mock_rec.assert_called_once()
+        self.assertEqual(mock_rec.call_args[0][0], "audit_nav_error")
+        self.assertNotEqual(mock_rec.call_args[0][0], "portal_oms_mismatch")
+        self.assertEqual(mock_rec.call_args[1]["channel"], "df")
+
+    def test_fk_empty_spa_body_not_session_expired(self) -> None:
+        # Simulate the exact 02:05 PM IST failure mode: empty body on active-orders URL, no login form
+        url = "https://seller.flipkart.com/index.html#dashboard/active-orders"
+        body_txt = ""
+        has_pw_input = False
+        is_real_logout = poa._is_signin_url(url) or poa._is_fk_marketing_page(body_txt) or has_pw_input
+        self.assertFalse(is_real_logout)
+
+        # Real sign-in URL must still be treated as session_expired
+        signin_url = "https://seller.flipkart.com/login"
+        self.assertTrue(poa._is_signin_url(signin_url) or poa._is_fk_marketing_page(body_txt) or False)
+
+
+if __name__ == "__main__":
+    unittest.main()
