@@ -442,6 +442,7 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
         try:
             login_btn = page.locator("button:has-text('Login')").first
             login_btn.wait_for(state="visible", timeout=15000)
+            page.wait_for_timeout(800)
             login_btn.click(timeout=5000)
         except Exception:
             _click_first_visible(
@@ -449,9 +450,13 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
                 ("button:has-text('Login')", "button:has-text('Log in')", "a:has-text('Login')"),
             )
         try:
-            page.locator(modal_input_sel).first.wait_for(state="visible", timeout=12000)
+            page.locator(modal_input_sel).first.wait_for(state="visible", timeout=8000)
         except Exception:
-            pass
+            try:
+                page.locator("button:has-text('Login')").first.click(timeout=4000)
+                page.locator(modal_input_sel).first.wait_for(state="visible", timeout=12000)
+            except Exception:
+                pass
 
     if _modal_input_visible():
         page.locator(modal_input_sel).first.fill(login_id)
@@ -550,8 +555,10 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
             otp_single.first.fill(otp)
             filled_otp = True
         else:
-            # Prefer strict 1-digit OTP boxes (avoid typing into footer Contact Us inputs)
-            digit_inputs = page.locator("input[maxlength='1']:visible")
+            # Prefer Flipkart's exact aria-label OTP boxes (never touch footer Contact Us inputs)
+            digit_inputs = page.locator("input[aria-label*='OTP character' i]:visible")
+            if digit_inputs.count() < len(otp):
+                digit_inputs = page.locator("input[maxlength='1']:visible")
             if digit_inputs.count() < len(otp):
                 digit_inputs = page.locator(
                     "input[type='tel']:visible:not([name='contactInformation']):not([name='fullName']):not([name='message'])"
