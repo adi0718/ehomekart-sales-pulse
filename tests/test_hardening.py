@@ -548,7 +548,7 @@ class TestAutoReloginHardening(unittest.TestCase):
         import auto_relogin
         from unittest.mock import patch
 
-        self.assertEqual(auto_relogin.COOLDOWN_SECONDS, 45 * 60)
+        self.assertEqual(auto_relogin.COOLDOWN_SECONDS, 10 * 60)
         with patch("ops_journal.record_attention") as mock_att, patch(
             "notify_ntfy.send_ntfy_card"
         ) as mock_ntfy:
@@ -592,7 +592,7 @@ class TestAutoReloginHardening(unittest.TestCase):
             cd_file = locks_dir / "relogin_amazon_df.json"
             cd_file.write_text(json.dumps({"until": time.time() + 1800, "reason": "login_failed"}), encoding="utf-8")
 
-            auto_relogin._ATTEMPTED_PORTALS.discard("amazon_df")
+            auto_relogin._ATTEMPTED_PORTALS_UNTIL.pop("amazon_df", None)
             with patch.object(auto_relogin, "LOCKS_DIR", locks_dir), patch.object(
                 auto_relogin, "load_office_env"
             ):
@@ -601,7 +601,7 @@ class TestAutoReloginHardening(unittest.TestCase):
             self.assertEqual(reason, "cooldown")
 
             cd_file.unlink()
-            auto_relogin._ATTEMPTED_PORTALS.discard("amazon_df")
+            auto_relogin._ATTEMPTED_PORTALS_UNTIL.pop("amazon_df", None)
             with patch.object(auto_relogin, "LOCKS_DIR", locks_dir), patch.object(
                 auto_relogin, "load_office_env"
             ), patch.object(
@@ -1470,7 +1470,7 @@ class TestMrpLabels(unittest.TestCase):
         self.assertNotIn("priority: 85", snippet)
 
         worker_src = (REPO_ROOT / "scraper" / "ops_worker.py").read_text(encoding="utf-8")
-        cidx = worker_src.find("cpt_portal_audit|")
+        cidx = worker_src.find("sniper_audit|")
         self.assertNotEqual(cidx, -1)
         wsnip = worker_src[cidx:cidx + 550]
         self.assertIn('"priority": 45', wsnip)

@@ -23,8 +23,17 @@ from typing import Any, IO
 DEFAULT_LOCKS_DIR = (
     Path(r"C:\ehomekart-runner\locks") if os.name == "nt" else Path("/tmp/ehk-runner-locks")
 )
-PORTAL_LOCK_NAMES = ("amazon", "flipkart", "firstcry", "oms")
-DEFAULT_MAX_CONCURRENT_BROWSERS = 2
+PORTAL_LOCK_NAMES = (
+    "flex",
+    "df",
+    "amazon_sc_ads",
+    "flipkart",
+    "firstcry",
+    "oms_1",
+    "oms_2",
+    "oms",
+)
+DEFAULT_MAX_CONCURRENT_BROWSERS = 3
 DEFAULT_BROWSER_TIMEOUT_SEC = 180.0
 
 
@@ -57,15 +66,64 @@ def get_browser_timeout_sec() -> float:
 
 def _channel_to_portal(channel: str) -> str | None:
     ch = str(channel or "").strip().lower()
-    if ch in ("amazon", "flex", "df", "amazon_flex", "amazon_df", "sellerflex", "amazon_sc", "amazon_ads"):
-        return "amazon"
+    if ch in ("flex", "amazon_flex", "sellerflex"):
+        return "flex"
+    if ch in ("df", "amazon_df"):
+        return "df"
+    if ch in ("amazon", "amazon_sc", "amazon_ads"):
+        return "amazon_sc_ads"
     if ch in ("flipkart", "fk"):
         return "flipkart"
     if ch in ("firstcry", "fc"):
         return "firstcry"
-    if ch in ("oms", "omsguru"):
-        return "oms"
+    if ch in ("oms", "omsguru", "oms_1"):
+        return "oms_1"
+    if ch == "oms_2":
+        return "oms_2"
     return None
+
+
+def is_oms_user2_configured() -> bool:
+    """Return True when both OMS_USER2_EMAIL and OMS_USER2_PASSWORD are set."""
+    return bool(os.getenv("OMS_USER2_EMAIL", "").strip() and os.getenv("OMS_USER2_PASSWORD", "").strip())
+
+
+def get_oms_user2_channels() -> set[str]:
+    """Return set of normalized channels assigned to OMS User 2 (default: {'fc'})."""
+    raw = os.getenv("OMS_USER2_CHANNELS", "fc").strip()
+    out: set[str] = set()
+    for part in raw.split(","):
+        p = part.strip().lower()
+        if not p:
+            continue
+        if p == "firstcry":
+            p = "fc"
+        elif p == "fk":
+            p = "flipkart"
+        out.add(p)
+    return out
+
+
+OMS_USER2_SESSION_OBJECT = "oms_user2_session.json"
+
+
+def resolve_oms_lock_for_channel(channel: str) -> str:
+    """Route a channel to oms_2 when OMS User 2 is configured and assigned, else oms_1."""
+    if not is_oms_user2_configured():
+        return "oms_1"
+    ch = str(channel or "").strip().lower()
+    if ch == "firstcry":
+        ch = "fc"
+    elif ch == "fk":
+        ch = "flipkart"
+    return "oms_2" if ch in get_oms_user2_channels() else "oms_1"
+
+
+def resolve_oms_session_object_for_channel(channel: str, default_object: str = "oms_session_slim.json") -> str:
+    """Return the Supabase Storage session object name for a channel (User 2 vs User 1)."""
+    if resolve_oms_lock_for_channel(channel) == "oms_2":
+        return os.getenv("OMS_USER2_SESSION_OBJECT", OMS_USER2_SESSION_OBJECT).strip() or OMS_USER2_SESSION_OBJECT
+    return default_object
 
 
 def job_needs_browser(job: dict[str, Any]) -> bool:
@@ -95,31 +153,36 @@ def resolve_portals_for_job(job: dict[str, Any]) -> tuple[str, ...]:
     portals: set[str] = set()
 
     if jtype == "scan" and channel in ("portal_audit", "portal_canary"):
-        # Audits hold only a global browser slot upfront and lock each portal
-        # one at a time inside portal_oms_audit so sync lanes aren't starved.
+        # Sniper 1-portal audit acquires ONLY that single channel's lock upfront.
+        chs = params.get("channels")
+        if isinstance(chs, list) and len(chs) == 1:
+            p = _channel_to_portal(str(chs[0]))
+            return (p,) if p else ()
+        # Multi-channel audits hold only a global browser slot upfront and lock each
+        # portal one at a time inside portal_oms_audit so sync lanes aren't starved.
         return ()
     elif jtype == "scan" and channel == "platform_fallback":
         p = _channel_to_portal(str(params.get("channel") or "flex"))
         if p:
             portals.add(p)
-        portals.add("oms")
+        portals.add(resolve_oms_lock_for_channel(str(params.get("channel") or "flex")))
     elif jtype == "scan" and channel == "asin_health_scan":
-        portals.add("amazon")
+        portals.add("amazon_sc_ads")
     elif jtype == "scan":
-        portals.add("oms")
+        portals.add("oms_1")
     elif jtype == "pick":
         p = _channel_to_portal(channel or "sellerflex")
-        portals.add(p or "amazon")
+        portals.add(p or "flex")
     elif jtype == "process":
         p = _channel_to_portal(channel or "flex")
         if p:
             portals.add(p)
-        portals.add("oms")
+        portals.add(resolve_oms_lock_for_channel(channel or "flex"))
     elif jtype == "sync":
         p = _channel_to_portal(channel or "oms")
-        portals.add(p or "oms")
+        portals.add(p or "oms_1")
     elif jtype == "ads":
-        portals.add("amazon")
+        portals.add("amazon_sc_ads")
     else:
         p = _channel_to_portal(channel)
         if p:
@@ -228,8 +291,8 @@ class BrowserSlotGate:
         norm_lane = str(lane or "").strip().lower()
         if self.max_slots < 2:
             return (1,)
-        if norm_lane == "orders":
-            # Orders get Slot 1 first (reserved), and may spill onto higher slots if free.
+        if norm_lane in ("orders", "flex_pick"):
+            # Priority lanes (orders + flex_pick) get Slot 1 first (reserved), and may spill onto higher slots if free.
             return tuple(range(1, self.max_slots + 1))
         if norm_lane:
             # Background lanes (sync/audit/ads/background) are restricted to Slots 2..N.

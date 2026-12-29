@@ -2634,7 +2634,12 @@ def run_portal_oms_audit(
             import contextlib
             from traffic_controller import acquire_portal_lock
             step_owner = f"{runner_host or 'office-pc'}:portal_audit:{ch}"
-            step_lock_portal = "amazon" if ch in ("flex", "df") else ("flipkart" if ch == "flipkart" else ("firstcry" if ch == "fc" else ch))
+            step_lock_portal = (
+                "flex" if ch == "flex"
+                else ("df" if ch == "df"
+                else ("flipkart" if ch == "flipkart"
+                else ("firstcry" if ch == "fc" else ch)))
+            )
             _skip_lk = os.getenv("EHK_SKIP_PORTAL_LOCK", "").strip() == "1"
             _lk_ctx = contextlib.nullcontext() if _skip_lk else acquire_portal_lock(step_lock_portal, owner=step_owner, timeout_sec=120.0)
             with _lk_ctx:

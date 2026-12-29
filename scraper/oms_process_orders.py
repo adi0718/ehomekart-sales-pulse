@@ -3750,6 +3750,61 @@ def _process_batch_id_impl(
     return 0 if ok_batch else 1
 
 
+def _should_yield_for_waiting_process_job(
+    current_channel: str,
+    *,
+    min_wait_sec: float = 120.0,
+    client: Any = None,
+) -> dict[str, Any] | None:
+    """Check ops_jobs for any queued `process` job on another channel waiting > min_wait_sec.
+
+    Returns the waiting job row (so caller can log/yield cleanly and re-enqueue remaining batches),
+    or None if no other channel is starving.
+    """
+    try:
+        sb = client
+        if sb is None:
+            from amazon_session_store import _get_supabase_client
+
+            sb = _get_supabase_client()
+        if sb is None:
+            return None
+        cur_ch = str(current_channel or "").strip().lower()
+        rows = (
+            sb.table("ops_jobs")
+            .select("id,channel,created_at,status,type")
+            .eq("type", "process")
+            .eq("status", "queued")
+            .order("created_at", desc=False)
+            .limit(10)
+            .execute()
+            .data
+            or []
+        )
+        now_dt = datetime.now(timezone.utc)
+        for row in rows:
+            rch = str(row.get("channel") or "").strip().lower()
+            if not rch or rch == cur_ch:
+                continue
+            ca = str(row.get("created_at") or "").strip()
+            if not ca:
+                continue
+            if ca.endswith("Z"):
+                ca = ca[:-1] + "+00:00"
+            try:
+                dt = datetime.fromisoformat(ca)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                wait_sec = (now_dt - dt).total_seconds()
+                if wait_sec > min_wait_sec:
+                    return row
+            except Exception:
+                continue
+    except Exception:
+        return None
+    return None
+
+
 def main() -> None:
     load_office_env(ROOT_DIR / ".env")
     parser = argparse.ArgumentParser()

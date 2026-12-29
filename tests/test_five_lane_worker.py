@@ -22,6 +22,7 @@ class TestFiveLaneRouting(unittest.TestCase):
             ops_worker.LANE_NAMES,
             (
                 "print",
+                "flex_pick",
                 "orders",
                 "audit",
                 "sync_amazon",
@@ -50,7 +51,7 @@ class TestFiveLaneRouting(unittest.TestCase):
         self.assertEqual(ops_worker.classify_job_lane({"type": "process", "channel": "df"}), "orders")
         self.assertEqual(ops_worker.classify_job_lane({"type": "process", "channel": "flipkart"}), "orders")
         self.assertEqual(ops_worker.classify_job_lane({"type": "process", "channel": "fc"}), "orders")
-        self.assertEqual(ops_worker.classify_job_lane({"type": "pick", "channel": "sellerflex"}), "orders")
+        self.assertEqual(ops_worker.classify_job_lane({"type": "pick", "channel": "sellerflex"}), "flex_pick")
         self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": "portal_audit"}), "audit")
         self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": "portal_canary"}), "audit")
         self.assertEqual(ops_worker.classify_job_lane({"type": "scan", "channel": "platform_fallback"}), "audit")
@@ -84,17 +85,17 @@ class TestTrafficControllerLocks(unittest.TestCase):
             )
             try:
                 self.assertFalse(lease1.bypassed)
-                self.assertEqual(lease1.portals, ("amazon", "oms"))
+                self.assertEqual(lease1.portals, ("flex", "oms_1"))
                 self.assertEqual(lease1.browser_slot, 1)
 
-                # Sync job touching Amazon must be blocked by amazon.lock
+                # Same portal (flex) must be blocked by flex.lock (while amazon_sc_ads is independent)
                 with self.assertRaises(TimeoutError):
                     tc.acquire_job_locks(
-                        {"type": "sync", "channel": "amazon_sc"},
-                        lane="sync_amazon",
-                        owner="office-pc:sync_amazon",
+                        {"type": "pick", "channel": "sellerflex"},
+                        lane="flex_pick",
+                        owner="office-pc:flex_pick",
                         wait_timeout_sec=0.15,
-                        max_browsers=2,
+                        max_browsers=3,
                         locks_dir=ldir,
                     )
 
@@ -251,7 +252,7 @@ class TestTrafficControllerLocks(unittest.TestCase):
                     self.assertIsNotNone(ord_lease)
                     assert ord_lease is not None
                     try:
-                        self.assertEqual(ord_lease.portals, ("amazon", "oms"))
+                        self.assertEqual(ord_lease.portals, ("flex", "oms_1"))
                         self.assertEqual(ord_lease.browser_slot, 1)
                     finally:
                         ord_lease.release()

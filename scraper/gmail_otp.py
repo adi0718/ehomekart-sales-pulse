@@ -98,6 +98,7 @@ def fetch_latest_otp(
     cutoff = (min_epoch - 30.0) if min_epoch is not None else (time.time() - 300.0)
     deadline = time.time() + max(5, int(wait_sec))
     needle = sender_contains.strip().lower()
+    imap_err_retries = 0
 
     while time.time() < deadline:
         conn: imaplib.IMAP4_SSL | None = None
@@ -135,6 +136,10 @@ def fetch_latest_otp(
                         return code
         except imaplib.IMAP4.error as exc:
             print(f"[gmail_otp] IMAP auth/protocol error: {type(exc).__name__}", flush=True)
+            if imap_err_retries < 1:
+                imap_err_retries += 1
+                time.sleep(4)
+                continue
             return None
         except Exception as exc:
             print(f"[gmail_otp] IMAP poll error: {type(exc).__name__}", flush=True)

@@ -25,8 +25,25 @@ from typing import Any
 from amazon_session_store import load_office_env
 from profile_lock import LOCKS_DIR
 
-_ATTEMPTED_PORTALS: set[str] = set()
-COOLDOWN_SECONDS = 45 * 60
+_ATTEMPTED_PORTALS_UNTIL: dict[str, float] = {}
+COOLDOWN_SECONDS = 10 * 60
+TRANSIENT_COOLDOWN_SECONDS = 3 * 60
+_TRANSIENT_ERROR_TOKENS = (
+    "imap",
+    "enotfound",
+    "getaddrinfo",
+    "timeout",
+    "timed out",
+    "connection reset",
+    "network",
+    "dns",
+    "temporary",
+)
+
+
+def _is_transient_relogin_error(reason: str) -> bool:
+    r = (reason or "").lower()
+    return any(tok in r for tok in _TRANSIENT_ERROR_TOKENS)
 
 _ABORT_IMMEDIATE_REASONS = (
     "captcha_required",
@@ -627,14 +644,18 @@ def _relogin_firstcry(page: Any) -> tuple[bool, str]:
 
 def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
     """
-    Attempt automated sign-in at most once per portal per process run.
+    Attempt automated sign-in with per-portal TTL cooldown:
+      - 10 min after a normal failed relogin
+      - 3 min after a transient network / DNS / Gmail IMAP error
+      - Cleared immediately on any successful login
     Returns (True, "ok") on success or (False, reason_code) on failure.
     """
     load_office_env()
     key = (portal or "").strip().lower()
-    if key in _ATTEMPTED_PORTALS:
-        return False, "already_attempted"
-    _ATTEMPTED_PORTALS.add(key)
+    now_ts = time.time()
+    mem_until = float(_ATTEMPTED_PORTALS_UNTIL.get(key) or 0.0)
+    if now_ts < mem_until:
+        return False, "cooldown"
 
     cd_file = LOCKS_DIR / f"relogin_{key}.json"
     if cd_file.exists():
@@ -642,7 +663,7 @@ def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
             cd_data = json.loads(cd_file.read_text(encoding="utf-8"))
             if cd_data.get("reason") == "missing_credentials":
                 cd_file.unlink()
-            elif time.time() < float(cd_data.get("until") or 0):
+            elif now_ts < float(cd_data.get("until") or 0):
                 return False, "cooldown"
         except Exception:
             pass
@@ -659,11 +680,15 @@ def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
         else:
             return False, f"unknown_portal:{key}"
     except Exception as exc:
-        print(f"[auto_relogin] Auto-relogin error for {key}: {type(exc).__name__}")
-        return False, f"exception:{type(exc).__name__}"
+        err_name = type(exc).__name__
+        print(f"[auto_relogin] Auto-relogin error for {key}: {err_name}")
+        cd_sec = TRANSIENT_COOLDOWN_SECONDS if _is_transient_relogin_error(f"{err_name} {exc}") else COOLDOWN_SECONDS
+        _ATTEMPTED_PORTALS_UNTIL[key] = time.time() + cd_sec
+        return False, f"exception:{err_name}"
 
     if ok:
         print(f"Auto-relogin succeeded for {key}.")
+        _ATTEMPTED_PORTALS_UNTIL.pop(key, None)
         if cd_file.exists():
             try:
                 cd_file.unlink()
@@ -672,10 +697,12 @@ def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
     else:
         print(f"[auto_relogin] Auto-relogin failed for {key}: {reason}")
         if reason != "missing_credentials":
-            cd_sec = COOLDOWN_SECONDS
+            cd_sec = TRANSIENT_COOLDOWN_SECONDS if _is_transient_relogin_error(reason) else COOLDOWN_SECONDS
+            until_ts = time.time() + cd_sec
+            _ATTEMPTED_PORTALS_UNTIL[key] = until_ts
             try:
                 cd_file.parent.mkdir(parents=True, exist_ok=True)
-                cd_file.write_text(json.dumps({"until": time.time() + cd_sec, "reason": reason}), encoding="utf-8")
+                cd_file.write_text(json.dumps({"until": until_ts, "reason": reason}), encoding="utf-8")
             except Exception:
                 pass
             if reason in _ABORT_IMMEDIATE_REASONS:

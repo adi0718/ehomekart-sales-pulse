@@ -52,6 +52,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 KNOWN_PROFILES = ("omsguru", "sellerflex", "amazon_ads_sc", "flipkart")
 LANE_NAMES = (
     "print",
+    "flex_pick",
     "orders",
     "audit",
     "sync_amazon",
@@ -64,6 +65,7 @@ SYNC_LANE_NAMES = ("sync_amazon", "sync_flipkart", "sync_firstcry", "sync_oms")
 PLANNER_OWNER_LANE = "sync_oms"
 LANE_POLL_SEC: dict[str, float] = {
     "print": 1.5,
+    "flex_pick": 2.0,
     "orders": 2.0,
     "audit": 5.0,
     "sync_amazon": 5.0,
@@ -75,12 +77,14 @@ LANE_POLL_SEC: dict[str, float] = {
 
 
 def classify_job_lane(job: dict[str, Any]) -> str:
-    """Route any ops_jobs row deterministically to one of the 8 functional worker lanes."""
+    """Route any ops_jobs row deterministically to one of the functional worker lanes."""
     jtype = str(job.get("type") or "").strip().lower()
     channel = str(job.get("channel") or "").strip().lower()
 
     if jtype == "scan" and channel == "print_queue":
         return "print"
+    if jtype == "pick" and channel in ("sellerflex", "flex", "amazon_flex"):
+        return "flex_pick"
     if jtype in ("pick", "process"):
         return "orders"
     if jtype == "scan" and channel in ("portal_audit", "portal_canary", "platform_fallback"):
@@ -663,7 +667,7 @@ def _build_commands_for_job(job: dict[str, Any]) -> list[tuple[str, list[str], i
         args = ["--days", days]
         if params.get("scan_counts", True):
             args.append("--scan-counts")
-        return [("sync_oms.py", args, 420)]
+        return [("sync_oms.py", args, 90)]
 
     if jtype == "ads":
         mode = str(params.get("mode") or "auto").strip() or "auto"
@@ -1107,6 +1111,23 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
         return
 
     if jtype_fast == "scan" and jch_fast == "portal_audit":
+        if not _is_network_reachable():
+            with _LOG_LOCK:
+                print(
+                    f"[ops_worker:{host}] portal_audit #{job_id}: skipped immediately (network/DNS unreachable, zero alerts).",
+                    flush=True,
+                )
+            try:
+                client.table("ops_jobs").update(
+                    {
+                        "status": "ok",
+                        "finished_at": _now_iso(),
+                        "error_msg": "skipped_network_unreachable",
+                    }
+                ).eq("id", job_id).execute()
+            except Exception:
+                pass
+            return
         _upsert_heartbeat(client, host, status="busy", active_job_id=job_id)
         run_id = _create_run_row(client, job, host)
         final_st = "error"
@@ -1604,7 +1625,24 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             try:
                 pj = (locals().get("run_row") or {}).get("progress_json") or {}
                 activated = int(pj.get("activated_picklists") or 0)
-                if activated > 0:
+                chain_active = bool(params.get("chain_process"))
+                other_process_active = False
+                if not chain_active:
+                    try:
+                        proc_rows = (
+                            client.table("ops_jobs")
+                            .select("id")
+                            .eq("type", "process")
+                            .in_("status", ["queued", "running"])
+                            .limit(1)
+                            .execute()
+                            .data
+                            or []
+                        )
+                        other_process_active = bool(proc_rows)
+                    except Exception:
+                        other_process_active = False
+                if activated > 0 and not chain_active and not other_process_active:
                     inserted = _try_insert_slot_job(
                         client,
                         {
@@ -1620,6 +1658,12 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                     )
                     if inserted:
                         print(f"[ops_worker:{host}] Enqueued post-pick sync/oms ({job_id})", flush=True)
+                elif activated > 0:
+                    print(
+                        f"[ops_worker:{host}] Skipping post-pick sync/oms ({job_id}): "
+                        f"chain_process={chain_active} process_active={other_process_active}",
+                        flush=True,
+                    )
             except Exception as exc:
                 print(f"[ops_worker:{host}] Warning: failed to enqueue post-pick sync/oms ({job_id}): {exc}", flush=True)
 
@@ -2435,64 +2479,45 @@ def _planner_tick(client: Any, host: str) -> None:
         if "23505" not in str(exc):
             print(f"[planner:{host}] auto-retry check skipped ({exc})", flush=True)
 
-    # 8) Independent read-only Platform Truth vs. OMSGuru audit every 20m (08:00-16:00 IST, paused after 4pm)
-    if 8 <= now_ist_dt.hour < 16 and not active_dispatch_exists:
-        try:
-            audit_bucket = int(now_utc.timestamp() // (20 * 60))
-            audit_slot_key = f"portal_audit|{today_str}|{audit_bucket}"
-            inserted_aud = _try_insert_slot_job(
-                client,
-                {
-                    "type": "scan",
-                    "channel": "portal_audit",
-                    "params": {},
-                    "source": "schedule",
-                    "priority": 18,
-                    "status": "queued",
-                    "slot_key": audit_slot_key,
-                    "requested_by": f"planner:{host}",
-                },
-            )
-            if inserted_aud:
-                print(f"[planner:{host}] Enqueued independent portal audit {audit_slot_key}", flush=True)
-        except Exception as exc:
-            if "23505" not in str(exc):
-                print(f"[planner:{host}] portal audit enqueue skipped ({exc})", flush=True)
-
-    # 8b) CPT-aligned portal audits at T-15m and T-5m (Flex 2:00/2:30/3:00/4:00 PM; DF & Flipkart 2:00 PM)
+    # 8) 9 targeted 1-portal sniper audits/day (replaces 20m bulk 4-portal sweep & T-5m duplicates).
+    # Each job passes a single target channel channels=[ch] and acquires ONLY that channel's lock.
+    # Zero checks run after a channel's CPT passes.
+    SNIPER_AUDIT_SCHEDULE: tuple[tuple[int, str], ...] = (
+        (11 * 60 + 30, "fc"),        # 11:30 IST (firstcry.lock)
+        (11 * 60 + 45, "flipkart"),  # 11:45 IST (flipkart.lock)
+        (12 * 60 + 45, "df"),        # 12:45 IST (df.lock)
+        (13 * 60 + 42, "flipkart"),  # 13:42 IST (flipkart.lock)
+        (13 * 60 + 44, "df"),        # 13:44 IST (df.lock)
+        (13 * 60 + 46, "flex"),      # 13:46 IST (flex.lock)
+        (14 * 60 + 15, "flex"),      # 14:15 IST (flex.lock)
+        (14 * 60 + 45, "flex"),      # 14:45 IST (flex.lock)
+        (15 * 60 + 45, "flex"),      # 15:45 IST (flex.lock)
+    )
     if not active_dispatch_exists:
         try:
             now_min = now_ist_dt.hour * 60 + now_ist_dt.minute
-            cpt_audit_plan = [
-                (14 * 60, ["flex", "df", "flipkart"]),
-                (14 * 60 + 30, ["flex"]),
-                (15 * 60, ["flex"]),
-                (16 * 60, ["flex"]),
-            ]
-            for cpt_m, chs in cpt_audit_plan:
-                hhmm = f"{cpt_m // 60:02d}{cpt_m % 60:02d}"
-                for offset_m in (15, 5):
-                    target_m = cpt_m - offset_m
-                    if target_m <= now_min <= target_m + 3:
-                        sk = f"cpt_portal_audit|{today_str}|{hhmm}|T-{offset_m}"
-                        ins_cpt = _try_insert_slot_job(
-                            client,
-                            {
-                                "type": "scan",
-                                "channel": "portal_audit",
-                                "params": {"channels": chs},
-                                "source": "schedule",
-                                "priority": 45,
-                                "status": "queued",
-                                "slot_key": sk,
-                                "requested_by": f"planner:{host}",
-                            },
-                        )
-                        if ins_cpt:
-                            print(f"[planner:{host}] Enqueued CPT portal audit {sk} ({','.join(chs)})", flush=True)
+            for target_m, ch in SNIPER_AUDIT_SCHEDULE:
+                if target_m <= now_min <= target_m + 3:
+                    hhmm = f"{target_m // 60:02d}{target_m % 60:02d}"
+                    sk = f"sniper_audit|{today_str}|{ch}|{hhmm}"
+                    ins_aud = _try_insert_slot_job(
+                        client,
+                        {
+                            "type": "scan",
+                            "channel": "portal_audit",
+                            "params": {"channels": [ch]},
+                            "source": "schedule",
+                            "priority": 45,
+                            "status": "queued",
+                            "slot_key": sk,
+                            "requested_by": f"planner:{host}",
+                        },
+                    )
+                    if ins_aud:
+                        print(f"[planner:{host}] Enqueued sniper 1-portal audit {sk} ({ch})", flush=True)
         except Exception as exc:
             if "23505" not in str(exc):
-                print(f"[planner:{host}] CPT portal audit enqueue skipped ({exc})", flush=True)
+                print(f"[planner:{host}] sniper portal audit enqueue skipped ({exc})", flush=True)
 
     # 7) Scheduled Amazon Ads: 00:01 IST reset + 30-min boost/portfolio (:17 and :47 IST, skipping 00:17)
     try:
