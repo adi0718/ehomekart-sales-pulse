@@ -340,16 +340,42 @@ def should_resolve_portal_mismatch(
     return True
 
 
+def _lookup_known_flex_oids(sb: Any, order_ids: list[str]) -> set[str]:
+    """Return uppercase Seller Flex order IDs already recorded in Supabase oms_orders."""
+    if sb is None or not order_ids:
+        return set()
+    known: set[str] = set()
+    cleaned = sorted({str(x).strip() for x in order_ids if str(x).strip()})
+    for i in range(0, len(cleaned), 50):
+        chunk = cleaned[i : i + 50]
+        try:
+            r = (
+                sb.table("oms_orders")
+                .select("channel_order_id")
+                .in_("channel_order_id", chunk)
+                .execute()
+            )
+            for row in r.data or []:
+                oid = str(row.get("channel_order_id") or "").strip().upper()
+                if oid:
+                    known.add(oid)
+        except Exception:
+            continue
+    return known
+
+
 def compare_portal_vs_oms(
     portal_results: dict[str, dict[str, Any]],
     oms_new_counts: dict[str, int],
     *,
     emitted_pdf_text: str = "",
     today_ist: str | None = None,
+    oms_known_oids: set[str] | list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Pure comparison helper: returns mismatch entries where Platform Truth shows unprocessed orders missing from OMS/Drive."""
     mismatches: list[dict[str, Any]] = []
     pdf_upper = (emitted_pdf_text or "").upper()
+    known_upper = {str(x).strip().upper() for x in (oms_known_oids or ()) if str(x).strip()}
     t_ist = (today_ist or _now_ist().strftime("%Y-%m-%d")).strip()
     for ch in ("flex", "df", "fc", "flipkart"):
         pr = portal_results.get(ch) or {}
@@ -365,6 +391,15 @@ def compare_portal_vs_oms(
                 for oid, st in smap.items()
                 if str(oid).strip() and "ready to pack" in str(st or "").lower()
             ]
+            packed_oids = [
+                str(oid).strip()
+                for oid, st in smap.items()
+                if str(oid).strip() and "packed" in str(st or "").lower()
+            ]
+            missing_packed = [
+                oid for oid in packed_oids
+                if oid.upper() not in pdf_upper and oid.upper() not in known_upper
+            ]
             if asgn_cnt > 0 or rtp_oids:
                 missing_rtp = [oid for oid in rtp_oids if oid.upper() not in pdf_upper]
                 mismatches.append(
@@ -375,6 +410,20 @@ def compare_portal_vs_oms(
                         "missing_order_ids": (missing_rtp or rtp_oids)[:25],
                         "portal_url": pr.get("portal_url") or PORTAL_URLS.get("flex", ""),
                         "note": f"Assigned={asgn_cnt} Ready-to-pack in Seller Flex (not yet packed on portal)",
+                    }
+                )
+            elif missing_packed:
+                mismatches.append(
+                    {
+                        "channel": "flex",
+                        "platform_unshipped": len(missing_packed),
+                        "oms_new": int(oms_new_counts.get("flex") or 0),
+                        "missing_order_ids": missing_packed[:25],
+                        "portal_url": pr.get("portal_url") or PORTAL_URLS.get("flex", ""),
+                        "note": (
+                            f"Packed-but-missing-label in Seller Flex "
+                            f"({len(missing_packed)} unprinted/absent from PDF/OMS)"
+                        ),
                     }
                 )
             continue
@@ -2672,11 +2721,22 @@ def run_portal_oms_audit(
 
     step(jr, "comparing portal vs OMS counts")
     heartbeat(jr)
+    _flex_pr = portal_results.get("flex") or {}
+    _pdf_upper = (pdf_txt or "").upper()
+    _flex_packed_missing_pdf = [
+        str(oid).strip()
+        for oid, st in (_flex_pr.get("order_status_map") or {}).items()
+        if str(oid).strip()
+        and "packed" in str(st or "").lower()
+        and str(oid).strip().upper() not in _pdf_upper
+    ]
+    _known_flex_oids = _lookup_known_flex_oids(sb, _flex_packed_missing_pdf)
     raw_mismatches = compare_portal_vs_oms(
         portal_results,
         oms_new,
         emitted_pdf_text=pdf_txt,
         today_ist=date_str,
+        oms_known_oids=_known_flex_oids,
     )
     mismatches: list[dict[str, Any]] = []
     for mm in raw_mismatches:

@@ -67,6 +67,41 @@ class TestAuditAlertFixes20261229(unittest.TestCase):
         self.assertEqual(mock_rec.call_args[0][0], "audit_nav_error")
         self.assertEqual(mock_rec.call_args[1]["channel"], "flex")
 
+    def test_flex_packed_missing_label_flagged_vs_present_in_pdf(self) -> None:
+        pr_missing = {
+            "flex": {
+                "status": "ok",
+                "new_orders": 0,
+                "assigned_picklist": 0,
+                "unshipped_count": 0,
+                "order_status_map": {
+                    "171-6418492-9491508": "Packed",
+                    "407-2766593-5562740": "Packed",
+                },
+            }
+        }
+        # 171-6418492-9491508 is absent from PDF/OMS -> flagged; 407-2766593-5562740 is in PDF -> not flagged.
+        mm = poa.compare_portal_vs_oms(
+            pr_missing,
+            {"flex": 0},
+            emitted_pdf_text="Invoice for order 407-2766593-5562740",
+            oms_known_oids=set(),
+        )
+        self.assertEqual(len(mm), 1)
+        self.assertEqual(mm[0]["channel"], "flex")
+        self.assertEqual(mm[0]["missing_order_ids"], ["171-6418492-9491508"])
+        self.assertEqual(mm[0]["platform_unshipped"], 1)
+        self.assertIn("missing-label", mm[0]["note"].lower())
+
+        # When both Packed orders are present (one in PDF, one in oms_known_oids) -> not flagged.
+        mm_ok = poa.compare_portal_vs_oms(
+            pr_missing,
+            {"flex": 0},
+            emitted_pdf_text="Invoice for order 407-2766593-5562740",
+            oms_known_oids={"171-6418492-9491508"},
+        )
+        self.assertEqual(mm_ok, [])
+
 
 if __name__ == "__main__":
     unittest.main()
