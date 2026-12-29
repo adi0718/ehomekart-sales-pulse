@@ -119,17 +119,17 @@ _SEEN_SLOT_KEYS: set[str] = set()
 _SEEN_SLOT_DAY: str = ""
 _SLOT_CACHE_LOCK = threading.Lock()
 DAYTIME_SYNC_CADENCE_SEC = {
-    "oms": 30 * 60,
+    "oms": 10 * 60,
     "flipkart": 45 * 60,
     "amazon_sc": 10 * 60,
 }
 EVENING_SYNC_CADENCE_SEC = {
-    "oms": 30 * 60,
+    "oms": 10 * 60,
     "flipkart": 45 * 60,
     "amazon_sc": 5 * 60,
 }
 NIGHTTIME_SYNC_CADENCE_SEC = {
-    "oms": 120 * 60,
+    "oms": 30 * 60,
     "flipkart": 120 * 60,
     "amazon_sc": 30 * 60,
 }
