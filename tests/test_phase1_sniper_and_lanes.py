@@ -188,5 +188,79 @@ class TestSyncOmsCapAndInterBatchYield(unittest.TestCase):
         )
 
 
+class TestFlipkartMobileRelogin(unittest.TestCase):
+    def test_prefers_mobile_selectors_and_falls_back_to_short_url(self) -> None:
+        fake_page = MagicMock()
+        fake_page.url = "https://seller.flipkart.com/index.html#dashboard/active-orders"
+        calls: list[tuple[tuple[str, ...], str]] = []
+
+        def _fake_fill(_page, selectors, value):
+            calls.append((tuple(selectors), value))
+            # Succeed only after navigating to short URL and when input[type='tel'] is offered
+            return fake_page.goto.called and "input[type='tel']" in selectors
+
+        def _fake_goto(url, **_kwargs):
+            fake_page.url = url
+
+        fake_page.goto.side_effect = _fake_goto
+        fake_page.locator.return_value.count.return_value = 0
+
+        with patch.dict(
+            os.environ,
+            {
+                "FLIPKART_MOBILE": "9876543210",
+                "FLIPKART_EMAIL": "seller@example.com",
+                "FLIPKART_PASSWORD": "",
+                "GMAIL_OTP_EMAIL": "",
+                "GMAIL_OTP_APP_PASSWORD": "",
+            },
+            clear=False,
+        ), patch.object(auto_relogin, "_fill_first_visible", side_effect=_fake_fill), patch.object(
+            auto_relogin, "_click_first_visible", return_value=True
+        ), patch.object(auto_relogin, "_has_flipkart_otp_prompt", return_value=False):
+            ok, reason = auto_relogin._relogin_flipkart(fake_page)
+
+        self.assertTrue(fake_page.goto.called)
+        self.assertEqual(fake_page.goto.call_args[0][0], "https://seller.flipkart.com/")
+        self.assertGreaterEqual(len(calls), 3)
+        first_selectors, first_val = calls[0]
+        self.assertEqual(first_val, "9876543210")
+        self.assertLess(first_selectors.index("input[type='tel']"), first_selectors.index("input[type='email']"))
+        self.assertFalse(ok)
+        self.assertNotEqual(reason, "username_field_not_found")
+
+    def test_falls_back_to_email_selectors_first_when_mobile_unset(self) -> None:
+        fake_page = MagicMock()
+        fake_page.url = "https://seller.flipkart.com/"
+        seen: list[tuple[tuple[str, ...], str]] = []
+
+        def _fake_fill(_page, selectors, value):
+            seen.append((tuple(selectors), value))
+            return True
+
+        fake_page.locator.return_value.count.return_value = 0
+
+        with patch.dict(
+            os.environ,
+            {
+                "FLIPKART_MOBILE": "",
+                "FLIPKART_EMAIL": "seller@example.com",
+                "FLIPKART_PASSWORD": "",
+                "GMAIL_OTP_EMAIL": "",
+                "GMAIL_OTP_APP_PASSWORD": "",
+            },
+            clear=False,
+        ), patch.object(auto_relogin, "_fill_first_visible", side_effect=_fake_fill), patch.object(
+            auto_relogin, "_click_first_visible", return_value=True
+        ), patch.object(auto_relogin, "_has_flipkart_otp_prompt", return_value=False):
+            ok, reason = auto_relogin._relogin_flipkart(fake_page)
+
+        first_selectors, first_val = seen[0]
+        self.assertEqual(first_val, "seller@example.com")
+        self.assertLess(first_selectors.index("input[type='email']"), first_selectors.index("input[type='tel']"))
+        self.assertFalse(ok)
+        self.assertNotEqual(reason, "username_field_not_found")
+
+
 if __name__ == "__main__":
     unittest.main()

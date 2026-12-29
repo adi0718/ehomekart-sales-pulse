@@ -432,22 +432,47 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
         page.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=45000)
         page.wait_for_timeout(1500)
 
-    # Open the login modal if landing page shows a Login button
-    user_selectors = (
+    # Prefer mobile-number input selectors (when FLIPKART_MOBILE is set), then fall back to email/username
+    mobile_selectors = (
         "input[placeholder*='Mobile' i]",
+        "input[placeholder*='Phone' i]",
+        "input[placeholder*='10-digit' i]",
+        "input[placeholder*='Number' i]",
+        "input[type='tel']",
+        "input[name*='mobile' i]",
+        "input[name*='phone' i]",
+        "input[name='contact']",
+        "input[id*='mobile' i]",
+        "input[id*='phone' i]",
+        "input[autocomplete='tel']",
+        "input[inputmode='tel']",
+        "input[inputmode='numeric']",
+    )
+    email_selectors = (
         "input[placeholder*='Email' i]",
         "input[name='username']",
         "input[name='email']",
         "input[type='email']",
         "input[type='text']:visible",
     )
-    if not _fill_first_visible(page, user_selectors, login_id):
+    user_selectors = (mobile_selectors + email_selectors) if mobile else (email_selectors + mobile_selectors)
+
+    def _try_open_and_fill() -> bool:
+        if _fill_first_visible(page, user_selectors, login_id):
+            return True
         _click_first_visible(
             page,
             ("button:has-text('Login')", "button:has-text('Log in')", "a:has-text('Login')"),
         )
         page.wait_for_timeout(1500)
-        if not _fill_first_visible(page, user_selectors, login_id):
+        return _fill_first_visible(page, user_selectors, login_id)
+
+    if not _try_open_and_fill():
+        # Deep hash routes (e.g. #dashboard/active-orders) sometimes suppress the login modal.
+        if (page.url or "").lower().rstrip("/") != "https://seller.flipkart.com":
+            page.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=45000)
+            page.wait_for_timeout(1500)
+        if not _try_open_and_fill():
             return False, "username_field_not_found"
 
     page.wait_for_timeout(300)
