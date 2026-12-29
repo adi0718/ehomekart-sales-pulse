@@ -1996,6 +1996,7 @@ class TestPerSlotOrderScope(unittest.TestCase):
 
         with (
             patch.object(ops_worker, "datetime", FakeDateTime14),
+            patch.object(ops_worker, "_is_network_reachable", return_value=True),
             patch.object(ops_worker, "_try_insert_slot_job", side_effect=fake_insert),
             patch.object(ops_worker, "_sync_schedule_tick", return_value=None, create=True),
         ):
@@ -2011,6 +2012,7 @@ class TestPerSlotOrderScope(unittest.TestCase):
         inserted_payloads.clear()
         with (
             patch.object(ops_worker, "datetime", FakeDateTime),
+            patch.object(ops_worker, "_is_network_reachable", return_value=True),
             patch.object(ops_worker, "_try_insert_slot_job", side_effect=fake_insert),
             patch.object(ops_worker, "_sync_schedule_tick", return_value=None, create=True),
         ):
