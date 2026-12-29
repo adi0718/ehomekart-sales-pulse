@@ -2055,31 +2055,39 @@ export default async function handler(req, res) {
   }
 
   if (action === 'oms_sync') {
+    const omsOnlyMode =
+      process.env.EHK_OMS_ONLY_MODE !== '0' && process.env.VITE_OMS_ONLY_MODE !== 'false';
     if (useQueue) {
-      const results = await Promise.all([
+      const jobsToEnqueue = [
         enqueueOpsJob(supabaseUrl, serviceKey, {
           type: 'sync',
           channel: 'oms',
-          params: { days: '1', scan_counts: true },
+          params: { days: '1', scan_counts: true, fetch_new: true },
           priority: 40,
           requested_by: auth.email,
         }),
-        enqueueOpsJob(supabaseUrl, serviceKey, {
-          type: 'sync',
-          channel: 'flipkart',
-          params: {},
-          priority: 40,
-          requested_by: auth.email,
-        }),
-        enqueueOpsJob(supabaseUrl, serviceKey, {
-          type: 'sync',
-          channel: 'amazon_sc',
-          params: { days: '3' },
-          priority: 30,
-          requested_by: auth.email,
-        }),
-      ]);
+      ];
+      if (!omsOnlyMode) {
+        jobsToEnqueue.push(
+          enqueueOpsJob(supabaseUrl, serviceKey, {
+            type: 'sync',
+            channel: 'flipkart',
+            params: {},
+            priority: 40,
+            requested_by: auth.email,
+          }),
+          enqueueOpsJob(supabaseUrl, serviceKey, {
+            type: 'sync',
+            channel: 'amazon_sc',
+            params: { days: '3' },
+            priority: 30,
+            requested_by: auth.email,
+          })
+        );
+      }
+      const results = await Promise.all(jobsToEnqueue);
       const first = results[0];
+      const extraIds = results.slice(1).map((r) => '#' + r.job.id).join(', ');
       return res.status(200).json({
         ok: true,
         mode: 'queue',
@@ -2089,7 +2097,9 @@ export default async function handler(req, res) {
         position: first.position,
         onlineWorkers: workerInfo.online.map((w) => w.host),
         dispatchedAt: new Date().toISOString(),
-        message: `Queued #${first.job.id} (+${results.slice(1).map((r) => '#' + r.job.id).join(', ')}), position ${first.position} (${hostSummary}).`,
+        message: extraIds
+          ? `Queued #${first.job.id} (+${extraIds}), position ${first.position} (${hostSummary}).`
+          : `Queued OMS sync #${first.job.id}, position ${first.position} (${hostSummary}).`,
       });
     }
     const result = await dispatchWorkflow(githubPat, 'oms_sync.yml', { days: '1' });
