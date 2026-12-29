@@ -1454,6 +1454,8 @@ export default async function handler(req, res) {
   }
 
   if (action === 'flex_chain') {
+    const omsOnlyMode =
+      process.env.EHK_OMS_ONLY_MODE !== '0' && process.env.VITE_OMS_ONLY_MODE !== 'false';
     if (!useQueue) {
       return res.status(503).json({
         error: 'WORKER_OFFLINE',
@@ -1463,6 +1465,37 @@ export default async function handler(req, res) {
     const rawDates = body.sellerflex_dates || body.dates;
     const isDryRun = Boolean(body.dry_run);
     const { dates, future_date } = datesToArg(rawDates);
+    if (omsOnlyMode) {
+      const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
+        type: 'process',
+        channel: 'flex',
+        params: {
+          dry_run: isDryRun,
+          dates,
+          future_date,
+          include_prepull: Boolean(rawDates?.future),
+          notify: !isDryRun,
+          target_date: resolveDefaultTargetDateIst(body.target_date),
+        },
+        priority: isDryRun ? 80 : 100,
+        requested_by: auth.email,
+      });
+      const labelTxt = isDryRun ? 'Flex OMS Dry Run' : 'Flex OMS Process';
+      return res.status(200).json({
+        ok: true,
+        mode: 'queue',
+        action,
+        jobId: q.job.id,
+        job_id: q.job.id,
+        position: q.position,
+        deduped: q.deduped,
+        onlineWorkers: workerInfo.online.map((w) => w.host),
+        dispatchedAt: new Date().toISOString(),
+        message: q.deduped
+          ? `Already active: #${q.job.id} (${q.job.status}) for ${labelTxt}.`
+          : `Queued #${q.job.id} (${labelTxt}, OMS-only), position ${q.position} (${hostSummary}).`,
+      });
+    }
     const q = await enqueueOpsJob(supabaseUrl, serviceKey, {
       type: 'pick',
       channel: 'sellerflex',
@@ -1496,6 +1529,14 @@ export default async function handler(req, res) {
   }
 
   if (action === 'portal_audit') {
+    const omsOnlyMode =
+      process.env.EHK_OMS_ONLY_MODE !== '0' && process.env.VITE_OMS_ONLY_MODE !== 'false';
+    if (omsOnlyMode) {
+      return res.status(403).json({
+        error: 'OMS_ONLY_MODE',
+        message: 'Direct portal audits are paused in OMS-only mode.',
+      });
+    }
     const chs = Array.isArray(body?.channels) && body.channels.length
       ? body.channels.map((c) => String(c).trim().toLowerCase()).filter((c) => ['flex', 'df', 'flipkart', 'fc'].includes(c))
       : ['flex', 'df', 'flipkart', 'fc'];
@@ -1894,6 +1935,14 @@ export default async function handler(req, res) {
   }
 
   if (action === 'sellerflex_activate' || action === 'sellerflex_inspect') {
+    const omsOnlyMode =
+      process.env.EHK_OMS_ONLY_MODE !== '0' && process.env.VITE_OMS_ONLY_MODE !== 'false';
+    if (omsOnlyMode) {
+      return res.status(403).json({
+        error: 'OMS_ONLY_MODE',
+        message: 'Direct Seller Flex portal actions are paused in OMS-only mode. Process via OMSGuru instead.',
+      });
+    }
     const isDry = action === 'sellerflex_inspect';
     const { dates, future_date } = datesToArg(body.sellerflex_dates);
     if (useQueue) {
