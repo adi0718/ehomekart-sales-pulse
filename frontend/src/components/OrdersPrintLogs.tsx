@@ -216,6 +216,7 @@ const OrdersPrintLogsInner: React.FC<OrdersPrintLogsProps> = ({ session }) => {
     if (append) setLoadingMore(true);
     const run = (async () => {
       try {
+        const tomorrowIst = getIstDateStr(new Date(Date.now() + 86400 * 1000));
         const sincePart = useDelta ? `&since=${encodeURIComponent(latestTsRef.current)}` : '';
         const resp = await fetch(
           `/api/order-actions?print_logs=1&date=${encodeURIComponent(todayIst)}&limit=30&offset=${offset}${sincePart}`,
@@ -226,7 +227,30 @@ const OrdersPrintLogsInner: React.FC<OrdersPrintLogsProps> = ({ session }) => {
         );
         if (!resp.ok) return;
         const data = await resp.json();
-        const nextLogs: PrintLogEntry[] = Array.isArray(data?.logs) ? data.logs : [];
+        let nextLogs: PrintLogEntry[] = Array.isArray(data?.logs) ? data.logs : [];
+        if (!append && offset === 0) {
+          try {
+            const tResp = await fetch(
+              `/api/order-actions?print_logs=1&date=${encodeURIComponent(tomorrowIst)}&limit=30&offset=0`,
+              {
+                headers: { Authorization: `Bearer ${session.access_token}` },
+                cache: 'no-store',
+              }
+            );
+            if (tResp.ok) {
+              const tData = await tResp.json();
+              const tLogs: PrintLogEntry[] = Array.isArray(tData?.logs) ? tData.logs : [];
+              if (tLogs.length > 0) {
+                const seenIds = new Set(nextLogs.map((x) => x.id));
+                const combined = [...tLogs.filter((x) => !seenIds.has(x.id)), ...nextLogs];
+                combined.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+                nextLogs = combined;
+              }
+            }
+          } catch {
+            // ignore tomorrow log fetch error
+          }
+        }
         const isDelta = Boolean(data?.isDelta) && useDelta;
         let mergedForCache: PrintLogEntry[] | null = null;
         if (append) {
