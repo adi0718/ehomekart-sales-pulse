@@ -1139,14 +1139,27 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             notify_flag = not bool(params_fast.get("no_notify", False))
             force_proof_flag = bool(params_fast.get("force_proof", False))
             skip_auto_resync = bool(params_fast.get("auto_resync_done", False)) or bool(params_fast.get("no_auto_resync", False))
-            aud_res = run_portal_oms_audit(
-                channels=chs,
-                notify=notify_flag,
-                force_proof=force_proof_flag,
-                run_id=run_id,
-                runner_host=host,
-                defer_stale_oms_alert=not skip_auto_resync,
-            )
+            # When ops_worker already holds the portal lock for a 1-portal sniper audit,
+            # tell portal_oms_audit not to re-acquire the same lock (avoids 120s self-deadlock).
+            _prev_skip_lk = os.environ.get("EHK_SKIP_PORTAL_LOCK")
+            _worker_holds_portal = bool(chs and len(chs) == 1)
+            if _worker_holds_portal:
+                os.environ["EHK_SKIP_PORTAL_LOCK"] = "1"
+            try:
+                aud_res = run_portal_oms_audit(
+                    channels=chs,
+                    notify=notify_flag,
+                    force_proof=force_proof_flag,
+                    run_id=run_id,
+                    runner_host=host,
+                    defer_stale_oms_alert=not skip_auto_resync,
+                )
+            finally:
+                if _worker_holds_portal:
+                    if _prev_skip_lk is None:
+                        os.environ.pop("EHK_SKIP_PORTAL_LOCK", None)
+                    else:
+                        os.environ["EHK_SKIP_PORTAL_LOCK"] = _prev_skip_lk
             stale_chs = [
                 str(c).strip().lower()
                 for c in (aud_res.get("deferred_stale_channels") or [])
