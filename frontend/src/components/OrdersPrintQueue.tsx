@@ -1364,7 +1364,9 @@ export const OrdersPrintQueue: React.FC<OrdersPrintQueueProps> = ({ session, onC
               return { item, matched };
             });
             const unmatchedFailed = failedOrders.filter((fo) => !matchedFoIds.has(fo.id));
-            const b2bOrders = manifest?.fc_b2b_orders || [];
+            const b2bOrders = (manifest?.fc_b2b_orders || []).filter(
+              (b) => !b.awb_scanned || !b.oms_overridden || b.state !== 'tspl_queued'
+            );
             return (
               <>
                 {b2bOrders.length > 0 && (
