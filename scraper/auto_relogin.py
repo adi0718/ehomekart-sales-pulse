@@ -427,62 +427,70 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
     if not login_id:
         return False, "missing_credentials"
 
-    # Always use the short Flipkart URL so the login modal renders cleanly
-    if "seller.flipkart.com" not in (page.url or "").lower():
-        page.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=45000)
-        page.wait_for_timeout(1500)
+    # Always navigate cleanly to root seller.flipkart.com when the login modal input isn't visible
+    modal_input_sel = "input[placeholder='Mobile number or email']"
+    def _modal_input_visible() -> bool:
+        try:
+            loc = page.locator(modal_input_sel).first
+            return loc.count() > 0 and loc.is_visible()
+        except Exception:
+            return False
 
-    # Prefer exact Flipkart login modal selector first (avoid matching footer Contact Us `name='contactInformation'`)
-    mobile_selectors = (
-        "input[placeholder='Mobile number or email']",
-        "input[placeholder*='Mobile number or email' i]",
-        "input[placeholder*='Mobile' i]:not([name='contactInformation'])",
-        "input[placeholder*='Phone' i]:not([name='contactInformation'])",
-        "input[placeholder*='10-digit' i]",
-        "input[placeholder*='Number' i]:not([name='contactInformation'])",
-        "input[type='tel']",
-        "input[name*='mobile' i]",
-        "input[name*='phone' i]",
-        "input[name='contact']",
-        "input[id*='mobile' i]",
-        "input[id*='phone' i]",
-        "input[autocomplete='tel']",
-        "input[inputmode='tel']",
-        "input[inputmode='numeric']",
-    )
-    email_selectors = (
-        "input[placeholder*='Email' i]",
-        "input[name='username']",
-        "input[name='email']",
-        "input[type='email']",
-        "input[type='text']:visible",
-    )
-    user_selectors = (mobile_selectors + email_selectors) if mobile else (email_selectors + mobile_selectors)
-
-    def _try_open_and_fill() -> bool:
-        if _fill_first_visible(page, user_selectors, login_id):
-            return True
-        _click_first_visible(
-            page,
-            ("button:has-text('Login')", "button:has-text('Log in')", "a:has-text('Login')"),
-        )
-        page.wait_for_timeout(1500)
-        return _fill_first_visible(page, user_selectors, login_id)
-
-    if not _try_open_and_fill():
-        # Deep hash routes (e.g. #dashboard/active-orders) sometimes suppress the login modal.
+    if not _modal_input_visible():
         if (page.url or "").lower().rstrip("/") != "https://seller.flipkart.com":
             page.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=45000)
-            page.wait_for_timeout(1500)
-        if not _try_open_and_fill():
-            return False, "username_field_not_found"
+        try:
+            login_btn = page.locator("button:has-text('Login')").first
+            login_btn.wait_for(state="visible", timeout=15000)
+            login_btn.click(timeout=5000)
+        except Exception:
+            _click_first_visible(
+                page,
+                ("button:has-text('Login')", "button:has-text('Log in')", "a:has-text('Login')"),
+            )
+        try:
+            page.locator(modal_input_sel).first.wait_for(state="visible", timeout=12000)
+        except Exception:
+            pass
 
-    page.wait_for_timeout(300)
+    if _modal_input_visible():
+        page.locator(modal_input_sel).first.fill(login_id)
+        filled_user = True
+    else:
+        # Strict fallback: never touch the footer Contact Us form fields
+        safe_user_selectors = (
+            "input[placeholder*='Mobile number or email' i]",
+            "input[placeholder*='Mobile' i]:not([name='contactInformation']):not([name='fullName'])",
+            "input[placeholder*='Phone' i]:not([name='contactInformation']):not([name='fullName'])",
+            "input[type='tel']:not([name='contactInformation'])",
+            "input[name='username']",
+            "input[name='email']:not([name='contactInformation'])",
+            "input[type='email']:not([name='contactInformation'])",
+        )
+        filled_user = _fill_first_visible(page, safe_user_selectors, login_id)
+
+    if not filled_user:
+        return False, "username_field_not_found"
+
+    page.wait_for_timeout(400)
     t_before_otp = time.time()
-    _click_first_visible(
-        page,
-        ("button:has-text('Continue')", "button:has-text('Next')", "button[type='submit']"),
-    )
+    cont_clicked = False
+    try:
+        cont_btn = page.locator("button:has-text('Continue')").first
+        cont_btn.wait_for(state="visible", timeout=8000)
+        if not cont_btn.is_disabled():
+            cont_btn.click(timeout=5000)
+            cont_clicked = True
+    except Exception:
+        pass
+    if not cont_clicked:
+        cont_clicked = _click_first_visible(
+            page,
+            ("button:has-text('Continue')", "button:has-text('Next')", "button[type='submit']"),
+        )
+    print(f"[auto_relogin] Filled Flipkart login modal & clicked Continue: {cont_clicked}", flush=True)
+    if not cont_clicked:
+        return False, "continue_button_not_clickable"
     page.wait_for_timeout(2000)
 
     # Check if password field appeared (legacy flow)
@@ -542,7 +550,12 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
             otp_single.first.fill(otp)
             filled_otp = True
         else:
-            digit_inputs = page.locator("input[maxlength='1']:visible, input[type='tel']:visible, input[type='text']:visible")
+            # Prefer strict 1-digit OTP boxes (avoid typing into footer Contact Us inputs)
+            digit_inputs = page.locator("input[maxlength='1']:visible")
+            if digit_inputs.count() < len(otp):
+                digit_inputs = page.locator(
+                    "input[type='tel']:visible:not([name='contactInformation']):not([name='fullName']):not([name='message'])"
+                )
             if digit_inputs.count() >= len(otp):
                 for idx, ch in enumerate(otp):
                     digit_inputs.nth(idx).fill(ch)
