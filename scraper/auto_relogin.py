@@ -432,12 +432,14 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
         page.goto("https://seller.flipkart.com/", wait_until="domcontentloaded", timeout=45000)
         page.wait_for_timeout(1500)
 
-    # Prefer mobile-number input selectors (when FLIPKART_MOBILE is set), then fall back to email/username
+    # Prefer exact Flipkart login modal selector first (avoid matching footer Contact Us `name='contactInformation'`)
     mobile_selectors = (
-        "input[placeholder*='Mobile' i]",
-        "input[placeholder*='Phone' i]",
+        "input[placeholder='Mobile number or email']",
+        "input[placeholder*='Mobile number or email' i]",
+        "input[placeholder*='Mobile' i]:not([name='contactInformation'])",
+        "input[placeholder*='Phone' i]:not([name='contactInformation'])",
         "input[placeholder*='10-digit' i]",
-        "input[placeholder*='Number' i]",
+        "input[placeholder*='Number' i]:not([name='contactInformation'])",
         "input[type='tel']",
         "input[name*='mobile' i]",
         "input[name*='phone' i]",
