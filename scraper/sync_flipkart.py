@@ -240,7 +240,7 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                     flush=True,
                 )
 
-                if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
+                if graphql_seen[0] == 0 and _looks_logged_out():
                     relogin_ok, _ = try_auto_relogin(page, "flipkart")
                     if relogin_ok:
                         graphql_seen[0] = 0
@@ -260,7 +260,7 @@ def fetch_flipkart_shipments(session_path: Path) -> list[tuple[str, dict[str, An
                                 except Exception:
                                     pass
                                 page.wait_for_timeout(400)
-                if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
+                if graphql_seen[0] == 0 and _looks_logged_out():
                     logged_in_ok = False
                     print(
                         "FLIPKART_SESSION_EXPIRED: Redirected to Flipkart login. "
