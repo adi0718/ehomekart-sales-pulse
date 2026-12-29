@@ -501,22 +501,30 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
         txt = (page.locator("body").inner_text(timeout=2000) or "").lower()
         return ("existing seller?" not in txt and ("home" in txt or "orders" in txt)), "password_login"
 
-    # New Email-OTP flow: click "Send OTP on mail" / "Send OTP to Email" if shown
+    # New Email-OTP flow: click exact "Send OTP on email" text (rendered as non-<button> element)
     if os.getenv("GMAIL_OTP_EMAIL", "").strip() and os.getenv("GMAIL_OTP_APP_PASSWORD", "").strip():
         t_before_otp = time.time()
-        _click_first_visible(
-            page,
-            (
-                "button:has-text('Send OTP on mail')",
-                "button:has-text('Send OTP on Email')",
-                "button:has-text('Send OTP to mail')",
-                "button:has-text('Send OTP to email')",
-                "a:has-text('Send OTP on mail')",
-                "span:has-text('Send OTP on mail')",
-                "button:has-text('Email OTP')",
-                "div:has-text('Send OTP on mail')",
-            ),
-        )
+        email_otp_clicked = False
+        try:
+            exact_el = page.get_by_text("Send OTP on email", exact=True).first
+            exact_el.wait_for(state="visible", timeout=6000)
+            exact_el.click(timeout=5000)
+            email_otp_clicked = True
+        except Exception:
+            email_otp_clicked = _click_first_visible(
+                page,
+                (
+                    "text=/send otp on e?-?mail/i",
+                    "button:has-text('Send OTP on email')",
+                    "span:has-text('Send OTP on email')",
+                    "p:has-text('Send OTP on email')",
+                    "button:has-text('Send OTP on mail')",
+                    "button:has-text('Email OTP')",
+                ),
+            )
+        print(f"[auto_relogin] Clicked 'Send OTP on email': {email_otp_clicked}", flush=True)
+        if not email_otp_clicked:
+            return False, "send_otp_on_email_not_found"
         page.wait_for_timeout(1500)
         from gmail_otp import fetch_latest_otp
 
@@ -546,6 +554,7 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
         _click_first_visible(
             page,
             (
+                "button:has-text('Continue to login')",
                 "button:has-text('Login')",
                 "button:has-text('Log in')",
                 "button:has-text('Verify')",
