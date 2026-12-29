@@ -582,7 +582,7 @@ def _relogin_flipkart(page: Any) -> tuple[bool, str]:
                 "button[type='submit']",
             ),
         )
-        page.wait_for_timeout(4000)
+        page.wait_for_timeout(8000)
         try:
             txt = (page.locator("body").inner_text(timeout=3000) or "").lower()
             if "existing seller?" not in txt and ("orders" in txt or "listings" in txt or "ehomekart" in txt):
