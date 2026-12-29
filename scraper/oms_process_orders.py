@@ -44,12 +44,23 @@ from amazon_session_store import (
 from auto_relogin import try_auto_relogin
 
 
-def _resolve_oms_identity(channel_key: str) -> dict[str, Any]:
+def _resolve_oms_identity(channel_key_or_label: str) -> dict[str, Any]:
     """Return isolated OMSGuru profile/session/relogin settings for a channel (User 2 vs User 1)."""
+    raw = str(channel_key_or_label or "").strip().lower()
+    if "direct fulfillment" in raw or raw == "df":
+        ch = "df"
+    elif "firstcry" in raw or "first cry" in raw or raw == "fc":
+        ch = "fc"
+    elif "flipkart" in raw or raw == "fk":
+        ch = "flipkart"
+    elif "flex" in raw:
+        ch = "flex"
+    else:
+        ch = raw
     try:
         from traffic_controller import resolve_oms_lock_for_channel, resolve_oms_session_object_for_channel
-        slot = resolve_oms_lock_for_channel(channel_key)
-        obj = resolve_oms_session_object_for_channel(channel_key, default_object=OMS_OBJECT_NAME)
+        slot = resolve_oms_lock_for_channel(ch)
+        obj = resolve_oms_session_object_for_channel(ch, default_object=OMS_OBJECT_NAME)
     except Exception:
         slot = "oms_1"
         obj = OMS_OBJECT_NAME
@@ -2126,7 +2137,7 @@ def _process_channel_orders_impl(
     batch_name = f"{cfg['label'].replace(' ', '_')}_{effective_tag}"
     post_status = ""
 
-    oms_id = _resolve_oms_identity(channel_key)
+    oms_id = _resolve_oms_identity(channel_label)
     print(
         f"[OMS_IDENTITY] channel={channel_key} slot={oms_id['slot']} "
         f"profile={oms_id['profile_name']} cloud={oms_id['cloud_object_name']}",
@@ -3183,7 +3194,7 @@ def _process_batch_id_impl(
     oms_shipment_ids: set[str] = set()
     audit_result: dict[str, Any] = {"ok": False, "expected": 0, "label_pages": 0, "invoice_pages": 0, "summary": ""}
 
-    oms_id = _resolve_oms_identity(channel_key)
+    oms_id = _resolve_oms_identity(channel_label)
     owns_browser = shared_ctx is None
     with (sync_playwright() if owns_browser else contextlib.nullcontext()) as p:
         if owns_browser:
