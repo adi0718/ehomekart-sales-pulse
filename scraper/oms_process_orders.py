@@ -42,6 +42,36 @@ from amazon_session_store import (
     update_order_kpi_snapshot,
 )
 from auto_relogin import try_auto_relogin
+
+
+def _resolve_oms_identity(channel_key: str) -> dict[str, Any]:
+    """Return isolated OMSGuru profile/session/relogin settings for a channel (User 2 vs User 1)."""
+    try:
+        from traffic_controller import resolve_oms_lock_for_channel, resolve_oms_session_object_for_channel
+        slot = resolve_oms_lock_for_channel(channel_key)
+        obj = resolve_oms_session_object_for_channel(channel_key, default_object=OMS_OBJECT_NAME)
+    except Exception:
+        slot = "oms_1"
+        obj = OMS_OBJECT_NAME
+    if slot == "oms_2":
+        return {
+            "slot": "oms_2",
+            "profile_name": "omsguru_2",
+            "cloud_object_name": obj,
+            "env_keys": ("OMS_USER2_SESSION_JSON",),
+            "local_fallbacks": [SCRAPER_DIR / "oms_user2_session.json"],
+            "tmp_out": SCRAPER_DIR / "_tmp_oms_user2_session.json",
+            "relogin_portal": "omsguru_2",
+        }
+    return {
+        "slot": "oms_1",
+        "profile_name": "omsguru",
+        "cloud_object_name": OMS_OBJECT_NAME,
+        "env_keys": ("OMS_SESSION_JSON",),
+        "local_fallbacks": [SCRAPER_DIR / "oms_session.json"],
+        "tmp_out": SCRAPER_DIR / "_tmp_oms_process_session.json",
+        "relogin_portal": "omsguru",
+    }
 from drive_docs import (
     emit_delta_print_packet,
     ensure_day_layout,
@@ -2096,14 +2126,20 @@ def _process_channel_orders_impl(
     batch_name = f"{cfg['label'].replace(' ', '_')}_{effective_tag}"
     post_status = ""
 
+    oms_id = _resolve_oms_identity(channel_key)
+    print(
+        f"[OMS_IDENTITY] channel={channel_key} slot={oms_id['slot']} "
+        f"profile={oms_id['profile_name']} cloud={oms_id['cloud_object_name']}",
+        flush=True,
+    )
     with sync_playwright() as p:
         browser, ctx, source, profile_dir = open_portal_context(
             p,
-            profile_name="omsguru",
-            cloud_object_name=OMS_OBJECT_NAME,
-            env_keys=("OMS_SESSION_JSON",),
-            local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
-            tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+            profile_name=oms_id["profile_name"],
+            cloud_object_name=oms_id["cloud_object_name"],
+            env_keys=oms_id["env_keys"],
+            local_fallbacks=oms_id["local_fallbacks"],
+            tmp_out=oms_id["tmp_out"],
             domain_filter="omsguru",
             headless=True,
             viewport={"width": 1440, "height": 900},
@@ -2127,7 +2163,7 @@ def _process_channel_orders_impl(
                 _trigger_fetch_new_orders(page, channel_id=channel_id, wait_sec=10)
             rows = _scan_channel_rows(page, "newOrders", channel_id)
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
-                relogin_ok, _ = try_auto_relogin(page, "omsguru")
+                relogin_ok, _ = try_auto_relogin(page, oms_id["relogin_portal"])
                 if relogin_ok:
                     if not dry_run:
                         _trigger_fetch_new_orders(page, channel_id=channel_id, wait_sec=10)
@@ -2801,7 +2837,7 @@ def _process_channel_orders_impl(
             close_portal_context(
                 browser,
                 ctx,
-                cloud_object_name=OMS_OBJECT_NAME,
+                cloud_object_name=oms_id["cloud_object_name"],
                 domain_filter="omsguru",
                 profile_dir=profile_dir,
                 persist_cloud=(logged_in_ok and not dry_run and not bool(recover_ids)),
@@ -3147,16 +3183,17 @@ def _process_batch_id_impl(
     oms_shipment_ids: set[str] = set()
     audit_result: dict[str, Any] = {"ok": False, "expected": 0, "label_pages": 0, "invoice_pages": 0, "summary": ""}
 
+    oms_id = _resolve_oms_identity(channel_key)
     owns_browser = shared_ctx is None
     with (sync_playwright() if owns_browser else contextlib.nullcontext()) as p:
         if owns_browser:
             browser, ctx, source, profile_dir = open_portal_context(
                 p,
-                profile_name="omsguru",
-                cloud_object_name=OMS_OBJECT_NAME,
-                env_keys=("OMS_SESSION_JSON",),
-                local_fallbacks=[SCRAPER_DIR / "oms_session.json"],
-                tmp_out=SCRAPER_DIR / "_tmp_oms_process_session.json",
+                profile_name=oms_id["profile_name"],
+                cloud_object_name=oms_id["cloud_object_name"],
+                env_keys=oms_id["env_keys"],
+                local_fallbacks=oms_id["local_fallbacks"],
+                tmp_out=oms_id["tmp_out"],
                 domain_filter="omsguru",
                 headless=True,
                 viewport={"width": 1440, "height": 900},
@@ -3184,7 +3221,7 @@ def _process_batch_id_impl(
             page.goto(f"{OMS_BASE}/invoice_pack_logs/view/{batch_id}", wait_until="domcontentloaded", timeout=35000)
             page.wait_for_timeout(1500)
             if "login" in page.url.lower() or page.locator("input[type='password']").count() > 0:
-                relogin_ok, _ = try_auto_relogin(page, "omsguru")
+                relogin_ok, _ = try_auto_relogin(page, oms_id["relogin_portal"])
                 if relogin_ok:
                     page.goto(f"{OMS_BASE}/invoice_pack_logs/view/{batch_id}", wait_until="domcontentloaded", timeout=35000)
                     page.wait_for_timeout(1500)
@@ -3500,7 +3537,7 @@ def _process_batch_id_impl(
                 close_portal_context(
                     browser,
                     ctx,
-                    cloud_object_name=OMS_OBJECT_NAME,
+                    cloud_object_name=oms_id["cloud_object_name"],
                     domain_filter="omsguru",
                     profile_dir=profile_dir,
                     persist_cloud=(logged_in_ok and not dry_run),
