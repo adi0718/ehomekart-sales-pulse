@@ -1209,7 +1209,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
                     print(f"[ops_worker:{host}] post-audit CPT refresh skipped ({_sla_exc})", flush=True)
             failed_chs = aud_res.get("failed_channels") if isinstance(aud_res.get("failed_channels"), dict) else {}
             partial_err = str(aud_res.get("partial_error") or "").strip()
-            wanted_n = len(channels_arg) if isinstance(channels_arg, list) and channels_arg else 4
+            wanted_n = len(chs) if isinstance(chs, list) and chs else 4
             if failed_chs and (wanted_n == 1 or len(failed_chs) >= wanted_n):
                 final_st = "error"
                 err_msg = partial_err[:400] or f"Audit failed for {list(failed_chs.keys())}"
