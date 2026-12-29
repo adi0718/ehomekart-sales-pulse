@@ -2545,12 +2545,19 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     onWorkflowDispatched?.();
                   } else {
                     const chKey = current.channel;
-                    callOrderApi(`oms_process_${chKey}`, {
-                      action: 'oms_process',
-                      channel: chKey,
-                      dates: config.channels[chKey].dates,
-                      dry_run: false,
-                    });
+                    if (chKey === 'flex') {
+                      callOrderApi('oms_process_flex', {
+                        action: 'flex_chain',
+                        sellerflex_dates: config.channels.flex.dates,
+                      });
+                    } else {
+                      callOrderApi(`oms_process_${chKey}`, {
+                        action: 'oms_process',
+                        channel: chKey,
+                        dates: config.channels[chKey].dates,
+                        dry_run: false,
+                      });
+                    }
                     onWorkflowDispatched?.();
                   }
                 }}
