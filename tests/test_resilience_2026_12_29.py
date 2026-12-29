@@ -115,11 +115,14 @@ class TestGhostBatchReconciler(unittest.TestCase):
 
 class TestPrintSpoolerGuards(unittest.TestCase):
     def test_dynamic_sumatra_timeout(self) -> None:
-        self.assertEqual(pq.compute_sumatra_timeout(1), 90)
-        self.assertEqual(pq.compute_sumatra_timeout(10), 90)
-        self.assertEqual(pq.compute_sumatra_timeout(15), 90)
-        self.assertEqual(pq.compute_sumatra_timeout(20), 110)
-        self.assertEqual(pq.compute_sumatra_timeout(30), 150)
+        self.assertEqual(pq.compute_sumatra_timeout(0), 120)
+        self.assertEqual(pq.compute_sumatra_timeout(1), 120)
+        self.assertEqual(pq.compute_sumatra_timeout(5), 120)
+        self.assertEqual(pq.compute_sumatra_timeout(9), 192)
+        self.assertEqual(pq.compute_sumatra_timeout(12), 246)
+        self.assertEqual(pq.compute_sumatra_timeout(20), 390)
+        self.assertEqual(pq.compute_sumatra_timeout(30), 570)
+        self.assertEqual(pq.compute_sumatra_timeout(40), 600)
 
     def test_chunk_pdf_for_spool_splits_over_15_pages(self) -> None:
         from pypdf import PdfWriter

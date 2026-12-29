@@ -310,8 +310,11 @@ def resolve_full_batch_ids(
 
 
 def compute_sumatra_timeout(page_count: int) -> int:
-    """Dynamic SumatraPDF spool timeout: max(90, 30 + 4 * page_count)."""
-    return max(90, 30 + 4 * max(0, int(page_count or 0)))
+    """Dynamic SumatraPDF spool timeout: min(600, max(120, 30 + 18 * page_count)).
+
+    Sized for slow LAN HP LaserJet spooling (observed 9p A5 = 124s -> 192s timeout).
+    """
+    return min(600, max(120, 30 + 18 * max(0, int(page_count or 0))))
 
 
 def chunk_pdf_for_spool(
@@ -2292,7 +2295,7 @@ def reprint_order(
                     [str(sumatra), "-print-to", target_clean, "-print-settings", psettings, "-silent", pdf_file],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    timeout=60,
+                    timeout=compute_sumatra_timeout(_pdf_page_count(Path(pdf_file))),
                     check=False,
                     creationflags=_SUBPROC_NO_WINDOW,
                 )
