@@ -697,6 +697,8 @@ def _classify_dropped_pdf(filename: str, text: str) -> tuple[str, str]:
 
 def ingest_root_date_pdfs(date_str: str | None = None, *, min_age_sec: float = 5.0) -> list[str]:
     """Auto-detect raw PDFs dropped in `YYYY-MM-DD/`, classify, rename, and move into `TO_PRINT/`."""
+    import time
+
     d = (date_str or today_ist_str()).strip()
     tp_dir, _pr_dir, _del_dir = _get_day_dirs(d)
     day_root = tp_dir.parent
