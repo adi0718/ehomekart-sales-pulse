@@ -1583,14 +1583,21 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                       item.extra_files?.[0]
                     }
                   >
-                    {item.full_batch_ids?.length
-                      ? item.full_batch_ids.join(', ')
-                      : item.full_batch_id ||
-                        item.full_batch_name ||
-                        item.code ||
-                        item.label_file ||
-                        item.invoice_file ||
-                        item.extra_files?.[0]}
+                    {(() => {
+                      const extra0 = item.extra_files?.[0] || '';
+                      if (extra0.toUpperCase().startsWith('DOC_')) {
+                        const m = extra0.match(/^DOC_\d{4}_Pages\d+_(.+)\.pdf$/i);
+                        if (m?.[1]) return m[1].replace(/_/g, ' ');
+                      }
+                      return item.full_batch_ids?.length
+                        ? item.full_batch_ids.join(', ')
+                        : item.full_batch_id ||
+                          item.full_batch_name ||
+                          item.code ||
+                          item.label_file ||
+                          item.invoice_file ||
+                          extra0;
+                    })()}
                   </span>
                   {item.is_merged && (
                     <span className="shrink-0 px-1.5 py-0.5 rounded bg-info-soft text-info border border-info/35 text-[11px]">

@@ -722,10 +722,15 @@ def ingest_root_date_pdfs(date_str: str | None = None, *, min_age_sec: float = 5
             continue
         ch, kind = _classify_dropped_pdf(p.name, text)
         hhmm = datetime.fromtimestamp(st.st_mtime, tz=IST).strftime("%H%M")
+        safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", p.stem).strip("_")[:60] or "Document"
         idx = 1
         while True:
             if ch == "DOC":
-                new_name = f"DOC_{hhmm}_Pages{pages}_MAN{idx}.pdf"
+                new_name = (
+                    f"DOC_{hhmm}_Pages{pages}_{safe_stem}.pdf"
+                    if idx == 1
+                    else f"DOC_{hhmm}_Pages{pages}_{safe_stem}_{idx}.pdf"
+                )
             else:
                 new_name = f"{ch}_{hhmm}_{kind}{pages}_MAN{idx}.pdf"
             dest = tp_dir / new_name
