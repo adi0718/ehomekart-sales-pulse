@@ -103,6 +103,26 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const [overrideMsg, setOverrideMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
   const [dailySnap, setDailySnap] = useState<AdsDailySnapshot | null>(null);
+  const [portSort, setPortSort] = useState<{ key: 'name' | 'spend' | 'sales' | 'acos'; dir: 'asc' | 'desc' }>({ key: 'sales', dir: 'desc' });
+  const [campSort, setCampSort] = useState<{ key: 'name' | 'spend' | 'sales' | 'acos'; dir: 'asc' | 'desc' }>({ key: 'sales', dir: 'desc' });
+  const toggleSort = (
+    setter: React.Dispatch<React.SetStateAction<{ key: 'name' | 'spend' | 'sales' | 'acos'; dir: 'asc' | 'desc' }>>,
+    key: 'name' | 'spend' | 'sales' | 'acos'
+  ) => {
+    setter((prev) => ({ key, dir: prev.key === key && prev.dir === 'desc' ? 'asc' : 'desc' }));
+  };
+  const sortRows = (rows: AdsPerfRow[], cfg: { key: 'name' | 'spend' | 'sales' | 'acos'; dir: 'asc' | 'desc' }) => {
+    const mul = cfg.dir === 'asc' ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      if (cfg.key === 'name') return a.name.localeCompare(b.name) * mul;
+      const av = Number(a[cfg.key] || 0);
+      const bv = Number(b[cfg.key] || 0);
+      if (av !== bv) return (av - bv) * mul;
+      return (Number(b.sales || 0) - Number(a.sales || 0)) || (Number(b.spend || 0) - Number(a.spend || 0));
+    });
+  };
+  const arrowFor = (cfg: { key: string; dir: 'asc' | 'desc' }, key: string) =>
+    cfg.key === key ? (cfg.dir === 'asc' ? ' ▲' : ' ▼') : '';
 
   useEffect(() => {
     if (isDemoMode || !session?.access_token) return;
@@ -627,10 +647,10 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                 <table className="w-full text-[11px]">
                   <thead className="text-fg-muted border-b border-line">
                     <tr>
-                      <th className="text-left px-2.5 py-1 font-semibold">Portfolio</th>
-                      <th className="text-right px-2 py-1 font-semibold">Spend</th>
-                      <th className="text-right px-2 py-1 font-semibold">Sales</th>
-                      <th className="text-right px-2.5 py-1 font-semibold">ACOS</th>
+                      <th onClick={() => toggleSort(setPortSort, 'name')} className="text-left px-2.5 py-1 font-semibold cursor-pointer select-none hover:text-fg">Portfolio{arrowFor(portSort, 'name')}</th>
+                      <th onClick={() => toggleSort(setPortSort, 'spend')} className="text-right px-2 py-1 font-semibold cursor-pointer select-none hover:text-fg">Spend{arrowFor(portSort, 'spend')}</th>
+                      <th onClick={() => toggleSort(setPortSort, 'sales')} className="text-right px-2 py-1 font-semibold cursor-pointer select-none hover:text-fg">Sales{arrowFor(portSort, 'sales')}</th>
+                      <th onClick={() => toggleSort(setPortSort, 'acos')} className="text-right px-2.5 py-1 font-semibold cursor-pointer select-none hover:text-fg">ACOS{arrowFor(portSort, 'acos')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -641,7 +661,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                         </td>
                       </tr>
                     ) : (
-                      (dailySnap?.portfolios || []).map((row) => (
+                      sortRows(dailySnap?.portfolios || [], portSort).map((row) => (
                         <tr key={row.name} className="border-t border-line/60">
                           <td className="px-2.5 py-1 font-medium text-fg truncate max-w-[140px]">{row.name}</td>
                           <td className="px-2 py-1 text-right font-mono-num">₹{Math.round(row.spend || 0).toLocaleString('en-IN')}</td>
@@ -664,10 +684,10 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                 <table className="w-full text-[11px]">
                   <thead className="text-fg-muted border-b border-line">
                     <tr>
-                      <th className="text-left px-2.5 py-1 font-semibold">Campaign</th>
-                      <th className="text-right px-2 py-1 font-semibold">Spend</th>
-                      <th className="text-right px-2 py-1 font-semibold">Sales</th>
-                      <th className="text-right px-2.5 py-1 font-semibold">ACOS</th>
+                      <th onClick={() => toggleSort(setCampSort, 'name')} className="text-left px-2.5 py-1 font-semibold cursor-pointer select-none hover:text-fg">Campaign{arrowFor(campSort, 'name')}</th>
+                      <th onClick={() => toggleSort(setCampSort, 'spend')} className="text-right px-2 py-1 font-semibold cursor-pointer select-none hover:text-fg">Spend{arrowFor(campSort, 'spend')}</th>
+                      <th onClick={() => toggleSort(setCampSort, 'sales')} className="text-right px-2 py-1 font-semibold cursor-pointer select-none hover:text-fg">Sales{arrowFor(campSort, 'sales')}</th>
+                      <th onClick={() => toggleSort(setCampSort, 'acos')} className="text-right px-2.5 py-1 font-semibold cursor-pointer select-none hover:text-fg">ACOS{arrowFor(campSort, 'acos')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -678,7 +698,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
                         </td>
                       </tr>
                     ) : (
-                      (dailySnap?.top_campaigns || []).slice(0, 5).map((row) => (
+                      sortRows(dailySnap?.top_campaigns || [], campSort).slice(0, 10).map((row) => (
                         <tr key={row.name} className="border-t border-line/60">
                           <td className="px-2.5 py-1 font-medium text-fg truncate max-w-[160px]">{row.name}</td>
                           <td className="px-2 py-1 text-right font-mono-num">₹{Math.round(row.spend || 0).toLocaleString('en-IN')}</td>
