@@ -208,8 +208,12 @@ def _wait_off_auth(page: Any, timeout_ms: int = 16000) -> bool:
     return False
 
 
-def _relogin_omsguru(page: Any, *, use_user2: bool = False) -> tuple[bool, str]:
-    if use_user2:
+def _relogin_omsguru(page: Any, *, use_user2: bool = False, user_slot: int | None = None) -> tuple[bool, str]:
+    slot = user_slot if user_slot in (1, 2, 3) else (2 if use_user2 else 1)
+    if slot == 3:
+        email = os.getenv("OMS_USER3_EMAIL", "").strip()
+        password = os.getenv("OMS_USER3_PASSWORD", "").strip()
+    elif slot == 2:
         email = os.getenv("OMS_USER2_EMAIL", "").strip()
         password = os.getenv("OMS_USER2_PASSWORD", "").strip()
     else:
@@ -732,7 +736,9 @@ def try_auto_relogin(page: Any, portal: str) -> tuple[bool, str]:
         if key == "omsguru":
             ok, reason = _relogin_omsguru(page, use_user2=False)
         elif key in ("omsguru_2", "oms_2"):
-            ok, reason = _relogin_omsguru(page, use_user2=True)
+            ok, reason = _relogin_omsguru(page, user_slot=2)
+        elif key in ("omsguru_3", "oms_3"):
+            ok, reason = _relogin_omsguru(page, user_slot=3)
         elif key in ("amazon", "sellerflex", "amazon_df"):
             ok, reason = _relogin_amazon_like(page, key)
         elif key == "firstcry":

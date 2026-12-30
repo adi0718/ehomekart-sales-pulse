@@ -31,6 +31,7 @@ PORTAL_LOCK_NAMES = (
     "firstcry",
     "oms_1",
     "oms_2",
+    "oms_3",
     "oms",
 )
 DEFAULT_MAX_CONCURRENT_BROWSERS = 3
@@ -77,15 +78,27 @@ def _channel_to_portal(channel: str) -> str | None:
     if ch in ("firstcry", "fc"):
         return "firstcry"
     if ch in ("oms", "omsguru", "oms_1"):
-        return "oms_2" if ch == "oms" and is_oms_user2_configured() else "oms_1"
+        if ch == "oms":
+            if is_oms_user3_configured():
+                return "oms_3"
+            if is_oms_user2_configured():
+                return "oms_2"
+        return "oms_1"
     if ch == "oms_2":
         return "oms_2"
+    if ch == "oms_3":
+        return "oms_3"
     return None
 
 
 def is_oms_user2_configured() -> bool:
     """Return True when both OMS_USER2_EMAIL and OMS_USER2_PASSWORD are set."""
     return bool(os.getenv("OMS_USER2_EMAIL", "").strip() and os.getenv("OMS_USER2_PASSWORD", "").strip())
+
+
+def is_oms_user3_configured() -> bool:
+    """Return True when both OMS_USER3_EMAIL and OMS_USER3_PASSWORD are set."""
+    return bool(os.getenv("OMS_USER3_EMAIL", "").strip() and os.getenv("OMS_USER3_PASSWORD", "").strip())
 
 
 def get_oms_user2_channels() -> set[str]:

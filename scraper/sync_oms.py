@@ -326,26 +326,42 @@ def fetch_omsguru_exports(
 
     with sync_playwright() as p:
         try:
-            use_user2 = bool(
+            use_user3 = bool(
+                os.getenv("OMS_USER3_EMAIL", "").strip()
+                and os.getenv("OMS_USER3_PASSWORD", "").strip()
+            )
+            use_user2 = (not use_user3) and bool(
                 os.getenv("OMS_USER2_EMAIL", "").strip()
                 and os.getenv("OMS_USER2_PASSWORD", "").strip()
             )
-            oms_profile = "omsguru_2" if use_user2 else "omsguru"
-            oms_cloud_obj = "oms_user2_session.json" if use_user2 else OMS_OBJECT_NAME
-            oms_env_keys = ("OMS_USER2_SESSION_JSON",) if use_user2 else ("OMS_SESSION_JSON",)
-            oms_relogin_key = "omsguru_2" if use_user2 else "omsguru"
-            oms_local_fallbacks = (
-                [Path(__file__).resolve().parent / "oms_user2_session.json"]
-                if use_user2
-                else [session_path, DEFAULT_SESSION_PATH]
-            )
+            if use_user3:
+                oms_profile = "omsguru_3"
+                oms_cloud_obj = "oms_user3_session.json"
+                oms_env_keys = ("OMS_USER3_SESSION_JSON",)
+                oms_relogin_key = "omsguru_3"
+                oms_local_fallbacks = [Path(__file__).resolve().parent / "oms_user3_session.json"]
+                oms_tmp_name = "_tmp_oms3_session.json"
+            elif use_user2:
+                oms_profile = "omsguru_2"
+                oms_cloud_obj = "oms_user2_session.json"
+                oms_env_keys = ("OMS_USER2_SESSION_JSON",)
+                oms_relogin_key = "omsguru_2"
+                oms_local_fallbacks = [Path(__file__).resolve().parent / "oms_user2_session.json"]
+                oms_tmp_name = "_tmp_oms2_session.json"
+            else:
+                oms_profile = "omsguru"
+                oms_cloud_obj = OMS_OBJECT_NAME
+                oms_env_keys = ("OMS_SESSION_JSON",)
+                oms_relogin_key = "omsguru"
+                oms_local_fallbacks = [session_path, DEFAULT_SESSION_PATH]
+                oms_tmp_name = "_tmp_oms_session.json"
             browser, context, source, profile_dir = open_portal_context(
                 p,
                 profile_name=oms_profile,
                 cloud_object_name=oms_cloud_obj,
                 env_keys=oms_env_keys,
                 local_fallbacks=oms_local_fallbacks,
-                tmp_out=Path(__file__).resolve().parent / ("_tmp_oms2_session.json" if use_user2 else "_tmp_oms_session.json"),
+                tmp_out=Path(__file__).resolve().parent / oms_tmp_name,
                 domain_filter="omsguru",
                 headless=True,
                 viewport={"width": 1366, "height": 860},
