@@ -2121,7 +2121,34 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
             <button
               type="button"
               disabled={busyAction !== null || !canDispatch}
-              onClick={() => {
+              onClick={async () => {
+                if (OMS_ONLY_MODE) {
+                  if (
+                    !window.confirm(
+                      'Sync OMS counts & process all channels together?\n\n' +
+                        '• OMS count sync (Today + new orders)\n' +
+                        '• Flex (OMS User 1)\n' +
+                        '• DF, FirstCry, Flipkart (OMS User 2)\n\n' +
+                        'Channels with 0 orders due finish cleanly.'
+                    )
+                  ) {
+                    return;
+                  }
+                  await callOrderApi('oms_sync', { action: 'oms_sync' });
+                  const allChannels: ChannelKey[] = ['flex', 'df', 'fc', 'flipkart'];
+                  for (const ch of allChannels) {
+                    await callOrderApi(`oms_process_${ch}`, {
+                      action: 'oms_process',
+                      channel: ch,
+                      dates: config.channels[ch].dates,
+                    });
+                  }
+                  setActionBanner({
+                    tone: 'ok',
+                    text: 'Queued OMS count sync + Process All (Flex, DF, FirstCry, Flipkart).',
+                  });
+                  return;
+                }
                 const dueChannels: ChannelKey[] = [];
                 if ((portalAudit?.portals?.flex?.new_orders ?? 0) > 0) dueChannels.push('flex');
                 if ((portalAudit?.portals?.df?.due_today ?? 0) > 0) dueChannels.push('df');
@@ -2143,10 +2170,14 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                 });
               }}
               className="w-full min-h-[34px] inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-success-soft hover:bg-success-soft border border-success/35 text-[11px] font-semibold text-success cursor-pointer disabled:opacity-50 touch-manipulation"
-              title="Queue oms_process only for channels with > 0 pending orders in Portal Truth"
+              title={
+                OMS_ONLY_MODE
+                  ? 'Sync OMS counts and process Flex, DF, FirstCry & Flipkart together (0-due channels finish cleanly)'
+                  : 'Queue oms_process only for channels with > 0 pending orders in Portal Truth'
+              }
             >
               <CheckCircle2 className="w-3 h-3 shrink-0" />
-              <span className="truncate">Process All Due</span>
+              <span className="truncate">{OMS_ONLY_MODE ? 'Process All' : 'Process All Due'}</span>
             </button>
             <button
               type="button"
