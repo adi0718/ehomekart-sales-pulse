@@ -619,7 +619,8 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
       item.label_pages > 0 ||
       item.invoice_pages > 0 ||
       (item.small_mrp_count || 0) > 0 ||
-      (item.large_mrp_count || 0) > 0
+      (item.large_mrp_count || 0) > 0 ||
+      (item.extra_files?.length || 0) > 0
   );
   const missingMrpAlerts = manifest?.missing_mrp_alerts || [];
   const printers = manifest?.printers || [];
