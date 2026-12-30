@@ -1602,6 +1602,22 @@ export default async function handler(req, res) {
     }
   }
 
+  if (action === 'get_ads_snapshot') {
+    try {
+      const snapResp = await fetch(
+        `${supabaseUrl}/storage/v1/object/bot-sessions/ads_daily_snapshot.json`,
+        { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
+      );
+      if (!snapResp.ok) {
+        return res.status(200).json({ ok: true, snapshot: null });
+      }
+      const snapshot = await snapResp.json();
+      return res.status(200).json({ ok: true, snapshot });
+    } catch {
+      return res.status(200).json({ ok: true, snapshot: null });
+    }
+  }
+
   if (action === 'get_ads_strategy') {
     const defCfg = {
       mode: 'normal',

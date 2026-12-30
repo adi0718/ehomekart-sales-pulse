@@ -105,27 +105,27 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const [dailySnap, setDailySnap] = useState<AdsDailySnapshot | null>(null);
 
   useEffect(() => {
-    if (isDemoMode || !supabase) return;
+    if (isDemoMode || !session?.access_token) return;
     let cancelled = false;
-    supabase.storage
-      .from('bot-sessions')
-      .download('ads_daily_snapshot.json')
-      .then(async ({ data, error }) => {
-        if (cancelled || error || !data) return;
-        try {
-          const parsed = JSON.parse(await data.text()) as AdsDailySnapshot;
-          if (!cancelled && parsed && typeof parsed === 'object') {
-            setDailySnap(parsed);
-          }
-        } catch {
-          // ignore malformed snapshot
+    fetch('/api/order-actions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ action: 'get_ads_snapshot' }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.snapshot && typeof data.snapshot === 'object') {
+          setDailySnap(data.snapshot as AdsDailySnapshot);
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [isDemoMode, logs.length]);
+  }, [isDemoMode, session?.access_token, logs.length]);
   const [adsCfg, setAdsCfg] = useState<AdsBotConfig>({
     reset_budget: 100,
     reset_window_start: '00:00',
