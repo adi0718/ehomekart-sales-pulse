@@ -399,15 +399,23 @@ def job_ads() -> int:
         if mode == "reset" and ev_name != "workflow_dispatch":
             mode = "auto"
 
-        args = ["--mode", mode]
-        if mode == "reset" and ev_name == "workflow_dispatch":
+        ad_types = "portfolios" if mode == "portfolio" else "all"
+        eff_mode = "boost" if mode == "portfolio" else mode
+
+        args = [
+            "--mode", eff_mode,
+            "--profile", "both",
+            "--ad-types", ad_types,
+            "--max-daily-budget", "5000",
+        ]
+        if eff_mode == "reset" and ev_name == "workflow_dispatch":
             args.append("--force-reset")
         if dry_run:
-            args.append("--dry-run")
-        if mode in ("auto", "boost"):
-            args.append("--with-portfolio-if-due")
+            args.append("--record-log")
+        else:
+            args.append("--apply")
 
-        rc = _run_py("ads_budget_bot.py", args)
+        rc = _run_py("ads_bot_api.py", args)
         if rc == 0 and not dry_run:
             sc_rc = _run_py("sync_amazon_sc.py", ["--days", "3", "--max-orders", "500"])
             if sc_rc != 0:
