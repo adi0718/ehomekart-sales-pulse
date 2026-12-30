@@ -222,6 +222,30 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
       return next;
     });
   }, []);
+  const [handledUrgentIds, setHandledUrgentIds] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem('ehk_cpt_handled_v1');
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const markOrdersHandled = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    setHandledUrgentIds((prev) => {
+      const next = { ...prev };
+      const nowIso = new Date().toISOString();
+      for (const id of ids) {
+        if (id) next[id] = nowIso;
+      }
+      try {
+        localStorage.setItem('ehk_cpt_handled_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [readyOnly, setReadyOnly] = useState<boolean>(false);
   const [chFilter, setChFilter] = useState<string>('ALL');
   const [slotFilter, setSlotFilter] = useState<string>('ALL');
@@ -367,7 +391,10 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
     };
   }, [scopedForFacets]);
 
-  const urgentOrders = useMemo(() => allOrders.filter((o) => o.urgent), [allOrders]);
+  const urgentOrders = useMemo(
+    () => allOrders.filter((o) => o.urgent && !handledUrgentIds[o.order_id]),
+    [allOrders, handledUrgentIds]
+  );
   const soon60Count = useMemo(
     () => allOrders.filter((o) => o.mins_left !== null && o.mins_left <= 60).length,
     [allOrders]
@@ -994,18 +1021,39 @@ export const AllOrdersCptTab: React.FC<AllOrdersCptTabProps> = ({ session }) => 
               >
                 Platform Fallback
               </button>
+              <button
+                type="button"
+                onClick={() => markOrdersHandled(urgentOrders.map((o) => o.order_id))}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-success/45 bg-card text-success text-xs font-semibold hover:bg-success-soft cursor-pointer"
+                title="Dismiss these urgent SLA orders as already handled"
+              >
+                <Check className="w-3.5 h-3.5" />
+                Mark Handled
+              </button>
             </div>
           </div>
           <div className="text-xs text-danger flex flex-wrap gap-2">
             {urgentOrders.slice(0, 6).map((o) => (
-              <button
+              <span
                 key={o.order_id}
-                type="button"
-                onClick={() => setModalOrder(o)}
-                className="font-mono px-2 py-0.5 rounded bg-card border border-danger/35 hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1 font-mono px-2 py-0.5 rounded bg-card border border-danger/35"
               >
-                {o.channel} · {o.order_id} · {o.mins_left! <= 0 ? 'DUE' : `${o.mins_left}m`}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setModalOrder(o)}
+                  className="hover:underline cursor-pointer"
+                >
+                  {o.channel} · {o.order_id} · {o.mins_left! <= 0 ? 'DUE' : `${o.mins_left}m`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => markOrdersHandled([o.order_id])}
+                  title={`Mark ${o.order_id} handled`}
+                  className="ml-0.5 text-fg-muted hover:text-success cursor-pointer"
+                >
+                  ×
+                </button>
+              </span>
             ))}
           </div>
         </section>
