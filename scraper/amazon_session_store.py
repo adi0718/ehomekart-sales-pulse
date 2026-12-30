@@ -435,7 +435,17 @@ def _acquire_global_browser_lock(timeout_sec: float = 360.0) -> bool:
     global _GLOBAL_BROWSER_LOCK, _GLOBAL_BROWSER_DEPTH
     if os.name != "nt":
         return False
-    if os.getenv("SINGLE_BROWSER_MODE", "").strip().lower() not in ("1", "true", "yes"):
+    sbm_raw = os.getenv("SINGLE_BROWSER_MODE", "").strip().lower()
+    runner_env = Path(r"C:\ehomekart-runner\.env")
+    if runner_env.exists():
+        try:
+            for _ln in runner_env.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
+                _s = _ln.strip()
+                if _s.startswith("SINGLE_BROWSER_MODE=") and not _s.startswith("#"):
+                    sbm_raw = _s.split("=", 1)[1].strip().strip('"').strip("'").lower()
+        except Exception:
+            pass
+    if sbm_raw not in ("1", "true", "yes"):
         return False
     if _GLOBAL_BROWSER_DEPTH > 0:
         _GLOBAL_BROWSER_DEPTH += 1
