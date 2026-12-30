@@ -5,6 +5,14 @@
  */
 export const OMS_ONLY_MODE = import.meta.env.VITE_OMS_ONLY_MODE !== 'false';
 
+/**
+ * Targeted Ads-only override while OMS_ONLY_MODE stays active.
+ * Uses the official Amazon Ads API engine (zero browser scraping).
+ * Set `VITE_OMS_ALLOW_ADS=false` to re-gate the Ads Bot tab instantly.
+ */
+export const OMS_ALLOW_ADS = import.meta.env.VITE_OMS_ALLOW_ADS !== 'false';
+export const SHOW_ADS_TAB = !OMS_ONLY_MODE || OMS_ALLOW_ADS;
+
 export const OMS_ONLY_WORKER_LANES = [
   { id: 'print', label: 'print' },
   { id: 'orders', label: 'orders' },

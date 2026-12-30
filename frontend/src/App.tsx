@@ -71,7 +71,7 @@ function mergeOrdersBySubId(prev: OmsOrder[], incoming: OmsOrder[], keepDays = 3
 }
 
 const SHOW_ACCOUNTING_CSV_TAB = import.meta.env.VITE_SHOW_ACCOUNTING_CSV === 'true';
-import { OMS_ONLY_MODE } from './config/features';
+import { OMS_ONLY_MODE, SHOW_ADS_TAB } from './config/features';
 import { OrdersPrintQueue } from './components/OrdersPrintQueue';
 import { isOrderProcessingLog } from './lib/logFilters';
 import { AmazonSessionModal, type PortalReloginTarget } from './components/AmazonSessionModal';
@@ -737,14 +737,16 @@ export function App() {
   const touchStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
   const visibleTabs = useMemo<DashboardTab[]>(() => {
     const base: DashboardTab[] = OMS_ONLY_MODE
-      ? ['sales', 'orders', 'cpt', 'print']
+      ? SHOW_ADS_TAB
+        ? ['sales', 'orders', 'cpt', 'print', 'ads']
+        : ['sales', 'orders', 'cpt', 'print']
       : ['sales', 'orders', 'cpt', 'print', 'ads', 'asin_health'];
     if (SHOW_ACCOUNTING_CSV_TAB) base.splice(3, 0, 'accounting');
     return base;
   }, []);
 
   useEffect(() => {
-    if (OMS_ONLY_MODE && (activeTab === 'ads' || activeTab === 'asin_health')) {
+    if (OMS_ONLY_MODE && ((activeTab === 'ads' && !SHOW_ADS_TAB) || activeTab === 'asin_health')) {
       setActiveTab('sales');
     }
   }, [activeTab]);
@@ -927,7 +929,7 @@ export function App() {
           <Suspense fallback={<div className="p-6 text-center text-xs text-fg-muted">Loading Accounting…</div>}>
             <AccountingCsvTab session={session} isDemoMode={demoMode} />
           </Suspense>
-        ) : !OMS_ONLY_MODE && activeTab === 'ads' ? (
+        ) : SHOW_ADS_TAB && activeTab === 'ads' ? (
           <Suspense fallback={<div className="p-6 text-center text-xs text-fg-muted">Loading Ads Bot…</div>}>
             <AdsBudgetLogTab
               logs={onlyAdsLogs}

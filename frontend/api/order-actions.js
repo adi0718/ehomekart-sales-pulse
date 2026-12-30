@@ -2173,7 +2173,9 @@ export default async function handler(req, res) {
   if (action === 'ads_run') {
     const omsOnlyMode =
       process.env.EHK_OMS_ONLY_MODE !== '0' && process.env.VITE_OMS_ONLY_MODE !== 'false';
-    if (omsOnlyMode) {
+    const allowAdsOverride =
+      process.env.EHK_OMS_ALLOW_ADS !== '0' && process.env.VITE_OMS_ALLOW_ADS !== 'false';
+    if (omsOnlyMode && !allowAdsOverride) {
       return res.status(403).json({
         error: 'OMS_ONLY_MODE',
         message: 'Amazon Ads automation is paused in OMS-only mode.',

@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import type { DashboardTab, DateRangePreset, StatusFilterMode } from '../types';
 import { formatRelativeTime, getNextSyncLabel, shortChannelLabel } from '../lib/formatters';
-import { OMS_ONLY_MODE } from '../config/features';
+import { OMS_ONLY_MODE, SHOW_ADS_TAB } from '../config/features';
 
 export type DashboardTheme =
   | 'ivory'
@@ -314,43 +314,43 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   <span>Accounting CSV</span>
                 </button>
               )}
+              {SHOW_ADS_TAB && (
+                <button
+                  type="button"
+                  onClick={() => onTabChange('ads')}
+                  className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                    activeTab === 'ads'
+                      ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                      : 'text-fg-2 hover:text-fg'
+                  }`}
+                >
+                  <Zap className="w-3 h-3 text-accent-text" />
+                  <span>Ads Bot</span>
+                  {adsLogsTodayCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-accent-soft text-accent-text text-[11px] font-mono-num">
+                      {adsLogsTodayCount}
+                    </span>
+                  )}
+                </button>
+              )}
               {!OMS_ONLY_MODE && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onTabChange('ads')}
-                    className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
-                      activeTab === 'ads'
-                        ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
-                        : 'text-fg-2 hover:text-fg'
-                    }`}
-                  >
-                    <Zap className="w-3 h-3 text-accent-text" />
-                    <span>Ads Bot</span>
-                    {adsLogsTodayCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-accent-soft text-accent-text text-[11px] font-mono-num">
-                        {adsLogsTodayCount}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onTabChange('asin_health')}
-                    className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
-                      activeTab === 'asin_health'
-                        ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
-                        : 'text-fg-2 hover:text-fg'
-                    }`}
-                  >
-                    <ShieldAlert className={`w-3 h-3 ${heroSuppressedCount > 0 ? 'text-danger' : 'text-warning'}`} />
-                    <span>ASIN Health</span>
-                    {heroSuppressedCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-danger text-on-accent text-[11px] font-mono-num">
-                        {heroSuppressedCount}
-                      </span>
-                    )}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => onTabChange('asin_health')}
+                  className={`inline-flex items-center gap-1 min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                    activeTab === 'asin_health'
+                      ? 'bg-card text-fg ring-1 ring-line-strong shadow-xs'
+                      : 'text-fg-2 hover:text-fg'
+                  }`}
+                >
+                  <ShieldAlert className={`w-3 h-3 ${heroSuppressedCount > 0 ? 'text-danger' : 'text-warning'}`} />
+                  <span>ASIN Health</span>
+                  {heroSuppressedCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-danger text-on-accent text-[11px] font-mono-num">
+                      {heroSuppressedCount}
+                    </span>
+                  )}
+                </button>
               )}
             </div>
           </div>
