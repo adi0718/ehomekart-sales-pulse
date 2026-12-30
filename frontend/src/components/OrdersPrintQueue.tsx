@@ -187,6 +187,7 @@ const CHANNEL_BADGE: Record<string, string> = {
   FC: 'bg-danger-soft text-danger border-pink-200',
   FK: 'bg-warning-soft text-warning border-warning/35',
   OTHER: 'bg-subtle text-fg-2 border-line',
+  DOC: 'bg-subtle text-fg-2 border-line',
   MERGED: 'bg-info-soft text-info border-info/35',
 };
 
@@ -1373,7 +1374,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
             type="button"
             onClick={() =>
               setSelectedIds(
-                items.filter((i) => ['DF', 'FC', 'FK', 'OTHER'].includes(i.channel)).map((i) => i.id)
+                items.filter((i) => ['DF', 'FC', 'FK', 'OTHER', 'DOC'].includes(i.channel)).map((i) => i.id)
               )
             }
             className="px-2 py-1 rounded-md border border-warning/35 bg-warning-soft text-warning font-medium hover:bg-warning-soft cursor-pointer"
@@ -1564,7 +1565,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                     className="shrink-0 rounded border-line-strong text-info focus:ring-accent"
                   />
                   <span className={`shrink-0 inline-flex items-center px-1.5 py-0.5 rounded border text-[11px] font-semibold ${badgeCls}`}>
-                    <ChannelLogo channel={item.channel} />
+                    {item.channel === 'DOC' ? 'Non-Order PDF' : <ChannelLogo channel={item.channel} />}
                   </span>
                   <span className="shrink-0 font-mono text-fg-2 font-medium">{item.time}</span>
                   <span

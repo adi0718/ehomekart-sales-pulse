@@ -527,6 +527,20 @@ def _parse_pdf_filename(name: str) -> dict[str, Any]:
             "is_merged": is_merged,
         }
 
+    m_doc = re.match(r"^DOC_(\d{4})_Pages(\d+)(?:_(.+))?$", stem, re.I)
+    if m_doc:
+        hhmm = m_doc.group(1)
+        code = m_doc.group(3) or ""
+        return {
+            "channel": "DOC",
+            "time": f"{hhmm[:2]}:{hhmm[2:]}",
+            "kind": "other",
+            "declared_pages": int(m_doc.group(2)),
+            "code": code,
+            "group_key": f"DOC_{hhmm}_{code}" if code else f"DOC_{hhmm}",
+            "is_merged": False,
+        }
+
     m_new = re.match(r"^(?:MERGED_)?(FLEX|DF|FC|FK|OTHER|MERGED)_(\d{4})_(Labels|Invoices)(\d+)(?:_(.+))?$", stem, re.I)
     if m_new:
         ch = m_new.group(1).upper()
@@ -625,10 +639,114 @@ def resolve_full_batch_name(code: str, date_str: str, raw_names: list[str] | Non
     return " · ".join(expanded) if len(expanded) > 1 else (expanded[0] if expanded else raw)
 
 
+def _extract_pdf_text_and_pages(pdf_path: Path, max_pages: int = 3) -> tuple[str, int]:
+    """Read up to `max_pages` of text and total page count using pypdf or PyMuPDF."""
+    text_parts: list[str] = []
+    pages = 0
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(str(pdf_path))
+        pages = len(reader.pages)
+        for p in reader.pages[:max_pages]:
+            try:
+                text_parts.append(p.extract_text() or "")
+            except Exception:
+                pass
+        return "\n".join(text_parts), pages
+    except Exception:
+        pass
+    try:
+        import fitz  # PyMuPDF
+
+        doc = fitz.open(str(pdf_path))
+        try:
+            pages = len(doc)
+            for i in range(min(max_pages, pages)):
+                text_parts.append(doc[i].get_text("text") or "")
+        finally:
+            doc.close()
+        return "\n".join(text_parts), pages
+    except Exception:
+        return "", 0
+
+
+def _classify_dropped_pdf(filename: str, text: str) -> tuple[str, str]:
+    """Return (channel_code, doc_kind) where channel_code is FLEX/DF/FK/FC/DOC."""
+    fn = filename.lower()
+    body = (text or "").lower()
+    combo = f"{fn}\n{body}"
+
+    is_invoice = any(k in combo for k in ("tax invoice", "bill of supply", "invoice number", "invoice no"))
+    is_label = any(k in combo for k in ("awb", "tracking", "ship to", "deliver to", "courier", "waybill", "label"))
+
+    if any(k in combo for k in ("seller flex", "amazon flex", "sellerflex")) or re.search(r"\bflex\b", fn):
+        return "FLEX", ("Invoices" if is_invoice and not is_label else "Labels")
+    if any(k in combo for k in ("direct fulfillment", "vendor central", "purchase order")) or re.search(r"\bdf\b", fn):
+        if "flipkart" not in body and "firstcry" not in body:
+            return "DF", ("Invoices" if is_invoice and not is_label else "Labels")
+    if any(k in combo for k in ("flipkart", "ekart", "fmpp")) or re.search(r"\bod4\d{12,}", body) or re.search(r"\bfk\b", fn):
+        return "FK", ("Invoices" if is_invoice and not is_label else "Labels")
+    if any(k in combo for k in ("firstcry", "brainbees")) or re.search(r"\bfc\b", fn):
+        return "FC", ("Invoices" if is_invoice and not is_label else "Labels")
+    # Order-related fallback only if clearly a shipping label or tax invoice with Amazon markers
+    if ("amazon" in body) and (is_invoice or is_label):
+        return "DF", ("Invoices" if is_invoice and not is_label else "Labels")
+    return "DOC", "Pages"
+
+
+def ingest_root_date_pdfs(date_str: str | None = None, *, min_age_sec: float = 5.0) -> list[str]:
+    """Auto-detect raw PDFs dropped in `YYYY-MM-DD/`, classify, rename, and move into `TO_PRINT/`."""
+    d = (date_str or today_ist_str()).strip()
+    tp_dir, _pr_dir, _del_dir = _get_day_dirs(d)
+    day_root = tp_dir.parent
+    if not day_root.exists():
+        return []
+    tp_dir.mkdir(parents=True, exist_ok=True)
+    moved: list[str] = []
+    now_ts = time.time()
+    for p in sorted(day_root.glob("*.pdf"), key=lambda x: x.stat().st_mtime):
+        if not p.is_file() or p.name.startswith("."):
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if (now_ts - st.st_mtime) < min_age_sec:
+            continue
+        text, pages = _extract_pdf_text_and_pages(p, max_pages=3)
+        if pages <= 0:
+            print(f"[print_queue] Skipped unreadable/encrypted PDF: {p.name}", flush=True)
+            continue
+        ch, kind = _classify_dropped_pdf(p.name, text)
+        hhmm = datetime.fromtimestamp(st.st_mtime, tz=IST).strftime("%H%M")
+        idx = 1
+        while True:
+            if ch == "DOC":
+                new_name = f"DOC_{hhmm}_Pages{pages}_MAN{idx}.pdf"
+            else:
+                new_name = f"{ch}_{hhmm}_{kind}{pages}_MAN{idx}.pdf"
+            dest = tp_dir / new_name
+            if not dest.exists():
+                break
+            idx += 1
+        try:
+            shutil.move(str(p), str(dest))
+            moved.append(f"{p.name} -> {new_name}")
+            print(f"[print_queue] Auto-ingested {p.name} -> TO_PRINT/{new_name} (ch={ch}, pages={pages})", flush=True)
+        except Exception as exc:
+            print(f"[print_queue] Failed to move {p.name} -> {new_name}: {exc}", flush=True)
+    return moved
+
+
 def scan_print_queue(date_str: str | None = None, *, include_printers: bool = True) -> dict[str, Any]:
     """Scan `TO_PRINT/` and `PRINTED/` for `date_str` and return a grouped UI manifest."""
     d = (date_str or today_ist_str()).strip()
     tp_dir, pr_dir, del_dir = _get_day_dirs(d)
+    try:
+        ingest_root_date_pdfs(d)
+    except Exception as exc:
+        print(f"[print_queue] ingest_root_date_pdfs skipped: {exc}", flush=True)
     try:
         backfill_missing_df_mrp_in_to_print(d)
     except Exception:
