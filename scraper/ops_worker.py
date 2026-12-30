@@ -3385,7 +3385,11 @@ def _claim_next_job_for_lane(
     rows = res.data or []
     is_bg_lane = lane not in ("orders", "orders_oms2", "flex_pick", "print")
     orders_only = is_orders_only_mode(client) if is_bg_lane else False
-    yield_to_orders = _has_active_order_job(client) if (is_bg_lane and not orders_only) else False
+    yield_to_orders = (
+        _has_active_order_job(client)
+        if (is_bg_lane and not orders_only and not (lane == "sync_oms" and is_oms_only_mode()))
+        else False
+    )
     for cand in rows:
         if not isinstance(cand, dict):
             continue
