@@ -2227,6 +2227,8 @@ def _planner_tick(client: Any, host: str) -> None:
                     "future_date": future_date,
                     "target_date": _resolve_target_date_ist(now_ist_dt=now_ist_dt),
                 }
+                if ch_key == "flex" and is_oms_only_mode():
+                    params["wait_seconds"] = 300
                 try:
                     inserted = _try_insert_slot_job(
                         client,
