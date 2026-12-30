@@ -1566,16 +1566,31 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                     className="shrink-0 rounded border-line-strong text-info focus:ring-accent"
                   />
                   <span className={`shrink-0 inline-flex items-center px-1.5 py-0.5 rounded border text-[11px] font-semibold ${badgeCls}`}>
-                    {item.channel === 'DOC' ? 'Non-Order PDF' : <ChannelLogo channel={item.channel} />}
+                    {item.channel === 'DOC' || (item.extra_files?.[0] || '').toUpperCase().startsWith('DOC_')
+                      ? 'Non-Order PDF'
+                      : <ChannelLogo channel={item.channel} />}
                   </span>
                   <span className="shrink-0 font-mono text-fg-2 font-medium">{item.time}</span>
                   <span
                     className="font-mono text-fg font-semibold select-all whitespace-nowrap"
-                    title={item.full_batch_ids?.join(', ') || item.full_batch_id || item.full_batch_name || item.code || item.label_file || item.invoice_file}
+                    title={
+                      item.full_batch_ids?.join(', ') ||
+                      item.full_batch_id ||
+                      item.full_batch_name ||
+                      item.code ||
+                      item.label_file ||
+                      item.invoice_file ||
+                      item.extra_files?.[0]
+                    }
                   >
                     {item.full_batch_ids?.length
                       ? item.full_batch_ids.join(', ')
-                      : item.full_batch_id || item.full_batch_name || item.code || item.label_file || item.invoice_file}
+                      : item.full_batch_id ||
+                        item.full_batch_name ||
+                        item.code ||
+                        item.label_file ||
+                        item.invoice_file ||
+                        item.extra_files?.[0]}
                   </span>
                   {item.is_merged && (
                     <span className="shrink-0 px-1.5 py-0.5 rounded bg-info-soft text-info border border-info/35 text-[11px]">
@@ -1583,9 +1598,21 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                     </span>
                   )}
                   <span className="text-fg-muted whitespace-normal sm:whitespace-nowrap">
-                    {item.channel === 'DF' && ((item.small_mrp_count || 0) > 0 || (item.large_mrp_count || 0) > 0)
-                      ? `${item.label_pages} lbl · ${item.invoice_pages} inv · ${item.small_mrp_count || 0} sml lbl · ${item.large_mrp_count || 0} A5 Lbl`
-                      : `${item.label_pages} lbl · ${item.invoice_pages} inv`}
+                    {(() => {
+                      const extra0 = item.extra_files?.[0] || '';
+                      if (
+                        item.label_pages === 0 &&
+                        item.invoice_pages === 0 &&
+                        extra0
+                      ) {
+                        const m = extra0.match(/_Pages(\d+)_/i);
+                        return m ? `${m[1]} pages` : 'PDF';
+                      }
+                      if (item.channel === 'DF' && ((item.small_mrp_count || 0) > 0 || (item.large_mrp_count || 0) > 0)) {
+                        return `${item.label_pages} lbl · ${item.invoice_pages} inv · ${item.small_mrp_count || 0} sml lbl · ${item.large_mrp_count || 0} A5 Lbl`;
+                      }
+                      return `${item.label_pages} lbl · ${item.invoice_pages} inv`;
+                    })()}
                   </span>
                   {item.channel === 'DF' && item.label_pages > 0 && (item.small_mrp_count || 0) > item.label_pages && (
                     <span
