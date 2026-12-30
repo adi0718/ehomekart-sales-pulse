@@ -326,19 +326,32 @@ def fetch_omsguru_exports(
 
     with sync_playwright() as p:
         try:
+            use_user2 = bool(
+                os.getenv("OMS_USER2_EMAIL", "").strip()
+                and os.getenv("OMS_USER2_PASSWORD", "").strip()
+            )
+            oms_profile = "omsguru_2" if use_user2 else "omsguru"
+            oms_cloud_obj = "oms_user2_session.json" if use_user2 else OMS_OBJECT_NAME
+            oms_env_keys = ("OMS_USER2_SESSION_JSON",) if use_user2 else ("OMS_SESSION_JSON",)
+            oms_relogin_key = "omsguru_2" if use_user2 else "omsguru"
+            oms_local_fallbacks = (
+                [Path(__file__).resolve().parent / "oms_user2_session.json"]
+                if use_user2
+                else [session_path, DEFAULT_SESSION_PATH]
+            )
             browser, context, source, profile_dir = open_portal_context(
                 p,
-                profile_name="omsguru",
-                cloud_object_name=OMS_OBJECT_NAME,
-                env_keys=("OMS_SESSION_JSON",),
-                local_fallbacks=[session_path, DEFAULT_SESSION_PATH],
-                tmp_out=Path(__file__).resolve().parent / "_tmp_oms_session.json",
+                profile_name=oms_profile,
+                cloud_object_name=oms_cloud_obj,
+                env_keys=oms_env_keys,
+                local_fallbacks=oms_local_fallbacks,
+                tmp_out=Path(__file__).resolve().parent / ("_tmp_oms2_session.json" if use_user2 else "_tmp_oms_session.json"),
                 domain_filter="omsguru",
                 headless=True,
                 viewport={"width": 1366, "height": 860},
                 accept_downloads=True,
             )
-            print(f"Loaded OMSGuru session from {source}")
+            print(f"Loaded OMSGuru session ({oms_profile}) from {source}")
         except FileNotFoundError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(2)
@@ -358,7 +371,7 @@ def fetch_omsguru_exports(
             current_url = page.url.lower()
             login_visible = page.locator("input[type='password']").count() > 0
             if "login" in current_url or "signin" in current_url or login_visible:
-                relogin_ok, _ = try_auto_relogin(page, "omsguru")
+                relogin_ok, _ = try_auto_relogin(page, oms_relogin_key)
                 if relogin_ok:
                     page.goto(OMSGURU_ORDERS_URL, wait_until="domcontentloaded", timeout=60000)
                     page.wait_for_timeout(2000)

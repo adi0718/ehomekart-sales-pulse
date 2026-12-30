@@ -77,7 +77,7 @@ def _channel_to_portal(channel: str) -> str | None:
     if ch in ("firstcry", "fc"):
         return "firstcry"
     if ch in ("oms", "omsguru", "oms_1"):
-        return "oms_1"
+        return "oms_2" if ch == "oms" and is_oms_user2_configured() else "oms_1"
     if ch == "oms_2":
         return "oms_2"
     return None

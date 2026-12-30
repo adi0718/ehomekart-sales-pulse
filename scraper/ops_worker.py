@@ -669,7 +669,7 @@ def _build_commands_for_job(job: dict[str, Any]) -> list[tuple[str, list[str], i
         args = ["--days", days]
         if params.get("scan_counts", True):
             args.append("--scan-counts")
-        return [("sync_oms.py", args, 90)]
+        return [("sync_oms.py", args, 180)]
 
     if jtype == "ads":
         mode = str(params.get("mode") or "auto").strip() or "auto"
