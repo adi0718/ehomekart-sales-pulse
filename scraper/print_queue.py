@@ -942,11 +942,15 @@ def sync_print_queue_manifest(date_str: str | None = None, *, force: bool = Fals
     import time
 
     d = (date_str or today_ist_str()).strip()
-    manifest = scan_print_queue(d, include_printers=force or (d not in _LAST_MANIFEST_UPLOAD_TS))
+    manifest = scan_print_queue(d, include_printers=True)
     if "printers" not in manifest:
-        manifest["printers"] = _list_windows_printers() if force else []
+        manifest["printers"] = _list_windows_printers()
     hash_basis = json.dumps(
-        {"items": manifest["items"], "summary": manifest["summary"]},
+        {
+            "items": manifest["items"],
+            "summary": manifest["summary"],
+            "printers": manifest.get("printers") or [],
+        },
         sort_keys=True,
         separators=(",", ":"),
     )
