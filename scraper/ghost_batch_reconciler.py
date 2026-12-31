@@ -244,7 +244,7 @@ def _save_attempts(client: Any, date_ist: str, attempts: dict[str, int]) -> None
         client.storage.from_(BUCKET_NAME).upload(
             ATTEMPTS_OBJECT_NAME,
             payload,
-            {"content-type": "application/json", "x-upsert": "true"},
+            {"content-type": "application/json", "upsert": "true"},
         )
     except Exception:
         pass

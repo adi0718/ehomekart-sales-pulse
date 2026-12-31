@@ -730,7 +730,7 @@ def _upload_debug_screenshot(sb: Any, channel: str, pg: Any) -> str:
         sb.storage.from_(BUCKET_NAME).upload(
             obj_name,
             img_bytes,
-            {"content-type": "image/jpeg", "x-upsert": "true"},
+            {"content-type": "image/jpeg", "upsert": "true"},
         )
         return obj_name
     except Exception as exc:
@@ -838,7 +838,7 @@ def _upload_proof_screenshot(
                     sb.storage.from_(BUCKET_NAME).upload(
                         obj_name,
                         img_bytes,
-                        {"content-type": "image/jpeg", "x-upsert": "true"},
+                        {"content-type": "image/jpeg", "upsert": "true"},
                     )
                     return _now_ist().isoformat()
             except Exception as exc:
@@ -899,7 +899,7 @@ def _upload_proof_screenshot(
         sb.storage.from_(BUCKET_NAME).upload(
             obj_name,
             img_bytes,
-            {"content-type": "image/jpeg", "x-upsert": "true"},
+            {"content-type": "image/jpeg", "upsert": "true"},
         )
         return _now_ist().isoformat()
     except Exception as exc:
@@ -984,7 +984,7 @@ def _upload_df_stacked_proof(sb, pg, force=False, out_kpis: dict[str, int] | Non
             d.rectangle([(0, y), (w, y + bh)], fill=(25, 35, 52)); d.text((12, y + 7), f"DF - {l}", fill=(255, 255, 255))
             y += bh; c.paste(im, (0, y)); y += im.height
         buf = BytesIO(); c.save(buf, format="JPEG", quality=85)
-        sb.storage.from_(BUCKET_NAME).upload("portal_proof_df.jpg", buf.getvalue(), {"content-type": "image/jpeg", "x-upsert": "true"})
+        sb.storage.from_(BUCKET_NAME).upload("portal_proof_df.jpg", buf.getvalue(), {"content-type": "image/jpeg", "upsert": "true"})
         return _now_ist().isoformat()
     except Exception as exc:
         print(f"[portal_oms_audit] stacked DF proof fallback ({exc})", flush=True)
@@ -2920,7 +2920,7 @@ def run_portal_oms_audit(
             sb.storage.from_(BUCKET_NAME).upload(
                 AUDIT_OBJECT_NAME,
                 json.dumps(report, indent=2).encode("utf-8"),
-                {"content-type": "application/json", "x-upsert": "true"},
+                {"content-type": "application/json", "upsert": "true"},
             )
         except Exception as exc:
             print(f"[portal_oms_audit] upload skipped ({exc})", flush=True)

@@ -268,7 +268,8 @@ function resolveDefaultTargetDateIst(explicit = '', now = new Date()) {
     hour12: false,
   }).formatToParts(now);
   const get = (t) => parts.find((p) => p.type === t)?.value || '';
-  const hour = Number(get('hour') || '0');
+  const rawHour = get('hour') || '0';
+  const hour = rawHour === '24' ? 0 : Number(rawHour);
   const target = hour >= 16 ? new Date(now.getTime() + 86400000) : now;
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata',

@@ -378,14 +378,19 @@ def save_mrp_master_entry(
         except Exception as exc:
             print(f"[mrp_labels] Supabase upsert failed ({exc})", flush=True)
 
-    return {
-        "ok": True,
+    excel_ok = bool(excel_res.get("ok"))
+    saved_ok = bool(sb_ok or excel_ok)
+    res_out: dict[str, Any] = {
+        "ok": saved_ok,
         "entry": norm,
         "supabase_saved": sb_ok,
-        "excel_synced": bool(excel_res.get("ok")),
+        "excel_synced": excel_ok,
         "excel_sync_pending": excel_sync_pending,
         "excel_result": excel_res,
     }
+    if not saved_ok:
+        res_out["error"] = "Failed to save MRP master entry to both Supabase and Excel."
+    return res_out
 
 
 def retry_pending_excel_syncs(*, supabase_client: Any = None, excel_path: Path | None = None) -> dict[str, Any]:

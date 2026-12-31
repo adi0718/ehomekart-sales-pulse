@@ -1,4 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { isOrdersTabJob, isOrdersTabRun, NON_ORDERS_SCAN_CHANNELS } from '../config/contracts';
 import type {
   AdsBudgetLog,
   OmsOrder,
@@ -237,7 +238,7 @@ export async function fetchOpsRunsForOrdersTab(
     .from('ops_runs')
     .select(OPS_RUN_LIST_COLS)
     .in('job_type', ['sync', 'scan'])
-    .neq('channel', 'print_queue')
+    .not('channel', 'in', `(${NON_ORDERS_SCAN_CHANNELS.join(',')})`)
     .order('started_at', { ascending: false })
     .limit(syncLimit);
   if (sinceHours !== null && sinceHours > 0) {
@@ -254,7 +255,7 @@ export async function fetchOpsRunsForOrdersTab(
     ...((syncRes.data as unknown as Partial<OpsRun>[]) || []),
   ]) {
     const r = { ...raw, log_tail: typeof raw?.log_tail === 'string' ? raw.log_tail : '' } as OpsRun;
-    if (r?.id && !isPrintQueueRun(r)) merged.set(r.id, r);
+    if (r?.id && !isPrintQueueRun(r) && isOrdersTabRun(r)) merged.set(r.id, r);
   }
   return Array.from(merged.values()).sort(
     (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime()
@@ -277,7 +278,7 @@ export async function fetchOpsJobsForOrdersTab(
     .from('ops_jobs')
     .select(OPS_JOB_LIST_COLS)
     .in('type', ['sync', 'scan'])
-    .neq('channel', 'print_queue')
+    .not('channel', 'in', `(${NON_ORDERS_SCAN_CHANNELS.join(',')})`)
     .order('id', { ascending: false })
     .limit(syncLimit);
   if (sinceHours !== null && sinceHours > 0) {
@@ -290,7 +291,7 @@ export async function fetchOpsJobsForOrdersTab(
   if (syncRes.error) console.warn('Could not load sync ops_jobs:', syncRes.error.message);
   const merged = new Map<number, OpsJob>();
   for (const j of [...((orderRes.data as OpsJob[]) || []), ...((syncRes.data as OpsJob[]) || [])]) {
-    if (j?.id && !isPrintQueueJob(j)) merged.set(j.id, j);
+    if (j?.id && !isPrintQueueJob(j) && isOrdersTabJob(j)) merged.set(j.id, j);
   }
   return Array.from(merged.values()).sort((a, b) => b.id - a.id);
 }

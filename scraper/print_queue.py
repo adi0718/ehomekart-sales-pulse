@@ -1619,7 +1619,7 @@ def print_items_on_pc(
         DEFAULT_INVOICE_PRINTER if DEFAULT_INVOICE_PRINTER in valid_names else fallback
     )
     eff_mrp_printer = (df_small_label_printer or mrp_printer or "").strip() or (
-        DEFAULT_DF_SMALL_LABEL_PRINTER if DEFAULT_DF_SMALL_LABEL_PRINTER in valid_names else eff_label_printer
+        DEFAULT_DF_SMALL_LABEL_PRINTER if DEFAULT_DF_SMALL_LABEL_PRINTER in valid_names else ""
     )
     eff_df_large_printer = (df_large_label_printer or "").strip() or (
         DEFAULT_DF_LARGE_LABEL_PRINTER if DEFAULT_DF_LARGE_LABEL_PRINTER in valid_names else eff_invoice_printer
@@ -1774,6 +1774,8 @@ def print_items_on_pc(
                 time.sleep(8.0)
                 for sp in remaining:
                     _move_to_printed_now(sp)
+        if files and not printed:
+            raise RuntimeError(f"No PDFs were printed for {d} (requested={len(files)}, unresolved/skipped={len(files)}).")
         if printed or moved:
             try:
                 sync_print_queue_manifest(d, force=True)
@@ -2775,14 +2777,15 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
                 try:
                     for row in json.loads(log_path.read_text(encoding="utf-8")) or []:
                         if str(row.get("print_id") or "").strip().upper() == source_print_id:
-                            batch_ids = [str(b).strip().upper() for b in (row.get("batches") or []) if str(b).strip()]
+                            raw_bids = row.get("batch_ids") or row.get("batches") or []
+                            batch_ids = [str(b).strip().upper() for b in raw_bids if str(b).strip()]
                             break
                 except Exception:
                     pass
         doc_types_raw = [str(d).strip().lower() for d in (params.get("doc_types") or []) if str(d).strip()]
         channel_filter = str(params.get("channel") or "").strip().upper()
         if not batch_ids or not doc_types_raw:
-            return {"action": "reprint_batches", "error": "batch_ids and doc_types are required", "printed": []}
+            return {"ok": False, "action": "reprint_batches", "error": "batch_ids and doc_types are required", "printed": []}
 
         # Map doc_types to _parse_pdf_filename kinds (covers both legacy and current tokens)
         kind_map = {
@@ -2806,10 +2809,14 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             if m_flex:
                 norm_batch_ids.add(f"P{m_flex.group(1)[-4:]}")
 
+        from ehk_contracts import batch_matches_filename_token
+
         def _scan_printed(use_ch_filter: bool) -> list[tuple[Path, dict[str, Any], int]]:
             hits: list[tuple[Path, dict[str, Any], int]] = []
             for p in sorted(pr_dir.glob("*.pdf"), key=lambda x: x.stat().st_mtime, reverse=True):
                 if not p.is_file() or p.stat().st_size == 0:
+                    continue
+                if p.name.upper().startswith("REPRINT_"):
                     continue
                 meta = _parse_pdf_filename(p.name)
                 code_up = str(meta.get("code") or meta.get("batch_code") or "").strip().upper()
@@ -2817,8 +2824,10 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
                 kind_low = str(meta.get("kind") or "").strip().lower()
                 if use_ch_filter and channel_filter and channel_filter != "ALL" and ch_up != channel_filter:
                     continue
-                name_up = p.name.upper()
-                batch_match = any(bid == code_up or bid in name_up for bid in norm_batch_ids)
+                batch_match = any(
+                    bid == code_up or batch_matches_filename_token(bid, p.name)
+                    for bid in norm_batch_ids
+                )
                 if not batch_match:
                     continue
                 if kind_low not in allowed_kinds:
@@ -2828,12 +2837,9 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             return hits
 
         matched_files = _scan_printed(use_ch_filter=True)
-        if not matched_files and channel_filter:
-            # Fallback: UI may send stale default channel (e.g., "DF") for an FK batch ID
-            matched_files = _scan_printed(use_ch_filter=False)
 
         if not matched_files:
-            return {"action": "reprint_batches", "error": "No matching printed PDFs found", "batches": sorted(norm_batch_ids), "printed": []}
+            return {"ok": False, "action": "reprint_batches", "error": "No matching printed PDFs found", "batches": sorted(norm_batch_ids), "printed": []}
 
         total_pages = sum(pg for _, _, pg in matched_files)
         names = [p.name for p, _, _ in matched_files]
@@ -2886,20 +2892,26 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
                 res = {"dry_run": True, "file": p.name, "pages": pgs}
             printed_results.append({"file": p.name, "pages": pgs, "kind": kind_low, "result": res})
 
-        _append_print_log(date_str, {
-            "action": "REPRINT",
-            "source_print_id": source_print_id or None,
-            "files": names,
-            "batches": batch_ids,
-            "doc_types": doc_types_raw,
-            "pages": total_pages,
-            "printer": eff_lbl or eff_inv or printer or "default",
-            "status": "ok",
-            "requested_by": str(params.get("requested_by") or "portal"),
-        })
+        if not dry_run:
+            _append_print_log(date_str, {
+                "action": "REPRINT",
+                "source_print_id": source_print_id or None,
+                "files": names,
+                "batch_ids": batch_ids,
+                "batches": batch_ids,
+                "doc_types": doc_types_raw,
+                "pages": total_pages,
+                "printer": eff_lbl or eff_inv or printer or "default",
+                "status": "ok",
+                "user": str(params.get("requested_by") or "portal"),
+                "requested_by": str(params.get("requested_by") or "portal"),
+            })
         return {
+            "ok": True,
             "action": "reprint_batches",
+            "dry_run": dry_run,
             "files": names,
+            "batch_ids": batch_ids,
             "batches": batch_ids,
             "doc_types": doc_types_raw,
             "pages": total_pages,

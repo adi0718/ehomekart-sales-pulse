@@ -187,7 +187,7 @@ def save_ads_strategy_config(client: Any, cfg: dict[str, Any]) -> dict[str, Any]
         client.storage.from_("bot-sessions").upload(
             STRATEGY_CONFIG_OBJECT,
             payload,
-            {"content-type": "application/json", "x-upsert": "true"},
+            {"content-type": "application/json", "upsert": "true"},
         )
     return norm
 

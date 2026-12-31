@@ -375,11 +375,24 @@ export default async function handler(req, res) {
     const itemRows = pending.pendingItems.map((it) => ({ ...it, export_id: exportId }));
     for (let i = 0; i < itemRows.length; i += 500) {
       const chunk = itemRows.slice(i, i + 500);
-      await fetch(`${supabaseUrl}/rest/v1/accounting_export_items?on_conflict=channel_sub_order_id`, {
+      const insItems = await fetch(`${supabaseUrl}/rest/v1/accounting_export_items?on_conflict=channel_sub_order_id`, {
         method: 'POST',
         headers: sbHeaders(serviceKey, { Prefer: 'resolution=ignore-duplicates,return=minimal' }),
         body: JSON.stringify(chunk),
       });
+      if (!insItems.ok) {
+        const errTxt = await insItems.text().catch(() => '');
+        // Best-effort cleanup of incomplete header row so orders are not falsely marked exported
+        await fetch(`${supabaseUrl}/rest/v1/accounting_exports?export_id=eq.${encodeURIComponent(exportId)}`, {
+          method: 'DELETE',
+          headers: sbHeaders(serviceKey),
+        }).catch(() => {});
+        return res.status(502).json({
+          ok: false,
+          error: 'EXPORT_ITEMS_WRITE_FAILED',
+          message: `Failed writing accounting_export_items chunk (HTTP ${insItems.status}): ${errTxt.slice(0, 200)}`,
+        });
+      }
     }
 
     return res.status(200).json({

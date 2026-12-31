@@ -58,7 +58,7 @@ def save_split_state(client: Any, state: dict[str, Any]) -> dict[str, Any]:
         client.storage.from_(BUCKET_NAME).upload(
             SPLIT_STATE_OBJECT,
             payload,
-            {"content-type": "application/json", "x-upsert": "true"},
+            {"content-type": "application/json", "upsert": "true"},
         )
     return state
 

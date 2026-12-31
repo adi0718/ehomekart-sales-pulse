@@ -12,24 +12,28 @@ export function getSupabaseEnv() {
 }
 
 export async function readBucketJson(supabaseUrl, serviceKey, objectName, fallback) {
-  try {
-    const sep = objectName.includes('?') ? '&' : '?';
-    const resp = await fetch(
-      `${supabaseUrl}/storage/v1/object/${BUCKET_NAME}/${objectName}${sep}t=${Date.now()}`,
-      {
-        cache: 'no-store',
-        headers: {
-          apikey: serviceKey,
-          Authorization: `Bearer ${serviceKey}`,
-          'Cache-Control': 'no-cache',
-        },
-      }
-    );
-    if (!resp.ok) return fallback;
-    return await resp.json();
-  } catch {
-    return fallback;
+  const sep = objectName.includes('?') ? '&' : '?';
+  const resp = await fetch(
+    `${supabaseUrl}/storage/v1/object/${BUCKET_NAME}/${objectName}${sep}t=${Date.now()}`,
+    {
+      cache: 'no-store',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Cache-Control': 'no-cache',
+      },
+    }
+  );
+  if (resp.status === 404) return fallback;
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    // Supabase Storage returns HTTP 400 {"statusCode":"404","error":"not_found"} for missing objects.
+    if (resp.status === 400 && /not.?found|404/i.test(errText)) {
+      return fallback;
+    }
+    throw new Error(`Storage read failed for ${objectName} (HTTP ${resp.status}): ${errText.slice(0, 200)}`);
   }
+  return await resp.json();
 }
 
 export async function writeBucketJson(supabaseUrl, serviceKey, objectName, data) {

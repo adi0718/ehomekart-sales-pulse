@@ -12,6 +12,7 @@ import {
 import type { OpsJob, OpsRun } from '../types';
 import { formatIstDateShort, formatIstTime, getIstDateStr } from '../lib/logFilters';
 import { isPrintQueueJob, isPrintQueueRun } from '../lib/supabase';
+import { isOrdersTabJob } from '../config/contracts';
 
 interface OrdersJobHistoryProps {
   jobs: OpsJob[];
@@ -189,9 +190,9 @@ const OrdersJobHistoryInner: React.FC<OrdersJobHistoryProps> = ({
     return jobs.filter((j) => {
       // Ads logs belong exclusively on the Ads Bot tab, never in Orders
       if (j.type === 'ads') return false;
-      // Print Queue logs belong exclusively in Print Logs, never in Orders -> Sync Logs
+      // Print Queue, Ads, and ASIN Health jobs belong in their own tabs, never in Orders -> Sync Logs
       const linkedRun = runByJobId.get(j.id);
-      if (isPrintQueueJob(j) || (linkedRun && isPrintQueueRun(linkedRun))) return false;
+      if (!isOrdersTabJob(j) || isPrintQueueJob(j) || (linkedRun && isPrintQueueRun(linkedRun))) return false;
       if (logCategory === 'orders') {
         if (j.type !== 'pick' && j.type !== 'process') return false;
       } else {
@@ -210,7 +211,7 @@ const OrdersJobHistoryInner: React.FC<OrdersJobHistoryProps> = ({
       if (statusFilter === 'missed' && j.status !== 'missed') return false;
       return true;
     });
-  }, [jobs, logCategory, channelFilter, statusFilter]);
+  }, [jobs, runByJobId, logCategory, channelFilter, statusFilter]);
 
   const filteredJobs = useMemo(
     () => allFilteredJobs.slice(0, visibleLimit),

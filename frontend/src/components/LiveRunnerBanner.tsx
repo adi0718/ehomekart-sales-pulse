@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AdsBudgetLog, OpsJob, OpsRun, OpsWorker } from '../types';
+import { isOrdersTabJob, isOrdersTabRun } from '../config/contracts';
 import {
   fetchOpsJobsFromSupabase,
   fetchOpsRunsFromSupabase,
@@ -225,7 +226,7 @@ const LiveRunnerBannerInner: React.FC<LiveRunnerBannerProps> = ({
         if (j.status !== 'queued') return false;
         if (category === 'print') return isPrintQueueJob(j);
         if (category === 'ads') return j.type === 'ads';
-        return ['pick', 'process', 'scan', 'sync'].includes(j.type) && !isPrintQueueJob(j);
+        return isOrdersTabJob(j) && !isPrintQueueJob(j);
       }),
     [effectiveOpsJobs, category]
   );
@@ -234,7 +235,7 @@ const LiveRunnerBannerInner: React.FC<LiveRunnerBannerProps> = ({
       effectiveOpsRuns.filter((r) => {
         if (category === 'print') return isPrintQueueRun(r);
         if (category === 'ads') return r.job_type === 'ads';
-        return ['pick', 'process', 'scan', 'sync'].includes(r.job_type) && !isPrintQueueRun(r);
+        return isOrdersTabRun(r) && !isPrintQueueRun(r);
       }),
     [effectiveOpsRuns, category]
   );

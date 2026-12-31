@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isOrdersTabJob, isOrdersTabRun } from '../config/contracts';
 import type { Session } from '@supabase/supabase-js';
 import {
   AlertTriangle,
@@ -627,7 +628,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         { event: '*', schema: 'public', table: 'ops_runs' },
         (payload) => {
           const row = payload.new as OpsRun | undefined;
-          if (!row?.id || isPrintQueueRun(row)) return;
+          if (!row?.id || isPrintQueueRun(row) || !isOrdersTabRun(row)) return;
           setOpsRuns((prev) =>
             mergeNonSyncAndSync(
               [row, ...prev.filter((r) => r.id !== row.id)],
@@ -657,7 +658,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         { event: '*', schema: 'public', table: 'ops_jobs' },
         (payload) => {
           const row = payload.new as OpsJob | undefined;
-          if (!row?.id || isPrintQueueJob(row)) return;
+          if (!row?.id || isPrintQueueJob(row) || !isOrdersTabJob(row)) return;
           setOpsJobs((prev) =>
             mergeNonSyncAndSync(
               [row, ...prev.filter((j) => j.id !== row.id)],

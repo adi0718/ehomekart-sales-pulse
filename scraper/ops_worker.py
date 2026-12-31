@@ -955,7 +955,7 @@ def _execute_claimed_job(client: Any, host: str, job: dict[str, Any]) -> None:
             client.storage.from_("bot-sessions").upload(
                 _AUTO_PAUSED_OBJECT,
                 payload,
-                {"content-type": "application/json", "x-upsert": "true"},
+                {"content-type": "application/json", "upsert": "true"},
             )
         except Exception as exc:
             final_st = "error"

@@ -1230,10 +1230,10 @@ def save_batch_state(state: dict[str, dict[str, Any]], client: Any = None) -> No
         sb.storage.from_(BUCKET_NAME).upload(
             BATCH_STATE_OBJECT_NAME,
             json.dumps(trimmed).encode("utf-8"),
-            {"content-type": "application/json", "x-upsert": "true"},
+            {"content-type": "application/json", "upsert": "true"},
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[WARN] Could not persist oms_batch_state.json: {type(exc).__name__}: {exc}", flush=True)
 
 
 def get_batch_phase(batch_id: str, client: Any = None) -> str:
@@ -3335,8 +3335,6 @@ def _process_batch_id_impl(
                                 channel_keywords=[channel_label],
                                 sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
                             )
-                            if saved_files:
-                                set_batch_phase(batch_id, "docs_downloaded", batch_name=batch_name, channel=channel_label)
                             step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
                         finally:
                             doc_lock.release()
@@ -3491,8 +3489,6 @@ def _process_batch_id_impl(
                         channel_keywords=[channel_label],
                         sids=sorted(oms_shipment_ids) if oms_shipment_ids else None,
                     )
-                    if saved_files:
-                        set_batch_phase(batch_id, "docs_downloaded", batch_name=batch_name, channel=channel_label)
                     step(jr, "docs downloaded", {"files": [p.name for p in saved_files]})
                     if not re.search(r"\b(?:Ready to ship|Packed)\s*:\s*[1-9]", post_status, re.I):
                         refreshed_b = _read_batch_status(page, batch_id)
@@ -3520,7 +3516,6 @@ def _process_batch_id_impl(
 
                 if oms_new_shipment_ids:
                     failed_reason = _inspect_failed_pack_reason(page, batch_name, sorted(oms_new_shipment_ids))
-                    mark_batch_cooldown(f"batch_{batch_id}", cooldown_minutes=60)
                     if failed_reason:
                         post_status = f"{post_status} | Stuck reason: {failed_reason}"
                     att_ch = "flex" if "flex" in channel_label.lower() else channel_label
@@ -3579,6 +3574,9 @@ def _process_batch_id_impl(
     )
     saved_files = audit_result["saved_files"]
     processed_orders = audit_result["expected"]
+    # Stamp 60m cooldown ONLY AFTER recovery runs and ONLY if the batch still failed / has unrecovered New orders.
+    if oms_new_shipment_ids and not audit_result.get("ok"):
+        mark_batch_cooldown(f"batch_{batch_id}", cooldown_minutes=60)
     print(f"Saved {len(saved_files)} document(s) to Drive:", [str(p) for p in saved_files])
 
     emitted_names = [p.name for p in (audit_result.get("delta", {}).get("emitted_files") or [])]
@@ -3627,6 +3625,11 @@ def _process_batch_id_impl(
         oms_ready_to_ship=batch_ready_ok,
     )
     # Record saved shipment_docs ledger entries (best-effort; flags AWB mismatch immediately)
+    # Mark batch phase "docs_downloaded" ONLY after verification passes cleanly (never on label_pages=0 partial saves).
+    if ok_batch and not has_partial and b_ver.get("ok", True) and saved_files:
+        set_batch_phase(batch_id, "docs_downloaded", batch_name=batch_name, channel=channel_label)
+    elif saved_files:
+        set_batch_phase(batch_id, "partial_docs", batch_name=batch_name, channel=channel_label)
     batch_awb_mismatches: list[dict[str, Any]] = []
     if ok_batch and oms_shipment_ids and emitted_names:
         lbl_fname = next((n for n in emitted_names if "label" in n.lower()), emitted_names[0])
@@ -3934,9 +3937,22 @@ def main() -> None:
 
         if args.batch_id and str(args.batch_id).strip().isdigit():
             ch_lbl = OMSGURU_CHANNELS.get(ch_list[0], {}).get("label", "Amazon Flex") if ch_list else "Amazon Flex"
-            sys.exit(process_batch_id(args.batch_id.strip(), channel_label=ch_lbl, dry_run=args.dry_run, run_tag=batch_run_tag))
+            sys.exit(
+                process_batch_id(
+                    args.batch_id.strip(),
+                    channel_label=ch_lbl,
+                    dry_run=args.dry_run,
+                    run_tag=batch_run_tag,
+                    target_date=effective_target_date,
+                )
+            )
         elif args.batch_id:
-            print(f"[INFO] Non-numeric batch label '{args.batch_id}' passed; falling back to channel recovery scan...")
+            print(
+                f"[ERROR] Refusing to fall back to full-channel processing for non-numeric --batch-id '{args.batch_id}'. "
+                "Provide the numeric OMSGuru batch ID.",
+                flush=True,
+            )
+            sys.exit(2)
 
         for ch_key in ch_list:
             if ch_key not in OMSGURU_CHANNELS:
@@ -4092,6 +4108,10 @@ def main() -> None:
                                         )
                                         if rc == 0:
                                             completed_batch_ids.append(str(b.get("batch_id") or ""))
+                                            if idx < len(batches) - 1:
+                                                # Remaining batches were deferred due to per-batch timeout: exit partial (3), never silent ok (0)
+                                                worst_rc = max(worst_rc, 3)
+                                                overall_rc = max(overall_rc, 3)
                                         else:
                                             worst_rc = max(worst_rc, 124)
                                             overall_rc = max(overall_rc, 124)

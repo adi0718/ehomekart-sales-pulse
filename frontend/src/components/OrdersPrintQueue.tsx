@@ -107,10 +107,20 @@ interface PrinterAdvancedSettings {
   copies: number;
 }
 
+import {
+  DEFAULT_DF_LARGE_LABEL_PRINTER,
+  DEFAULT_DF_SMALL_LABEL_PRINTER,
+  DEFAULT_INVOICE_PRINTER,
+  DEFAULT_INVOICE_SETTINGS,
+  DEFAULT_LABEL_PRINTER,
+  DEFAULT_LABEL_SETTINGS,
+} from '../config/contracts';
+
 interface SavedPrintPrefs {
   labelPrinter: string;
   invoicePrinter: string;
   mrpPrinter: string;
+  dfLargeLabelPrinter: string;
   mrpFormat: 'small' | 'a5';
   labelSettings: PrinterAdvancedSettings;
   invoiceSettings: PrinterAdvancedSettings;
@@ -123,25 +133,7 @@ interface OrdersPrintQueueProps {
 }
 
 const PREFS_STORAGE_KEY = 'ehk_print_prefs_v1';
-const DEFAULT_LABEL_PRINTER = 'TSC DA310';
-const DEFAULT_INVOICE_PRINTER = 'HP LaserJet Pro MFP M126 plus series';
-const DEFAULT_MRP_PRINTER = 'TSC DA310 (Copy 1)';
-
-const DEFAULT_LABEL_SETTINGS: PrinterAdvancedSettings = {
-  paper: '4x6',
-  scaling: 'fit',
-  orientation: 'auto',
-  duplex: 'simplex',
-  copies: 1,
-};
-
-const DEFAULT_INVOICE_SETTINGS: PrinterAdvancedSettings = {
-  paper: 'A5',
-  scaling: 'fit',
-  orientation: 'portrait',
-  duplex: 'simplex',
-  copies: 1,
-};
+const DEFAULT_MRP_PRINTER = DEFAULT_DF_SMALL_LABEL_PRINTER;
 
 function loadSavedPrefs(): SavedPrintPrefs {
   try {
@@ -158,9 +150,13 @@ function loadSavedPrefs(): SavedPrintPrefs {
             ? p.invoicePrinter
             : DEFAULT_INVOICE_PRINTER,
         mrpPrinter:
-          typeof p.mrpPrinter === 'string' && p.mrpPrinter
+          typeof p.mrpPrinter === 'string' && p.mrpPrinter && !/copy\s*2/i.test(p.mrpPrinter)
             ? p.mrpPrinter
             : DEFAULT_MRP_PRINTER,
+        dfLargeLabelPrinter:
+          typeof p.dfLargeLabelPrinter === 'string' && p.dfLargeLabelPrinter
+            ? p.dfLargeLabelPrinter
+            : DEFAULT_DF_LARGE_LABEL_PRINTER,
         mrpFormat: p.mrpFormat === 'a5' ? 'a5' : 'small',
         labelSettings: { ...DEFAULT_LABEL_SETTINGS, ...(p.labelSettings || {}) },
         invoiceSettings: { ...DEFAULT_INVOICE_SETTINGS, ...(p.invoiceSettings || {}) },
@@ -174,6 +170,7 @@ function loadSavedPrefs(): SavedPrintPrefs {
     labelPrinter: DEFAULT_LABEL_PRINTER,
     invoicePrinter: DEFAULT_INVOICE_PRINTER,
     mrpPrinter: DEFAULT_MRP_PRINTER,
+    dfLargeLabelPrinter: DEFAULT_DF_LARGE_LABEL_PRINTER,
     mrpFormat: 'small',
     labelSettings: { ...DEFAULT_LABEL_SETTINGS },
     invoiceSettings: { ...DEFAULT_INVOICE_SETTINGS },
@@ -1089,13 +1086,13 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
             <span className="text-[11px] text-info font-medium">A5 · 2×3 (6-up) · 100%</span>
           </div>
           <select
-            value={prefs.invoicePrinter}
-            onChange={(e) => setPrefs((p) => ({ ...p, invoicePrinter: e.target.value }))}
+            value={prefs.dfLargeLabelPrinter}
+            onChange={(e) => setPrefs((p) => ({ ...p, dfLargeLabelPrinter: e.target.value }))}
             className="mt-1.5 w-full text-xs border border-line rounded-lg px-2 py-1.5 bg-card text-fg"
           >
             {printers.length === 0 ? (
-              <option value={prefs.invoicePrinter}>
-                {prefs.invoicePrinter || 'HP LaserJet Pro MFP M126 plus series'}
+              <option value={prefs.dfLargeLabelPrinter}>
+                {prefs.dfLargeLabelPrinter || DEFAULT_DF_LARGE_LABEL_PRINTER}
               </option>
             ) : (
               printers.map((p) => (
@@ -1234,7 +1231,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                     docs,
                     mrp_printer: prefs.mrpPrinter,
                     df_small_label_printer: prefs.mrpPrinter,
-                    df_large_label_printer: prefs.invoicePrinter,
+                    df_large_label_printer: prefs.dfLargeLabelPrinter,
                     label_printer: prefs.labelPrinter,
                     invoice_printer: prefs.invoicePrinter,
                     print_now: true,
@@ -2029,7 +2026,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                         label_printer: prefs.labelPrinter,
                         invoice_printer: prefs.invoicePrinter,
                         df_small_label_printer: prefs.mrpPrinter,
-                        df_large_label_printer: prefs.invoicePrinter,
+                        df_large_label_printer: prefs.dfLargeLabelPrinter,
                         mrp_printer: prefs.mrpPrinter,
                         ...(sourcePrintId ? { print_id: sourcePrintId } : {}),
                       },
