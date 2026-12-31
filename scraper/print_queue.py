@@ -2674,6 +2674,7 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         })
         return {"action": "reprint_last_batch", "file": target_name, "pages": pgs, "result": res}
     if action == "reprint_batches":
+        dry_run = bool(params.get("dry_run"))
         _, pr_dir, _ = _get_day_dirs(date_str)
         source_print_id = str(params.get("print_id") or "").strip().upper()
         batch_ids = [str(b).strip().upper() for b in (params.get("batch_ids") or params.get("picklist_ids") or []) if str(b).strip()]
