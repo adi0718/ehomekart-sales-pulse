@@ -2722,13 +2722,16 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         for dt in doc_types_raw:
             allowed_kinds.update(kind_map.get(dt, {dt}))
 
-        # Normalize batch IDs: accept both "B19" and "2026-12-31-19"
+        # Normalize batch IDs: accept "B19", "2026-12-31-19", and full Flex "P1798704549760397" -> "P0397"
         norm_batch_ids: set[str] = set()
         for bid in batch_ids:
             norm_batch_ids.add(bid)
             m_full = re.match(r"^\d{4}-\d{2}-\d{2}-(\d+)$", bid)
             if m_full:
                 norm_batch_ids.add(f"B{m_full.group(1)}")
+            m_flex = re.match(r"^P(\d{6,})$", bid)
+            if m_flex:
+                norm_batch_ids.add(f"P{m_flex.group(1)[-4:]}")
 
         def _scan_printed(use_ch_filter: bool) -> list[tuple[Path, dict[str, Any], int]]:
             hits: list[tuple[Path, dict[str, Any], int]] = []
