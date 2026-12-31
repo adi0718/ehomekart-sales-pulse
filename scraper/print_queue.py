@@ -2435,6 +2435,7 @@ def reprint_order(
         page_checks[key] = {"pages": n_pg, "non_empty_pages": n_ne}
         print(f"[reprint_order] VERIFY {key}: pages={n_pg} non_empty={n_ne} file={pdf_file}", flush=True)
 
+    print_errors: list[str] = []
     if print_now and os.name == "nt" and generated:
         printers = _list_windows_printers()
         valid = {p["name"] for p in printers}
@@ -2449,7 +2450,9 @@ def reprint_order(
             target, opts = route_map[key]
             target_clean = re.sub(r"^\[LBL\]\s*", "", str(target or "").strip(), flags=re.I)
             if target_clean not in valid:
-                print(f"[reprint_order] SKIP {key}: printer {target_clean!r} not in installed printers", flush=True)
+                msg = f"{key}: printer {target_clean!r} not in installed printers"
+                print(f"[reprint_order] SKIP {msg}", flush=True)
+                print_errors.append(msg)
                 continue
             from tsc_tspl import print_pdf_small_mrp_tspl, should_use_raw_tspl
 
@@ -2484,11 +2487,33 @@ def reprint_order(
                 print(f"[reprint_order] SumatraPDF rc={proc.returncode} for {key} ({Path(pdf_file).name})", flush=True)
                 if proc.returncode == 0:
                     printed_files.append(Path(pdf_file).name)
+                else:
+                    print_errors.append(f"{key}: SumatraPDF exited rc={proc.returncode}")
             else:
-                print(f"[reprint_order] WARN: SumatraPDF not found; PDF saved at {pdf_file}", flush=True)
+                msg = f"{key}: SumatraPDF not found; PDF saved at {pdf_file}"
+                print(f"[reprint_order] WARN: {msg}", flush=True)
+                print_errors.append(msg)
 
-    return {
-        "ok": True,
+    err_out = ""
+    if not generated:
+        if not matched_orders:
+            err_out = f"No matching orders found on {d} for: {', '.join(not_found) or 'input'}"
+        else:
+            missing_desc = ", ".join(sorted(wanted)) if wanted else "requested docs"
+            lbl_total = sum(int(m.get("label_pages") or 0) for m in matched_orders)
+            inv_total = sum(int(m.get("invoice_pages") or 0) for m in matched_orders)
+            ids_str = ", ".join(str(m.get("order_id") or "") for m in matched_orders if m.get("order_id"))
+            err_out = (
+                f"Order {ids_str} found, but no {missing_desc} PDF exists on disk for {d} "
+                f"(found label_pages={lbl_total}, invoice_pages={inv_total})"
+            )
+    elif print_errors:
+        err_out = "; ".join(print_errors)
+    elif print_now and os.name == "nt" and not printed_files:
+        err_out = f"No files were printed for {d}"
+
+    res: dict[str, Any] = {
+        "ok": not bool(err_out),
         "date": d,
         "matched": matched_orders,
         "not_found": not_found,
@@ -2498,6 +2523,9 @@ def reprint_order(
         "printed_files": printed_files,
         "missing_items": missing_items,
     }
+    if err_out:
+        res["error"] = err_out
+    return res
 
 
 def reprint_df_order(
