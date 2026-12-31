@@ -76,6 +76,20 @@ LANE_POLL_SEC: dict[str, float] = {
     "sync_oms": 5.0,
     "background": 15.0,
 }
+LANE_IDLE_MAX_POLL_SEC: dict[str, float] = {
+    "print": 6.0,
+    "flex_pick": 15.0,
+    "orders": 15.0,
+    "orders_oms2": 15.0,
+    "audit": 30.0,
+    "sync_amazon": 30.0,
+    "sync_flipkart": 30.0,
+    "sync_firstcry": 30.0,
+    "sync_oms": 30.0,
+    "background": 30.0,
+}
+_HEARTBEAT_KEEPALIVE_SEC = 90.0  # Stay well below UI 120s online TTL while cutting unchanged upserts 3x
+_LAST_HEARTBEAT_STATE: dict[str, tuple[Any, float]] = {}
 
 
 def classify_job_lane(job: dict[str, Any]) -> str:
@@ -542,6 +556,18 @@ def _upsert_heartbeat(
             meta["busy_portals"] = probe_busy_portal_locks()
             meta["active_browser_slots"] = probe_active_browser_slots()
             meta["max_browsers"] = get_max_concurrent_browsers()
+    hb_sig = (
+        status,
+        active_job_id,
+        tuple(sorted(busy_profiles or [])),
+        bool(meta.get("reload_recommended")),
+        tuple(sorted(meta.get("busy_portals") or [])),
+        int(meta.get("active_browser_slots") or 0),
+    )
+    now_hb = time.time()
+    prev_hb = _LAST_HEARTBEAT_STATE.get(host)
+    if prev_hb is not None and prev_hb[0] == hb_sig and (now_hb - prev_hb[1]) < _HEARTBEAT_KEEPALIVE_SEC:
+        return
     try:
         client.table("ops_workers").upsert(
             {
@@ -553,6 +579,7 @@ def _upsert_heartbeat(
             },
             on_conflict="host",
         ).execute()
+        _LAST_HEARTBEAT_STATE[host] = (hb_sig, now_hb)
     except Exception as exc:
         print(f"[ops_worker] heartbeat skipped ({exc})", flush=True)
 
@@ -3316,6 +3343,8 @@ def run_print_sniper_loop(*, host: str, poll_sec: float = 1.5, once: bool = Fals
     print(f"[sniper_print:{sniper_host}] Started dedicated fast-path print lane (poll={poll_sec:.1f}s)", flush=True)
     last_hb = 0.0
     supa_backoff_step = 0
+    cur_poll = max(0.5, poll_sec)
+    max_idle_poll = LANE_IDLE_MAX_POLL_SEC.get("print", 6.0)
     try:
         while not _STOP_REQUESTED:
             now_t = time.time()
@@ -3359,6 +3388,7 @@ def run_print_sniper_loop(*, host: str, poll_sec: float = 1.5, once: bool = Fals
                     continue
 
             if claimed is not None:
+                cur_poll = max(0.5, poll_sec)
                 _execute_sniper_print_job(client, sniper_host, claimed)
                 if once:
                     break
@@ -3366,7 +3396,8 @@ def run_print_sniper_loop(*, host: str, poll_sec: float = 1.5, once: bool = Fals
 
             if once:
                 break
-            time.sleep(max(0.5, poll_sec))
+            time.sleep(cur_poll)
+            cur_poll = min(max_idle_poll, round(cur_poll * 1.5, 2))
     finally:
         _upsert_heartbeat(client, sniper_host, status="offline", active_job_id=None, busy_profiles=[])
         print(f"[sniper_print:{sniper_host}] Stopped cleanly.", flush=True)
@@ -3534,6 +3565,8 @@ def run_lane_worker_loop(
     last_reap = 0.0
     last_prune = 0.0
     last_ghost_reconcile = 0.0
+    cur_poll = max(0.5, effective_poll)
+    max_idle_poll = LANE_IDLE_MAX_POLL_SEC.get(norm_lane, 30.0)
     try:
         while not _STOP_REQUESTED and not _RELOAD_REQUESTED:
             now_t = time.time()
@@ -3616,6 +3649,7 @@ def run_lane_worker_loop(
                     continue
 
             if claimed_pair is not None:
+                cur_poll = max(0.5, effective_poll)
                 claimed, lease = claimed_pair
                 job_id = int(claimed["id"])
                 job_settled = False
@@ -3688,7 +3722,8 @@ def run_lane_worker_loop(
 
             if once:
                 break
-            time.sleep(max(0.5, effective_poll))
+            time.sleep(cur_poll)
+            cur_poll = min(max_idle_poll, round(cur_poll * 1.5, 2))
     finally:
         with _PROC_LOCK:
             procs = list(_ACTIVE_PROCS)

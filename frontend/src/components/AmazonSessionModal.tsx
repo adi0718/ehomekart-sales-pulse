@@ -114,12 +114,25 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
     }
   }, [latestReloginError, bootingSince]);
 
-  // Poll owner-only relogin link & logs every 2.5s while modal is open
+  // Keep latest callback ref so parent re-renders never restart polling loops
+  const onSessionUpdatedRef = React.useRef(onSessionUpdated);
   useEffect(() => {
-    if (!open) return;
+    onSessionUpdatedRef.current = onSessionUpdated;
+  }, [onSessionUpdated]);
+
+  // Poll owner-only relogin link ONLY while actively waiting in cloud mode (never in Cookie Paste mode).
+  useEffect(() => {
+    const isAwaitingCloud = mode === 'cloud' && Boolean(bootingSince || activeWaitingLog);
+    if (!open || !isAwaitingCloud) return;
     let cancelled = false;
+    let tickCount = 0;
     const pollLink = async () => {
-      onSessionUpdated();
+      if (typeof document !== 'undefined' && document.hidden) return;
+      tickCount += 1;
+      // Refresh lightweight logs at most every 10s (every 4th 2.5s tick)
+      if (tickCount % 4 === 1) {
+        onSessionUpdatedRef.current();
+      }
       if (!supabase) return;
       try {
         const { data: sData } = await supabase.auth.getSession();
@@ -148,7 +161,7 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
       cancelled = true;
       clearInterval(pollId);
     };
-  }, [open, service, onSessionUpdated]);
+  }, [open, mode, service, bootingSince, activeWaitingLog]);
 
   // 1s live timer while waiting for GitHub Actions + cloudflared tunnel to boot (~45-60s)
   useEffect(() => {

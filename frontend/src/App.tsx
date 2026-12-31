@@ -172,11 +172,20 @@ export function App() {
     }
   }, []);
 
-  const refreshAdsLogsOnly = useCallback(async () => {
+  const refreshAdsLogsOnly = useCallback(async (limit = 20) => {
     if (!supabase || demoMode || !session) return;
     try {
-      const fetchedAdsLogs = await fetchAdsBudgetLogsFromSupabase(500);
-      setAdsLogs(fetchedAdsLogs);
+      const fetchedAdsLogs = await fetchAdsBudgetLogsFromSupabase(limit);
+      setAdsLogs((prev) => {
+        if (limit >= 500 || prev.length === 0) return fetchedAdsLogs;
+        const byId = new Map<number, AdsBudgetLog>();
+        for (const row of [...fetchedAdsLogs, ...prev]) {
+          if (row?.id && !byId.has(row.id)) byId.set(row.id, row);
+        }
+        return Array.from(byId.values())
+          .sort((a, b) => new Date(b.run_at).getTime() - new Date(a.run_at).getTime())
+          .slice(0, 500);
+      });
     } catch {
       // Keep polling silently without flashing error banner
     }
@@ -256,7 +265,7 @@ export function App() {
 
   const refreshRecentOrdersOnly = useCallback(async () => {
     try {
-      const recent = await fetchOrdersFromSupabase(2);
+      const recent = await fetchOrdersFromSupabase(1);
       setOrders((prev) => mergeOrdersBySubId(prev, recent, 30));
     } catch {
       // Keep existing 30d orders intact on transient realtime error
@@ -284,20 +293,22 @@ export function App() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'oms_orders' },
         () => {
+          if (typeof document !== 'undefined' && document.hidden) return;
           if (ordersDebounceTimer) clearTimeout(ordersDebounceTimer);
           ordersDebounceTimer = setTimeout(() => {
             refreshRecentOrdersOnly();
-          }, 1500);
+          }, 5000);
         }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'ads_budget_logs' },
         () => {
+          if (typeof document !== 'undefined' && document.hidden) return;
           if (logsDebounceTimer) clearTimeout(logsDebounceTimer);
           logsDebounceTimer = setTimeout(() => {
-            refreshAdsLogsOnly();
-          }, 800);
+            refreshAdsLogsOnly(20);
+          }, 3000);
         }
       )
       .subscribe();

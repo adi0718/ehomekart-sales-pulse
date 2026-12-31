@@ -228,7 +228,10 @@ const OrdersPrintLogsInner: React.FC<OrdersPrintLogsProps> = ({ session }) => {
         if (!resp.ok) return;
         const data = await resp.json();
         let nextLogs: PrintLogEntry[] = Array.isArray(data?.logs) ? data.logs : [];
-        if (!append && offset === 0) {
+        const queuedForTomorrow = Array.isArray(data?.queuedJobs)
+          ? data.queuedJobs.some((j: any) => String(j?.params?.date || '') === tomorrowIst)
+          : false;
+        if (!append && !useDelta && offset === 0 && (todayIst === tomorrowIst || queuedForTomorrow)) {
           try {
             const tResp = await fetch(
               `/api/order-actions?print_logs=1&date=${encodeURIComponent(tomorrowIst)}&limit=30&offset=0`,
@@ -339,7 +342,7 @@ const OrdersPrintLogsInner: React.FC<OrdersPrintLogsProps> = ({ session }) => {
     const t = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       load({ delta: true });
-    }, 5000);
+    }, 15000);
     return () => window.clearInterval(t);
   }, [open, queuedJobs.length, load]);
 
