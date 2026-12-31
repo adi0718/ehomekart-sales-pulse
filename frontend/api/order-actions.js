@@ -1085,6 +1085,7 @@ export default async function handler(req, res) {
       'mrp_reload_print',
       'reprint_df_order',
       'reprint_order',
+      'reprint_batches',
     ];
     const printAction = String(body.print_action || 'scan').trim().toLowerCase();
     if (!allowedPrintActions.includes(printAction)) {
@@ -1183,7 +1184,7 @@ export default async function handler(req, res) {
     const files = rawFiles
       .map((f) => String(f || '').trim())
       .filter((f) => f && safePdfRe.test(f));
-    const needsFiles = !['scan', 'audit', 'printer_prefs', 'generate_mrp', 'mrp_fill_print', 'mrp_reload_print', 'reprint_df_order', 'reprint_order'].includes(printAction);
+    const needsFiles = !['scan', 'audit', 'printer_prefs', 'generate_mrp', 'mrp_fill_print', 'mrp_reload_print', 'reprint_df_order', 'reprint_order', 'reprint_batches'].includes(printAction);
     if (needsFiles && files.length === 0) {
       return res.status(400).json({ error: 'Select at least one valid PDF file.' });
     }
@@ -1204,9 +1205,20 @@ export default async function handler(req, res) {
     if (printAction === 'printer_prefs' && !printer && !labelPrinter && !invoicePrinter && !mrpPrinter) {
       return res.status(400).json({ error: 'Select a printer first.' });
     }
-    const mrpExtra = ['generate_mrp', 'mrp_fill_print', 'mrp_reload_print', 'reprint_df_order', 'reprint_order'].includes(printAction)
+    const mrpExtra = ['generate_mrp', 'mrp_fill_print', 'mrp_reload_print', 'reprint_df_order', 'reprint_order', 'reprint_batches'].includes(printAction)
       ? {
           batch_id: String(body.batch_id || '1').trim().slice(0, 64),
+          ...(Array.isArray(body.batch_ids)
+            ? { batch_ids: body.batch_ids.map((x) => String(x || '').trim().slice(0, 64)).filter(Boolean).slice(0, 100) }
+            : {}),
+          ...(body.print_id ? { print_id: String(body.print_id).trim().slice(0, 64) } : {}),
+          ...(Array.isArray(body.doc_types)
+            ? {
+                doc_types: body.doc_types
+                  .map((d) => String(d || '').trim().toLowerCase())
+                  .filter((d) => ['small_mrp', 'large_mrp', 'shipping_label', 'invoice'].includes(d)),
+              }
+            : {}),
           order_id: String(body.order_id || '').trim().slice(0, 64),
           ...(Array.isArray(body.order_ids)
             ? { order_ids: body.order_ids.map((x) => String(x || '').trim().slice(0, 64)).filter(Boolean).slice(0, 200) }
