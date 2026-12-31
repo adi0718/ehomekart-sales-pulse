@@ -346,15 +346,16 @@ export const AsinHealthTab: React.FC<AsinHealthTabProps> = ({
     }
   }, [isDemoMode, session?.access_token, onHeroSuppressedCountChange]);
 
+  const activeJobId = activeJob?.id ?? null;
   useEffect(() => {
     loadData();
-    const intervalMs = activeJob ? 45000 : 120000;
+    const intervalMs = activeJobId !== null ? 45000 : 120000;
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       loadData();
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [loadData, activeJob]);
+  }, [loadData, activeJobId]);
 
   const handleSaveConfig = async () => {
     if (!session?.access_token) return;

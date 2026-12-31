@@ -637,7 +637,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
   const handleMrpRecovery = useCallback(
     async (alert: MissingMrpAlert, mode: 'mrp_fill_print' | 'mrp_reload_print') => {
       if (!session?.access_token) return;
-      const key = `${alert.batch_id}:${alert.asin}`;
+      const key = `${alert.batch_id}:${alert.order_id || ''}:${alert.invoice_number || alert.awb || ''}:${alert.asin}`;
       const form = mrpForms[key] || { merchant_sku: '', mrp: '', title: '', fnsku: '' };
       if (mode === 'mrp_fill_print' && (!form.merchant_sku.trim() || !form.mrp.trim() || !form.title.trim())) {
         setToast({ kind: 'err', text: 'Enter Merchant SKU, MRP, and Title before printing.' });

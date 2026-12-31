@@ -589,13 +589,21 @@ async function enqueueOpsJob(supabaseUrl, serviceKey, { type, channel = '', para
   if (!job?.id) {
     throw new Error('Could not resolve queued job row.');
   }
+  const normFiles = (v) =>
+    Array.isArray(v) ? [...v].map(String).sort().join('|') : '';
   if (
     deduped &&
     (Boolean(job.params?.dry_run) !== Boolean(params.dry_run) ||
-      Boolean(job.params?.chain_process) !== Boolean(params.chain_process))
+      Boolean(job.params?.chain_process) !== Boolean(params.chain_process) ||
+      String(job.params?.print_action || '') !== String(params.print_action || '') ||
+      String(job.params?.mode || '') !== String(params.mode || '') ||
+      String(job.params?.batch_id || '') !== String(params.batch_id || '') ||
+      String(job.params?.order_id || '') !== String(params.order_id || '') ||
+      String(job.params?.dates || '') !== String(params.dates || '') ||
+      normFiles(job.params?.files) !== normFiles(params.files))
   ) {
     const err = new Error(
-      `A ${job.params?.dry_run ? 'dry-run' : job.params?.chain_process ? 'chained' : 'live'} ${type}/${channel} job (#${job.id}) is already ${job.status}.`
+      `A ${job.params?.dry_run ? 'dry-run' : job.params?.chain_process ? 'chained' : 'live'} ${type}/${channel} job (#${job.id}) with different parameters is already ${job.status}.`
     );
     err.http = 409;
     throw err;
@@ -1116,22 +1124,53 @@ export default async function handler(req, res) {
     };
     if (printAction === 'save_config') {
       const inc = body.config && typeof body.config === 'object' ? body.config : body;
+      let existingCfg = {};
+      try {
+        const exResp = await fetch(`${supabaseUrl}/storage/v1/object/bot-sessions/print_queue_config.json`, {
+          headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+          cache: 'no-store',
+        });
+        if (exResp.ok) {
+          const parsedEx = await exResp.json();
+          if (parsedEx && typeof parsedEx === 'object') existingCfg = parsedEx;
+        } else if (exResp.status !== 404 && exResp.status !== 400) {
+          return res.status(502).json({ error: 'CONFIG_READ_FAILED', message: `Could not read existing print config (HTTP ${exResp.status}).` });
+        }
+      } catch (readErr) {
+        return res.status(502).json({ error: 'CONFIG_READ_FAILED', message: readErr instanceof Error ? readErr.message : 'Could not read existing print config.' });
+      }
+      const hasField = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k) && obj[k] !== undefined && obj[k] !== null && obj[k] !== '';
+      const rawSmallPrinter = hasField(inc, 'df_small_label_printer') || hasField(inc, 'mrp_printer')
+        ? cleanPrinter(inc.df_small_label_printer || inc.mrp_printer)
+        : cleanPrinter(existingCfg.df_small_label_printer || existingCfg.mrp_printer);
+      const safeSmallPrinter = rawSmallPrinter && !/copy\s*2/i.test(rawSmallPrinter) ? rawSmallPrinter : 'TSC DA310 (Copy 1)';
+      const rawLargePrinter = hasField(inc, 'df_large_label_printer')
+        ? cleanPrinter(inc.df_large_label_printer)
+        : cleanPrinter(existingCfg.df_large_label_printer || existingCfg.invoice_printer);
+      const rawModeSrc = hasField(inc, 'df_mrp_mode')
+        ? String(inc.df_mrp_mode).toLowerCase()
+        : hasField(inc, 'mrp_format')
+          ? String(inc.mrp_format).toLowerCase()
+          : String(existingCfg.df_mrp_mode || existingCfg.mrp_format || 'small').toLowerCase();
+      const normMode = rawModeSrc === 'a5' ? 'large' : ['small', 'large', 'both'].includes(rawModeSrc) ? rawModeSrc : 'small';
+      const normFmt = hasField(inc, 'mrp_format')
+        ? (String(inc.mrp_format).toLowerCase() === 'a5' || String(inc.mrp_format).toLowerCase() === 'large' ? 'a5' : 'small')
+        : (normMode === 'large' ? 'a5' : (existingCfg.mrp_format === 'a5' ? 'a5' : 'small'));
       const nextCfg = {
-        auto_print_enabled: Boolean(inc.auto_print_enabled),
-        daytime_only: inc.daytime_only !== false,
-        quiet_start_hour: Math.max(0, Math.min(23, Number(inc.quiet_start_hour ?? 9))),
-        quiet_end_hour: Math.max(1, Math.min(24, Number(inc.quiet_end_hour ?? 19))),
-        auto_move_printed: inc.auto_move_printed !== false,
-        label_printer: cleanPrinter(inc.label_printer) || 'TSC DA310',
-        invoice_printer: cleanPrinter(inc.invoice_printer) || 'HP LaserJet Pro MFP M126 plus series',
-        df_small_label_printer: cleanPrinter(inc.df_small_label_printer || inc.mrp_printer) || 'TSC DA310 (Copy 1)',
-        df_large_label_printer: cleanPrinter(inc.df_large_label_printer || inc.invoice_printer) || 'HP LaserJet Pro MFP M126 plus series',
-        df_mrp_mode: ['small', 'large', 'both'].includes(String(inc.df_mrp_mode || inc.mrp_format || '').toLowerCase())
-          ? String(inc.df_mrp_mode || inc.mrp_format).toLowerCase()
-          : 'small',
-        mrp_printer: cleanPrinter(inc.df_small_label_printer || inc.mrp_printer) || 'TSC DA310 (Copy 1)',
-        mrp_format: String(inc.mrp_format || inc.df_mrp_mode || '').toLowerCase() === 'a5' || String(inc.df_mrp_mode || '').toLowerCase() === 'large' ? 'a5' : 'small',
-        df_small_label_settings: cleanSettings(inc.df_small_label_settings) || {
+        ...existingCfg,
+        auto_print_enabled: hasField(inc, 'auto_print_enabled') ? Boolean(inc.auto_print_enabled) : Boolean(existingCfg.auto_print_enabled),
+        daytime_only: hasField(inc, 'daytime_only') ? inc.daytime_only !== false : existingCfg.daytime_only !== false,
+        quiet_start_hour: Math.max(0, Math.min(23, Number(hasField(inc, 'quiet_start_hour') ? inc.quiet_start_hour : (existingCfg.quiet_start_hour ?? 9)))),
+        quiet_end_hour: Math.max(1, Math.min(24, Number(hasField(inc, 'quiet_end_hour') ? inc.quiet_end_hour : (existingCfg.quiet_end_hour ?? 19)))),
+        auto_move_printed: hasField(inc, 'auto_move_printed') ? inc.auto_move_printed !== false : existingCfg.auto_move_printed !== false,
+        label_printer: (hasField(inc, 'label_printer') ? cleanPrinter(inc.label_printer) : cleanPrinter(existingCfg.label_printer)) || 'TSC DA310',
+        invoice_printer: (hasField(inc, 'invoice_printer') ? cleanPrinter(inc.invoice_printer) : cleanPrinter(existingCfg.invoice_printer)) || 'HP LaserJet Pro MFP M126 plus series',
+        df_small_label_printer: safeSmallPrinter,
+        df_large_label_printer: rawLargePrinter || 'HP LaserJet Pro MFP M126 plus series',
+        df_mrp_mode: normMode,
+        mrp_printer: safeSmallPrinter,
+        mrp_format: normFmt,
+        df_small_label_settings: cleanSettings(inc.df_small_label_settings) || existingCfg.df_small_label_settings || {
           paper: '50x25mm',
           scaling: 'noscale',
           orientation: 'portrait',
@@ -1141,7 +1180,7 @@ export default async function handler(req, res) {
           offset_x_mm: 0,
           offset_y_mm: 0,
         },
-        df_large_label_settings: cleanSettings(inc.df_large_label_settings) || {
+        df_large_label_settings: cleanSettings(inc.df_large_label_settings) || existingCfg.df_large_label_settings || {
           paper: 'A5',
           scaling: 'noscale',
           orientation: 'landscape',
@@ -1151,14 +1190,14 @@ export default async function handler(req, res) {
           offset_x_mm: 0,
           offset_y_mm: 0,
         },
-        label_settings: cleanSettings(inc.label_settings) || {
+        label_settings: cleanSettings(inc.label_settings) || existingCfg.label_settings || {
           paper: '4x6',
           scaling: 'fit',
           orientation: 'auto',
           duplex: 'simplex',
           copies: 1,
         },
-        invoice_settings: cleanSettings(inc.invoice_settings) || {
+        invoice_settings: cleanSettings(inc.invoice_settings) || existingCfg.invoice_settings || {
           paper: 'A5',
           scaling: 'fit',
           orientation: 'portrait',
@@ -1457,6 +1496,143 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: `Unsupported attention operation '${op}'.` });
   }
 
+  // Pure DB/Storage actions do not require an online office-pc worker.
+  if (action === 'get_auto_paused') {
+    try {
+      const r = await fetch(`${supabaseUrl}/storage/v1/object/bot-sessions/ops_auto_paused.json`, {
+        headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+        cache: 'no-store',
+      });
+      if (!r.ok) return res.status(200).json({ ok: true, paused: false });
+      const data = await r.json();
+      return res.status(200).json({ ok: true, paused: Boolean(data?.paused) });
+    } catch {
+      return res.status(200).json({ ok: true, paused: false });
+    }
+  }
+
+  if (action === 'get_ads_snapshot') {
+    try {
+      const snapResp = await fetch(
+        `${supabaseUrl}/storage/v1/object/bot-sessions/ads_daily_snapshot.json`,
+        { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` }, cache: 'no-store' }
+      );
+      if (!snapResp.ok) {
+        return res.status(200).json({ ok: true, snapshot: null });
+      }
+      const snapshot = await snapResp.json();
+      return res.status(200).json({ ok: true, snapshot });
+    } catch {
+      return res.status(200).json({ ok: true, snapshot: null });
+    }
+  }
+
+  if (action === 'get_ads_strategy') {
+    const defCfg = {
+      mode: 'normal',
+      lookback_days: 7,
+      acos_stop_pct: 35,
+      acos_boost_pct: 15,
+      boost_multiplier: 2,
+      dayparting_enabled: false,
+      peak_start_hour: 10,
+      peak_end_hour: 22,
+    };
+    try {
+      const r = await fetch(`${supabaseUrl}/storage/v1/object/bot-sessions/ads_strategy_config.json`, {
+        headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+        cache: 'no-store',
+      });
+      if (!r.ok) return res.status(200).json({ ok: true, config: defCfg });
+      const data = await r.json();
+      return res.status(200).json({ ok: true, config: { ...defCfg, ...data } });
+    } catch {
+      return res.status(200).json({ ok: true, config: defCfg });
+    }
+  }
+
+  if (action === 'save_ads_strategy') {
+    if (!auth.hasFullOpsAccess) {
+      return res.status(403).json({ error: 'Restricted to owner and full-access ops.' });
+    }
+    const modeRaw = String(body.mode || 'normal').toLowerCase();
+    const mode = ['normal', 'conservative', 'aggressive', 'hybrid'].includes(modeRaw) ? modeRaw : 'normal';
+    const cfg = {
+      mode,
+      lookback_days: Math.max(1, Math.min(60, Number(body.lookback_days) || 7)),
+      acos_stop_pct: Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35)),
+      acos_boost_pct: Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15)),
+      boost_multiplier: Math.max(1, Math.min(5, Number(body.boost_multiplier) || 2)),
+      dayparting_enabled: Boolean(body.dayparting_enabled),
+      peak_start_hour: Math.max(0, Math.min(23, Number(body.peak_start_hour ?? 10))),
+      peak_end_hour: Math.max(0, Math.min(24, Number(body.peak_end_hour ?? 22))),
+    };
+    const up = await fetch(`${supabaseUrl}/storage/v1/object/bot-sessions/ads_strategy_config.json`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+        'x-upsert': 'true',
+      },
+      body: JSON.stringify(cfg),
+    });
+    if (!up.ok) {
+      return res.status(502).json({ error: 'SAVE_FAILED', message: 'Could not save ads strategy config.' });
+    }
+    return res.status(200).json({ ok: true, config: cfg, message: `Saved Ads strategy: ${mode.toUpperCase()}.` });
+  }
+
+  if (action === 'ads_shadow_sim') {
+    const stopPct = Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35));
+    const boostPct = Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15));
+    const boostMult = Math.max(1, Math.min(5, Number(body.boost_multiplier) || 2));
+    const lookbackDays = Math.max(1, Math.min(60, Number(body.lookback_days) || 7));
+    const since = new Date(Date.now() - lookbackDays * 86400 * 1000).toISOString();
+    try {
+      const r = await fetch(
+        `${supabaseUrl}/rest/v1/ads_budget_logs?select=budget_added,status,acos_7d,run_at&run_at=gte.${encodeURIComponent(since)}&limit=500`,
+        { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
+      );
+      if (!r.ok) {
+        const errText = await r.text().catch(() => '');
+        return res.status(502).json({
+          ok: false,
+          error: 'SIM_QUERY_FAILED',
+          message: `ads_budget_logs query failed (HTTP ${r.status}): ${errText.slice(0, 200)}`,
+        });
+      }
+      const rows = await r.json();
+      const modes = ['conservative', 'aggressive', 'hybrid'];
+      const sim = {};
+      for (const m of modes) {
+        let stopped = 0, boosted = 0, saved = 0, extra = 0;
+        for (const row of Array.isArray(rows) ? rows : []) {
+          const spend = Math.max(0, Number(row?.budget_added || 0));
+          const acos = row?.acos_7d !== null && row?.acos_7d !== undefined ? Number(row.acos_7d) : null;
+          if (acos === null || Number.isNaN(acos)) continue;
+          if ((m === 'conservative' || m === 'hybrid') && acos > stopPct) {
+            stopped += 1;
+            saved += spend;
+          } else if ((m === 'aggressive' || m === 'hybrid') && acos < boostPct) {
+            boosted += 1;
+            extra += spend * Math.max(0, boostMult - 1);
+          }
+        }
+        sim[m] = {
+          stopped_count: stopped,
+          boosted_count: boosted,
+          spend_saved_inr: Math.round(saved),
+          extra_boost_inr: Math.round(extra),
+          net_delta_inr: Math.round(extra - saved),
+        };
+      }
+      return res.status(200).json({ ok: true, sample_rows: Array.isArray(rows) ? rows.length : 0, acos_stop_pct: stopPct, acos_boost_pct: boostPct, sim });
+    } catch (err) {
+      return res.status(500).json({ error: 'SIM_FAILED', message: err instanceof Error ? err.message : 'Simulation failed' });
+    }
+  }
+
   if (!useQueue && !allowEmergencyFallback) {
     return res.status(503).json({
       error: 'WORKER_UNAVAILABLE',
@@ -1599,129 +1775,6 @@ export default async function handler(req, res) {
           ? `Queued #${q.job.id} — pausing scheduled orders/sync (print & manual stay live).`
           : `Queued #${q.job.id} — resuming scheduled automation.`,
     });
-  }
-
-  if (action === 'get_auto_paused') {
-    try {
-      const r = await fetch(`${supabaseUrl}/storage/v1/object/bot-sessions/ops_auto_paused.json`, {
-        headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
-      });
-      if (!r.ok) return res.status(200).json({ ok: true, paused: false });
-      const data = await r.json();
-      return res.status(200).json({ ok: true, paused: Boolean(data?.paused) });
-    } catch {
-      return res.status(200).json({ ok: true, paused: false });
-    }
-  }
-
-  if (action === 'get_ads_snapshot') {
-    try {
-      const snapResp = await fetch(
-        `${supabaseUrl}/storage/v1/object/bot-sessions/ads_daily_snapshot.json`,
-        { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
-      );
-      if (!snapResp.ok) {
-        return res.status(200).json({ ok: true, snapshot: null });
-      }
-      const snapshot = await snapResp.json();
-      return res.status(200).json({ ok: true, snapshot });
-    } catch {
-      return res.status(200).json({ ok: true, snapshot: null });
-    }
-  }
-
-  if (action === 'get_ads_strategy') {
-    const defCfg = {
-      mode: 'normal',
-      lookback_days: 7,
-      acos_stop_pct: 35,
-      acos_boost_pct: 15,
-      boost_multiplier: 2,
-      dayparting_enabled: false,
-      peak_start_hour: 10,
-      peak_end_hour: 22,
-    };
-    try {
-      const r = await fetch(`${supabaseUrl}/storage/v1/object/bot-sessions/ads_strategy_config.json`, {
-        headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
-      });
-      if (!r.ok) return res.status(200).json({ ok: true, config: defCfg });
-      const data = await r.json();
-      return res.status(200).json({ ok: true, config: { ...defCfg, ...data } });
-    } catch {
-      return res.status(200).json({ ok: true, config: defCfg });
-    }
-  }
-
-  if (action === 'save_ads_strategy') {
-    const modeRaw = String(body.mode || 'normal').toLowerCase();
-    const mode = ['normal', 'conservative', 'aggressive', 'hybrid'].includes(modeRaw) ? modeRaw : 'normal';
-    const cfg = {
-      mode,
-      lookback_days: Math.max(1, Math.min(60, Number(body.lookback_days) || 7)),
-      acos_stop_pct: Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35)),
-      acos_boost_pct: Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15)),
-      boost_multiplier: Math.max(1, Math.min(5, Number(body.boost_multiplier) || 2)),
-      dayparting_enabled: Boolean(body.dayparting_enabled),
-      peak_start_hour: Math.max(0, Math.min(23, Number(body.peak_start_hour ?? 10))),
-      peak_end_hour: Math.max(0, Math.min(24, Number(body.peak_end_hour ?? 22))),
-    };
-    const up = await fetch(`${supabaseUrl}/storage/v1/object/bot-sessions/ads_strategy_config.json`, {
-      method: 'POST',
-      headers: {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
-        'Content-Type': 'application/json',
-        'x-upsert': 'true',
-      },
-      body: JSON.stringify(cfg),
-    });
-    if (!up.ok) {
-      return res.status(502).json({ error: 'SAVE_FAILED', message: 'Could not save ads strategy config.' });
-    }
-    return res.status(200).json({ ok: true, config: cfg, message: `Saved Ads strategy: ${mode.toUpperCase()}.` });
-  }
-
-  if (action === 'ads_shadow_sim') {
-    const stopPct = Math.max(1, Math.min(200, Number(body.acos_stop_pct) || 35));
-    const boostPct = Math.max(1, Math.min(100, Number(body.acos_boost_pct) || 15));
-    const boostMult = Math.max(1, Math.min(5, Number(body.boost_multiplier) || 2));
-    const lookbackDays = Math.max(1, Math.min(60, Number(body.lookback_days) || 7));
-    const since = new Date(Date.now() - lookbackDays * 86400 * 1000).toISOString();
-    try {
-      const r = await fetch(
-        `${supabaseUrl}/rest/v1/ads_budget_logs?select=budget_added,status,acos_7d,run_at&run_at=gte.${encodeURIComponent(since)}&limit=500`,
-        { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
-      );
-      const rows = r.ok ? await r.json() : [];
-      const modes = ['conservative', 'aggressive', 'hybrid'];
-      const sim = {};
-      for (const m of modes) {
-        let stopped = 0, boosted = 0, saved = 0, extra = 0;
-        for (const row of Array.isArray(rows) ? rows : []) {
-          const spend = Math.max(0, Number(row?.budget_added || 0));
-          const acos = row?.acos_7d !== null && row?.acos_7d !== undefined ? Number(row.acos_7d) : null;
-          if (acos === null || Number.isNaN(acos)) continue;
-          if ((m === 'conservative' || m === 'hybrid') && acos > stopPct) {
-            stopped += 1;
-            saved += spend;
-          } else if ((m === 'aggressive' || m === 'hybrid') && acos < boostPct) {
-            boosted += 1;
-            extra += spend * Math.max(0, boostMult - 1);
-          }
-        }
-        sim[m] = {
-          stopped_count: stopped,
-          boosted_count: boosted,
-          spend_saved_inr: Math.round(saved),
-          extra_boost_inr: Math.round(extra),
-          net_delta_inr: Math.round(extra - saved),
-        };
-      }
-      return res.status(200).json({ ok: true, sample_rows: Array.isArray(rows) ? rows.length : 0, acos_stop_pct: stopPct, acos_boost_pct: boostPct, sim });
-    } catch (err) {
-      return res.status(500).json({ error: 'SIM_FAILED', message: err instanceof Error ? err.message : 'Simulation failed' });
-    }
   }
 
   if (action === 'health_check' || action === 'clear_locks' || action === 'restart_workers') {

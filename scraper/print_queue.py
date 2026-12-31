@@ -420,8 +420,20 @@ def format_clean_packet_name(
     return candidate
 
 
+def _validate_date_str(date_str: str) -> str:
+    s = str(date_str or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        raise ValueError(f"Invalid date_str (expected YYYY-MM-DD): {date_str!r}")
+    datetime.strptime(s, "%Y-%m-%d")
+    return s
+
+
 def _get_day_dirs(date_str: str) -> tuple[Path, Path, Path]:
-    day_root = DAILY_SLIPS_ROOT / date_str
+    safe_date = _validate_date_str(date_str)
+    day_root = (DAILY_SLIPS_ROOT / safe_date).resolve()
+    root_res = DAILY_SLIPS_ROOT.resolve()
+    if not day_root.is_relative_to(root_res):
+        raise ValueError(f"Date path escapes DAILY_SLIPS_ROOT: {date_str!r}")
     return (
         day_root / "TO_PRINT",
         day_root / "PRINTED",
@@ -1167,8 +1179,8 @@ def merge_print_items(date_str: str, files: list[str]) -> dict[str, Any]:
     else:
         ch_tag = "MERGED"
     hhmm = _now_ist().strftime("%H%M")
-    # Keep filename compact (max 4 short codes, then "+N")
-    code_tag = "-".join(codes[:4]) + (f"+{len(codes)-4}" if len(codes) > 4 else "")
+    # Keep filename compact (max 4 short codes, then "pN" — SAFE_PDF_RE rejects "+")
+    code_tag = "-".join(codes[:4]) + (f"p{len(codes)-4}" if len(codes) > 4 else "")
 
     def _merge_list(
         srcs: list[Path],
@@ -1401,6 +1413,8 @@ def load_print_config() -> dict[str, Any]:
         "df_small_label_printer": DEFAULT_DF_SMALL_LABEL_PRINTER,
         "mrp_printer": DEFAULT_DF_SMALL_LABEL_PRINTER,
         "df_large_label_printer": DEFAULT_DF_LARGE_LABEL_PRINTER,
+        "df_mrp_mode": "small",
+        "mrp_format": "small",
         "label_settings": dict(DEFAULT_LABEL_SETTINGS),
         "invoice_settings": dict(DEFAULT_INVOICE_SETTINGS),
         "df_small_label_settings": dict(DEFAULT_DF_SMALL_LABEL_SETTINGS),
@@ -1432,6 +1446,18 @@ def load_print_config() -> dict[str, Any]:
         lg_raw = str(parsed.get("df_large_label_printer") or "").strip()[:120]
         if lg_raw:
             cfg["df_large_label_printer"] = lg_raw
+        raw_mode = str(parsed.get("df_mrp_mode") or parsed.get("mrp_format") or "").strip().lower()
+        if raw_mode == "a5":
+            raw_mode = "large"
+        if raw_mode in ("small", "large", "both"):
+            cfg["df_mrp_mode"] = raw_mode
+        raw_fmt = str(parsed.get("mrp_format") or "").strip().lower()
+        if raw_fmt in ("a5", "large"):
+            cfg["mrp_format"] = "a5"
+        elif raw_fmt == "small":
+            cfg["mrp_format"] = "small"
+        elif cfg.get("df_mrp_mode") == "large":
+            cfg["mrp_format"] = "a5"
         if isinstance(parsed.get("label_settings"), dict):
             cfg["label_settings"] = {**DEFAULT_LABEL_SETTINGS, **parsed["label_settings"]}
         if isinstance(parsed.get("invoice_settings"), dict):
@@ -1857,18 +1883,19 @@ def audit_windows_print_events(date_str: str | None = None) -> dict[str, Any]:
     Read Windows `Microsoft-Windows-PrintService/Operational` Event ID 307 for `date_str`
     and compare actual printed pages vs TO_PRINT / PRINTED PDFs.
     """
-    d = (date_str or today_ist_str()).strip()
+    d = _validate_date_str(date_str or today_ist_str())
     tp_dir, pr_dir, _ = _get_day_dirs(d)
     events: list[dict[str, Any]] = []
     if os.name == "nt":
         try:
             ps = (
-                f"$start=[datetime]::ParseExact('{d}','yyyy-MM-dd',$null);"
+                "$start=[datetime]::ParseExact($env:EHK_AUDIT_DATE,'yyyy-MM-dd',$null);"
                 "$end=$start.AddDays(1);"
                 "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-PrintService/Operational';Id=307;StartTime=$start;EndTime=$end} "
                 "-ErrorAction SilentlyContinue | Select-Object -First 200 TimeCreated,Message | ConvertTo-Json -Compress"
             )
-            proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20, creationflags=_SUBPROC_NO_WINDOW)
+            ps_env = {**os.environ, "EHK_AUDIT_DATE": d}
+            proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=ps_env, capture_output=True, text=True, timeout=20, creationflags=_SUBPROC_NO_WINDOW)
             if proc.returncode == 0 and proc.stdout.strip():
                 raw = json.loads(proc.stdout.strip())
                 if isinstance(raw, dict):
@@ -2707,33 +2734,27 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             raise RuntimeError(f"No printed PDFs found in PRINTED/ for {date_str}")
         target = pdfs[0]
         target_name = target.name
-        tmp_name = f"_REPRINT_LAST_{target_name}"
-        tmp_path = tp_dir / tmp_name
-        pgs = 1
-        try:
-            import fitz
-            with fitz.open(str(target)) as doc:
-                pgs = max(1, doc.page_count)
-        except Exception:
-            pass
-        shutil.copy2(str(target), str(tmp_path))
-        try:
-            res = print_items_on_pc(
-                date_str,
-                [tmp_name],
-                printer,
-                label_printer=label_printer,
-                invoice_printer=invoice_printer,
-                mrp_printer=mrp_printer,
-                label_settings=params.get("label_settings") if isinstance(params.get("label_settings"), dict) else None,
-                invoice_settings=params.get("invoice_settings") if isinstance(params.get("invoice_settings"), dict) else None,
-                auto_move_printed=False,
-            )
-        finally:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        pgs = max(1, _pdf_page_count(target))
+        res = print_items_on_pc(
+            date_str,
+            [target_name],
+            printer,
+            label_printer=label_printer,
+            invoice_printer=invoice_printer,
+            mrp_printer=mrp_printer,
+            df_small_label_printer=str(params.get("df_small_label_printer") or mrp_printer or ""),
+            df_large_label_printer=str(params.get("df_large_label_printer") or ""),
+            label_settings=params.get("label_settings") if isinstance(params.get("label_settings"), dict) else None,
+            invoice_settings=params.get("invoice_settings") if isinstance(params.get("invoice_settings"), dict) else None,
+            df_small_label_settings=params.get("df_small_label_settings") if isinstance(params.get("df_small_label_settings"), dict) else None,
+            df_large_label_settings=params.get("df_large_label_settings") if isinstance(params.get("df_large_label_settings"), dict) else None,
+            auto_move_printed=False,
+            allow_duplicates=True,
+            source_dir=pr_dir,
+        )
+        printed_list = res.get("printed") if isinstance(res, dict) else []
+        if not printed_list:
+            raise RuntimeError(f"reprint_last_batch did not print {target_name}")
         _append_print_log(date_str, {
             "action": "reprint_last_batch",
             "files": [target_name],

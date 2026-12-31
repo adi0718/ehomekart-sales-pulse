@@ -42,7 +42,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import canvas as rl_canvas
 
 IST = timezone(timedelta(hours=5, minutes=30))
-MRP_PRINTER_DEFAULT = "TSC DA310 (Copy 2)"
+MRP_PRINTER_DEFAULT = "TSC DA310 (Copy 1)"
 
 EXCEL_CANDIDATE_PATHS = (
     r"G:\My Drive\DOCUMENTS\DOCUMENTS\PARTIES\AMAZON - RETAIL\LABELS\deepak pc\RKW\LABEL SHEET - RKW.xls",
@@ -982,17 +982,31 @@ def generate_df_mrp_for_invoice(
     }
 
 
+def _validate_alert_date(date_str: str) -> str:
+    s = str(date_str or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        raise ValueError(f"Invalid date_str (expected YYYY-MM-DD): {date_str!r}")
+    datetime.strptime(s, "%Y-%m-%d")
+    return s
+
+
 def save_missing_mrp_alerts(date_str: str, alerts: list[dict[str, Any]], root_dir: Path | None = None) -> None:
     """Persist open missing-ASIN alerts locally under `_archive/missing_mrp_alerts.json`."""
-    base = root_dir or Path(os.getenv("DAILY_PACKING_SLIPS_ROOT", r"G:\My Drive\ORDERS\DAILY_PACKING_SLIPS"))
-    p = base / date_str / "_archive" / "missing_mrp_alerts.json"
+    safe_date = _validate_alert_date(date_str)
+    base = (root_dir or Path(os.getenv("DAILY_PACKING_SLIPS_ROOT", r"G:\My Drive\ORDERS\DAILY_PACKING_SLIPS"))).resolve()
+    p = (base / safe_date / "_archive" / "missing_mrp_alerts.json").resolve()
+    if not p.is_relative_to(base):
+        raise ValueError(f"Alert path escapes root: {date_str!r}")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(alerts, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def load_missing_mrp_alerts(date_str: str, root_dir: Path | None = None) -> list[dict[str, Any]]:
-    base = root_dir or Path(os.getenv("DAILY_PACKING_SLIPS_ROOT", r"G:\My Drive\ORDERS\DAILY_PACKING_SLIPS"))
-    p = base / date_str / "_archive" / "missing_mrp_alerts.json"
+    safe_date = _validate_alert_date(date_str)
+    base = (root_dir or Path(os.getenv("DAILY_PACKING_SLIPS_ROOT", r"G:\My Drive\ORDERS\DAILY_PACKING_SLIPS"))).resolve()
+    p = (base / safe_date / "_archive" / "missing_mrp_alerts.json").resolve()
+    if not p.is_relative_to(base):
+        raise ValueError(f"Alert path escapes root: {date_str!r}")
     if not p.exists():
         return []
     try:

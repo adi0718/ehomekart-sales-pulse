@@ -42,7 +42,7 @@ REPO_ROOT = SCRAPER_DIR.parent
 if str(SCRAPER_DIR) not in sys.path:
     sys.path.insert(0, str(SCRAPER_DIR))
 
-from amazon_session_store import FIRSTCRY_OBJECT_NAME, _get_supabase_client, open_portal_context
+from amazon_session_store import FIRSTCRY_OBJECT_NAME, _get_supabase_client, close_portal_context, open_portal_context
 from notify_ntfy import send_ntfy_card
 from ops_journal import record_attention
 from print_queue import sync_print_queue_manifest
@@ -511,15 +511,13 @@ def override_oms_invoice_status_ready_to_ship(order_id: str, *, headless: bool =
                 pg.wait_for_timeout(3000)
                 return True
             finally:
-                try:
-                    c.close()
-                except Exception:
-                    pass
-                if b:
-                    try:
-                        b.close()
-                    except Exception:
-                        pass
+                close_portal_context(
+                    b,
+                    c,
+                    cloud_object_name=OMS_OBJECT_NAME,
+                    domain_filter="omsguru",
+                    persist_cloud=False,
+                )
     except Exception:
         return False
 
@@ -976,15 +974,14 @@ def process_pending_firstcry_b2b_orders(
                         result["saved_paths"].extend(doc_paths)
                         result["resumed"].append({"order_id": oid_r, "saved_paths": doc_paths, "courier": eff_courier, "awb_scanned": awb_scanned_r})
             finally:
-                try:
-                    c.close()
-                except Exception:
-                    pass
-                if b:
-                    try:
-                        b.close()
-                    except Exception:
-                        pass
+                close_portal_context(
+                    b,
+                    c,
+                    cloud_object_name=FIRSTCRY_OBJECT_NAME,
+                    domain_filter="brainbees",
+                    profile_dir=pdir,
+                    persist_cloud=False,
+                )
 
     if result["saved_paths"]:
         try:

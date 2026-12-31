@@ -15,6 +15,7 @@ import csv
 from datetime import datetime, timedelta, timezone
 import io
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -141,15 +142,19 @@ def write_csv_to_drive(
     drive_root: Path | None = None,
 ) -> Path:
     """Write CSV bytes atomically to <drive_root>/<date_ist>/<filename>."""
-    base = drive_root or DEFAULT_DRIVE_ROOT
+    base = (drive_root or DEFAULT_DRIVE_ROOT).resolve()
     safe_date = str(date_ist or "").strip()
     safe_name = Path(str(filename or "")).name
-    if not safe_date or not safe_name.endswith(".csv"):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", safe_date) or not safe_name.endswith(".csv"):
         raise ValueError(f"Invalid accounting export path parts: date={date_ist!r}, filename={filename!r}")
-    out_dir = base / safe_date
+    out_dir = (base / safe_date).resolve()
+    if not out_dir.is_relative_to(base):
+        raise ValueError(f"Accounting export date escapes drive_root: {date_ist!r}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / safe_name
-    tmp_path = out_dir / f".{safe_name}.tmp"
+    out_path = (out_dir / safe_name).resolve()
+    if not out_path.is_relative_to(out_dir):
+        raise ValueError(f"Accounting export filename escapes dir: {filename!r}")
+    tmp_path = out_dir / f".{safe_name}.{os.getpid()}.tmp"
     tmp_path.write_text(csv_content, encoding="utf-8", newline="")
     tmp_path.replace(out_path)
     return out_path

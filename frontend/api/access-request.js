@@ -182,7 +182,7 @@ export default async function handler(req, res) {
     const allowed = await getAllowedEmails(supabaseUrl, serviceKey);
     const isAllowed = allowed.includes(callerEmail);
     const isOwner = callerEmail === OWNER_EMAIL;
-    const hasFullOpsAccess = FULL_OPS_EMAILS.includes(callerEmail);
+    const hasFullOpsAccess = isAllowed && FULL_OPS_EMAILS.includes(callerEmail);
 
     if (req.query?.action === 'check') {
       return res.status(200).json({ allowed: isAllowed, isOwner, hasFullOpsAccess, email: callerEmail });
@@ -308,7 +308,8 @@ export default async function handler(req, res) {
   if (req.method === 'PATCH') {
     const user = await verifySupabaseJwt(supabaseUrl, serviceKey, req.headers.authorization || '');
     const callerEmail = String(user?.email || '').trim().toLowerCase();
-    if (!user || !user.email_confirmed_at || !FULL_OPS_EMAILS.includes(callerEmail)) {
+    const allowedCheck = await getAllowedEmails(supabaseUrl, serviceKey);
+    if (!user || !user.email_confirmed_at || !allowedCheck.includes(callerEmail) || !FULL_OPS_EMAILS.includes(callerEmail)) {
       return res.status(403).json({ error: 'Restricted to owner and full-access ops.' });
     }
 

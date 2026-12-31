@@ -21,7 +21,7 @@ ROOT_DIR = SCRAPER_DIR.parent
 sys.path.insert(0, str(SCRAPER_DIR))
 
 from amazon_session_store import load_office_env, read_order_config, update_last_ran_slot
-from ops_journal import finish_run, start_run, step
+from ops_journal import _get_client, finish_run, start_run, step
 from profile_lock import ProfileLock
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -373,7 +373,7 @@ def job_ads() -> int:
             return 1
 
         try:
-            c = _supabase_client()
+            c = _get_client()
             if c is not None:
                 active = (
                     c.table("ops_jobs")

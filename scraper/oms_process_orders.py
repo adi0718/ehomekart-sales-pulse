@@ -696,7 +696,7 @@ def dispatch_partial_mismatch_fallback(
             res = {}
         return {
             "triggered": True,
-            "saved_paths": list(res.get("saved_paths") or []),
+            "saved_paths": list(res.get("saved_paths") or res.get("recovered_files") or []),
             "missing_order_ids": missing,
             "result": res,
         }
@@ -2906,12 +2906,12 @@ def _process_channel_orders_impl(
         )
         try:
             from datetime import datetime, timedelta, timezone
-            from scraper.print_queue import backfill_missing_df_mrp_in_to_print
+            from print_queue import backfill_missing_df_mrp_in_to_print
             _now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
             for _d in (0, 1):
                 backfill_missing_df_mrp_in_to_print((_now + timedelta(days=_d)).strftime('%Y-%m-%d'))
-        except Exception:
-            pass
+        except Exception as mrp_bf_exc:
+            print(f"[WARN] DF MRP backfill skipped: {mrp_bf_exc}", flush=True)
         step(
             jr,
             "saved to Drive",
@@ -3668,12 +3668,12 @@ def _process_batch_id_impl(
     )
     try:
         from datetime import datetime, timedelta, timezone
-        from scraper.print_queue import backfill_missing_df_mrp_in_to_print
+        from print_queue import backfill_missing_df_mrp_in_to_print
         _now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
         for _d in (0, 1):
             backfill_missing_df_mrp_in_to_print((_now + timedelta(days=_d)).strftime('%Y-%m-%d'))
-    except Exception:
-        pass
+    except Exception as mrp_bf_exc:
+        print(f"[WARN] DF MRP backfill skipped: {mrp_bf_exc}", flush=True)
     step(
         jr,
         "saved to Drive",

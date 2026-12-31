@@ -148,12 +148,13 @@ def _emit_relogin_alert(portal: str, reason: str) -> None:
 
         notify_ntfy.send_ntfy_card(
             title=f"Login needed: {safe_portal}",
-            body=summary,
-            tags="warning",
+            subtitle=summary,
+            status="warning",
+            level="warning",
             priority="high",
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[relogin] ntfy alert failed for {safe_portal}: {type(exc).__name__}", flush=True)
 
 
 def _fill_first_visible(page: Any, selectors: tuple[str, ...], value: str) -> bool:

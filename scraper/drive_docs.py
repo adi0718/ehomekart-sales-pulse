@@ -130,15 +130,16 @@ def get_day_root(date_ist: str | None = None, create: bool = True) -> Path:
     return folder
 
 
-def ensure_day_layout(date_ist: str | None = None) -> dict[str, Path]:
-    """Ensure TO_PRINT/, PRINTED/, and _archive/raw_batches/ exist for the IST day."""
-    day_root = get_day_root(date_ist=date_ist, create=True)
+def ensure_day_layout(date_ist: str | None = None, create: bool = True) -> dict[str, Path]:
+    """Ensure (or inspect when create=False) TO_PRINT/, PRINTED/, and _archive/raw_batches/ for the IST day."""
+    day_root = get_day_root(date_ist=date_ist, create=create)
     to_print = day_root / "TO_PRINT"
     printed = day_root / "PRINTED"
     archive = day_root / "_archive"
     raw_batches = archive / "raw_batches"
-    for d in (to_print, printed, archive, raw_batches):
-        d.mkdir(parents=True, exist_ok=True)
+    if create:
+        for d in (to_print, printed, archive, raw_batches):
+            d.mkdir(parents=True, exist_ok=True)
     return {
         "day_root": day_root,
         "to_print": to_print,

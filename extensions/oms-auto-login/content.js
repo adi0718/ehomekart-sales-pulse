@@ -1,12 +1,11 @@
 (() => {
-  const AUTH_TOKENS = ["/login", "signin", "/users/sign_in", "login"];
+  const AUTH_PATH_RE = /^\/(?:login|signin|users\/sign_in)(?:\/|$)/i;
 
   const EMAIL_SELECTORS = [
     "input#user_email",
     "input[type='email']",
     "input[name*='email' i]",
     "input[name*='user' i]",
-    "input[type='text']",
   ];
 
   const PASSWORD_SELECTORS = [
@@ -58,8 +57,12 @@
   }
 
   function isAuthUrl(url) {
-    const u = (url || "").toLowerCase();
-    return AUTH_TOKENS.some((tok) => u.includes(tok));
+    try {
+      const parsed = new URL(url || window.location.href);
+      return AUTH_PATH_RE.test(parsed.pathname);
+    } catch {
+      return false;
+    }
   }
 
   function setNativeValue(el, value) {
@@ -75,8 +78,8 @@
   }
 
   function isLoginPage() {
-    const pwdEl = findFirstVisible(PASSWORD_SELECTORS);
-    return isAuthUrl(window.location.href) || Boolean(pwdEl);
+    if (!isAuthUrl(window.location.href)) return false;
+    return Boolean(findFirstVisible(PASSWORD_SELECTORS));
   }
 
   let running = false;

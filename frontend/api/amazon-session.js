@@ -1,4 +1,4 @@
-import { BUCKET_NAME, getSupabaseEnv, readBucketJson, verifyAuthorizedUser } from './_auth.js';
+import { BUCKET_NAME, getSupabaseEnv, readBucketJson, verifyAuthorizedUser, writeBucketJson } from './_auth.js';
 
 const GITHUB_REPO = 'adi0718/ehomekart-sales-pulse';
 
@@ -275,6 +275,7 @@ export default async function handler(req, res) {
         triggered = await triggerGithubWorkflow(githubPat, 'amazon_ads_budget.yml', {
           mode: 'auto',
           dry_run: 'true',
+          allow_fallback: 'true',
         });
       } else if (service === 'sellerflex') {
         triggered = await triggerGithubWorkflow(githubPat, 'sellerflex_pick.yml', { dry_run: 'true' });

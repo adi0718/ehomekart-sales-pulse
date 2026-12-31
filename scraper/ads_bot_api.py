@@ -302,7 +302,49 @@ def log_summary_to_supabase(
         status = "success"
         rule_label = f"API {mode.capitalize()}"
         action = f"{updated} updated"
-        msg = f"API {mode} on {account_name}: updated={updated} of planned={planned}"
+        short_acct = "Seller" if str(label).upper() == "SELLER" else "AMS (Vendor)"
+        acts = profile_summary.get("actions") or []
+        updated_acts = [a for a in acts if str(a.get("status") or "").upper() == "UPDATED"]
+        if updated_acts:
+            type_counts: Dict[str, int] = {}
+            portfolio_parts: List[str] = []
+            for a in updated_acts:
+                at = str(a.get("ad_type") or a.get("adType") or "").lower()
+                if at == "portfolios":
+                    nm = str(a.get("name") or a.get("id") or "Portfolio")
+                    old_b = a.get("old_budget") if a.get("old_budget") is not None else a.get("oldBudget")
+                    new_b = a.get("new_budget") if a.get("new_budget") is not None else a.get("newBudget")
+                    if old_b is not None and new_b is not None:
+                        portfolio_parts.append(f"{nm}: ₹{float(old_b):,.0f} → ₹{float(new_b):,.0f}")
+                    else:
+                        portfolio_parts.append(nm)
+                else:
+                    lbl = at.upper() or "CAMP"
+                    type_counts[lbl] = type_counts.get(lbl, 0) + 1
+            parts: List[str] = []
+            camp_total = sum(type_counts.values())
+            if camp_total > 0:
+                pct_vals: List[float] = []
+                for a in updated_acts:
+                    at = str(a.get("ad_type") or a.get("adType") or "").lower()
+                    if at == "portfolios":
+                        continue
+                    ob = a.get("old_budget") if a.get("old_budget") is not None else a.get("oldBudget")
+                    nb = a.get("new_budget") if a.get("new_budget") is not None else a.get("newBudget")
+                    if ob and nb and float(ob) > 0:
+                        pct_vals.append(((float(nb) - float(ob)) / float(ob)) * 100.0)
+                pct_str = ""
+                if pct_vals:
+                    avg_pct = round(sum(pct_vals) / len(pct_vals))
+                    pct_str = f" (+{avg_pct}%)" if avg_pct >= 0 else f" ({avg_pct}%)"
+                breakdown = ", ".join(f"{v} {k}" for k, v in type_counts.items())
+                parts.append(f"{camp_total} campaigns updated{pct_str} ({breakdown})")
+            if portfolio_parts:
+                p_lbl = "Portfolio" if len(portfolio_parts) == 1 else "Portfolios"
+                parts.append(f"{len(portfolio_parts)} {p_lbl}: {', '.join(portfolio_parts)}")
+            msg = f"{short_acct} — {', '.join(parts)}" if parts else f"{short_acct} — {updated} updated of {planned}"
+        else:
+            msg = f"{short_acct} — {updated} of {planned} updated ({mode})"
 
     payload = {
         "run_at": ist_dt.astimezone(timezone.utc).isoformat(),
@@ -1215,7 +1257,11 @@ def run_bot(
 
         profile_summaries.append(summary)
         if should_log_supabase:
-            log_summary_to_supabase(config, summary, current_ist, not apply_changes, opener=opener)
+            summary_for_log = {
+                **summary,
+                "actions": [e for e in audit_entries if e.get("profile") == label],
+            }
+            log_summary_to_supabase(config, summary_for_log, current_ist, not apply_changes, opener=opener)
 
     if state_dirty:
         save_state_with_supabase(config, state_file, state, opener=opener)

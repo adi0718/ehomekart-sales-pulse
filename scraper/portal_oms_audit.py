@@ -759,12 +759,14 @@ def _record_wrong_page(sb: Any, channel: str, pg: Any, out: dict[str, Any], reas
     try:
         from notify_ntfy import send_ntfy_card
         send_ntfy_card(
-            f"{channel.upper()} Portal Wrong Page",
-            f"Skipped order count (no false zero). Reason: {reason}",
+            title=f"{channel.upper()} Portal Wrong Page",
+            subtitle=f"Skipped order count (no false zero). Reason: {reason}",
+            status="warning",
+            level="alert",
             priority="high",
-            tags=["warning", channel],
         )
-    except Exception:
+    except Exception as exc:
+        print(f"[audit] wrong-page ntfy alert failed for {channel}: {type(exc).__name__}", flush=True)
         pass
     return out
 

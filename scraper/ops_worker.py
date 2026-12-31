@@ -673,9 +673,18 @@ def _build_commands_for_job(job: dict[str, Any]) -> list[tuple[str, list[str], i
 
     if jtype == "ads":
         mode = str(params.get("mode") or "auto").strip() or "auto"
-        args = ["--mode", mode]
+        ads_env_file = str(os.getenv("EHK_ADS_ENV_FILE") or r"C:\ads_bot\AMAZON_ADS.env").strip()
+        ads_max_daily = str(os.getenv("EHK_ADS_MAX_DAILY_BUDGET") or "5000").strip()
+        args = [
+            "--mode", mode,
+            "--max-daily-budget", ads_max_daily,
+        ]
+        if ads_env_file:
+            args.extend(["--env-file", ads_env_file])
         if dry_run:
-            args.append("--dry-run")
+            args.extend(["--dry-run", "--record-log"])
+        else:
+            args.append("--apply")
         if params.get("with_portfolio_if_due") or mode in ("auto", "boost"):
             args.append("--with-portfolio-if-due")
         if params.get("force_reset"):
@@ -2632,9 +2641,10 @@ def _planner_tick(client: Any, host: str) -> None:
             if "23505" not in str(exc):
                 print(f"[planner:{host}] sniper portal audit enqueue skipped ({exc})", flush=True)
 
-    # 7) Scheduled Amazon Ads: paused in OMS-only mode (EHK_OMS_ONLY_MODE=1)
+    # 7) Scheduled Amazon Ads: allowed via official Ads API when EHK_OMS_ALLOW_ADS!=0
+    allow_ads_sched = str(os.getenv("EHK_OMS_ALLOW_ADS", "1")).strip().lower() not in ("0", "false", "no", "off")
     try:
-        if oms_only:
+        if oms_only and not allow_ads_sched:
             pass
         elif now_ist_dt.hour == 0 and 1 <= now_ist_dt.minute <= 45:
             ads_slot_key = f"ads|{today_str}|reset"
@@ -2820,7 +2830,7 @@ def _planner_loop(host: str) -> None:
                     if os.getenv("ACCOUNTING_CSV_SYNC_ENABLED", "0") == "1":
                         try:
                             from accounting_export import sync_pending_drive_exports
-                            ae_written = sync_pending_drive_exports(client, drive_root=DAILY_SLIPS_ROOT)
+                            ae_written = sync_pending_drive_exports(planner_client, drive_root=DAILY_SLIPS_ROOT)
                             if ae_written:
                                 print(f"[planner:{host}] Synced {ae_written} accounting CSV export(s) to Drive", flush=True)
                         except Exception as ae_exc:
@@ -2866,7 +2876,7 @@ def _planner_loop(host: str) -> None:
                         try:
                             day_start_utc = now_ist_can.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
                             chk = (
-                                client.table("ads_budget_logs")
+                                planner_client.table("ads_budget_logs")
                                 .select("id")
                                 .eq("mode", "reset")
                                 .eq("status", "success")
@@ -3402,7 +3412,8 @@ def _claim_next_job_for_lane(
         cand_ch = str(cand.get("channel") or "").strip().lower()
         cand_type = str(cand.get("type") or "").strip().lower()
         is_admin_fast = cand_type == "scan" and cand_ch in _ADMIN_FAST_PATH_CHANNELS
-        if is_bg_lane and not is_admin_fast and (orders_only or yield_to_orders):
+        is_ads_api = cand_type == "ads" and cand_ch == "amazon_ads"
+        if is_bg_lane and not is_admin_fast and not is_ads_api and (orders_only or yield_to_orders):
             now_t = time.time()
             log_key = f"yield:{lane_host}"
             if now_t - _YIELD_LOG_LAST.get(log_key, 0.0) >= 30.0:

@@ -11,6 +11,7 @@ import {
 } from './lib/supabase';
 import { parseOmsFile, SEEDED_SKUS } from './lib/omsParser';
 import { isCancelledOrReturned } from './lib/formatters';
+import { clearSwrCache } from './lib/swrCache';
 import { AuthGate } from './components/AuthGate';
 import { TopHeader, normalizeDashboardTheme, type DashboardTheme } from './components/TopHeader';
 import { ChannelHero } from './components/ChannelHero';
@@ -853,6 +854,23 @@ export function App() {
         onSignOut={
           !demoMode && supabase
             ? () => {
+                clearSwrCache();
+                try {
+                  localStorage.removeItem('ehk_sku_cache_v1');
+                  localStorage.removeItem('ehk_orders_fast_v1');
+                  sessionStorage.removeItem('ehk_profit_unlocked');
+                } catch {
+                  // ignore storage errors
+                }
+                setOrders([]);
+                setAdsLogs([]);
+                setPortalProfits(null);
+                setIsOwner(false);
+                setHasFullOpsAccess(false);
+                setAccessRequests([]);
+                setAllowedEmails([]);
+                setProfitUnlocked(false);
+                setEditingSku(null);
                 supabase?.auth.signOut();
               }
             : undefined

@@ -65,6 +65,8 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
       setService(initialService);
     }
     if (!open) {
+      setRawJson('');
+      setNeedsVercelSetup(false);
       setStatusMsg(null);
       setErrorMsg(null);
       setBootingSince(null);
@@ -72,6 +74,26 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
       setReloginLink(null);
     }
   }, [open, initialService]);
+
+  useEffect(() => {
+    setRawJson('');
+    setNeedsVercelSetup(false);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    setBootingSince(null);
+    setElapsedSec(0);
+    setReloginLink(null);
+  }, [service]);
+
+  const safeVncUrl = (() => {
+    if (!reloginLink?.vncUrl) return null;
+    try {
+      const u = new URL(reloginLink.vncUrl);
+      return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
+    } catch {
+      return null;
+    }
+  })();
 
   // Auto-stop spinner once owner-only relogin link arrives from private Storage
   useEffect(() => {
@@ -366,15 +388,19 @@ export const AmazonSessionModal: React.FC<AmazonSessionModalProps> = ({
                 Owner-only private session ready
                 {reloginLink.vncPass ? ` · Code: ${reloginLink.vncPass}` : ''}.
               </p>
-              <a
-                href={reloginLink.vncUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="w-full py-2.5 px-3 rounded-lg bg-success hover:bg-success/90 text-on-accent font-bold flex items-center justify-center gap-2 shadow-xs"
-              >
-                <ExternalLink className="w-4 h-4" />
-                Open Remote Login Screen (Phone / Web)
-              </a>
+              {safeVncUrl ? (
+                <a
+                  href={safeVncUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-full py-2.5 px-3 rounded-lg bg-success hover:bg-success/90 text-on-accent font-bold flex items-center justify-center gap-2 shadow-xs"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  Open Remote Login Screen (Phone / Web)
+                </a>
+              ) : (
+                <p className="text-[11px] text-danger">Invalid remote login URL received.</p>
+              )}
             </div>
           ) : activeWaitingLog ? (
             <div className="rounded-xl border border-success/35 bg-success-soft px-3 py-2 text-[11px] text-success">

@@ -129,18 +129,6 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
     });
   }, [run, orders]);
 
-  if (!run && !fallbackRun) return null;
-
-  const isOps = Boolean(run);
-  const status = run ? run.status : fallbackRun!.conclusion || fallbackRun!.status;
-  const title = run
-    ? `${run.channel || run.job_type.toUpperCase()} · ${run.job_type}`
-    : fallbackRun!.label;
-  const runnerHost = run ? run.runner_host || 'Office PC' : fallbackRun!.runner_name || 'Office PC';
-  const startedAt = run ? run.started_at : fallbackRun!.started_at;
-  const finishedAt = run ? run.finished_at : fallbackRun!.status === 'completed' ? fallbackRun!.updated_at : null;
-  const heartbeatAt = run ? run.heartbeat_at : fallbackRun!.updated_at;
-  const errorText = run ? run.error_summary : fallbackRun!.failure_excerpt || '';
   const [fetchedLogTail, setFetchedLogTail] = useState<string>('');
   useEffect(() => {
     const rid = run?.id;
@@ -152,11 +140,12 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
       setFetchedLogTail(run.log_tail);
       return;
     }
+    setFetchedLogTail('');
     let alive = true;
     const loadTail = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       fetchOpsRunLogTail(rid).then((txt) => {
-        if (alive && txt) setFetchedLogTail(txt);
+        if (alive) setFetchedLogTail(txt || '');
       });
     };
     loadTail();
@@ -171,6 +160,19 @@ export const LiveRunPanel: React.FC<LiveRunPanelProps> = ({ run, orders = [], fa
       alive = false;
     };
   }, [run?.id, run?.status, run?.log_tail]);
+
+  if (!run && !fallbackRun) return null;
+
+  const isOps = Boolean(run);
+  const status = run ? run.status : fallbackRun!.conclusion || fallbackRun!.status;
+  const title = run
+    ? `${run.channel || run.job_type.toUpperCase()} · ${run.job_type}`
+    : fallbackRun!.label;
+  const runnerHost = run ? run.runner_host || 'Office PC' : fallbackRun!.runner_name || 'Office PC';
+  const startedAt = run ? run.started_at : fallbackRun!.started_at;
+  const finishedAt = run ? run.finished_at : fallbackRun!.status === 'completed' ? fallbackRun!.updated_at : null;
+  const heartbeatAt = run ? run.heartbeat_at : fallbackRun!.updated_at;
+  const errorText = run ? run.error_summary : fallbackRun!.failure_excerpt || '';
   const logTail = run ? (run.log_tail || fetchedLogTail) : '';
 
   const prog = run?.progress_json || {};

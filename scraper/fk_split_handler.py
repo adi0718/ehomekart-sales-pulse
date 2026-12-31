@@ -582,7 +582,7 @@ def process_flipkart_split_shipments(
 
                     if raw_pdfs:
                         date_ist = pq.today_ist_str()
-                        _, _, to_print_dir = pq._get_day_dirs(date_ist)
+                        to_print_dir, _, _ = pq._get_day_dirs(date_ist)
                         hhmm = datetime.now().strftime("%H%M")
                         out_lbl = to_print_dir / f"FK_{hhmm}_Labels{len(needs_pdf)}_SPLIT.pdf"
                         out_inv = to_print_dir / f"FK_{hhmm}_Invoices{len(needs_pdf)}_SPLIT.pdf"

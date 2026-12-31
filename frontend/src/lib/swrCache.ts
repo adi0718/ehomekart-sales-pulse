@@ -44,3 +44,18 @@ export function writeSwrCache<T>(key: string, data: T): void {
     // ignore storage quota errors
   }
 }
+
+export function clearSwrCache(): void {
+  MEM_CACHE.clear();
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const toRemove: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(STORAGE_PREFIX)) toRemove.push(k);
+    }
+    toRemove.forEach((k) => sessionStorage.removeItem(k));
+  } catch {
+    // ignore storage errors
+  }
+}

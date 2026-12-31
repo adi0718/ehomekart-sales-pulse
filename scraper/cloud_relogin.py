@@ -164,10 +164,15 @@ def main() -> None:
     load_dotenv(ROOT_DIR / ".env")
     tunnel_url = os.getenv("RELOGIN_TUNNEL_URL", "").strip().rstrip("/")
     vnc_pass = os.getenv("RELOGIN_VNC_PASSWORD", "").strip()
-    timeout_sec = int(os.getenv("RELOGIN_TIMEOUT_SEC", "240"))
+    try:
+        timeout_sec = max(30, min(600, int(str(os.getenv("RELOGIN_TIMEOUT_SEC", "240")).strip() or "240")))
+    except ValueError:
+        timeout_sec = 240
 
     if not tunnel_url:
         raise RuntimeError("RELOGIN_TUNNEL_URL is empty; cloudflared tunnel did not start.")
+    if not vnc_pass:
+        raise RuntimeError("RELOGIN_VNC_PASSWORD is empty; refusing to expose an unauthenticated VNC link.")
 
     vnc_url = f"{tunnel_url}/mobile.html?password={vnc_pass}"
     client = _supabase_client()

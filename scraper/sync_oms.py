@@ -459,7 +459,7 @@ def fetch_omsguru_exports(
             close_portal_context(
                 browser,
                 context,
-                cloud_object_name=OMS_OBJECT_NAME,
+                cloud_object_name=oms_cloud_obj,
                 domain_filter="omsguru",
                 profile_dir=profile_dir,
                 persist_cloud=logged_in_ok,
