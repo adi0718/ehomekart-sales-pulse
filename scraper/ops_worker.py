@@ -3240,7 +3240,11 @@ def _execute_sniper_print_job(client: Any, host: str, job: dict[str, Any]) -> No
             pq_params = dict(params_fast)
             pq_params["requested_by"] = str(job.get("requested_by") or "portal")
             pq_res = execute_print_queue_action(pq_params)
-        final_st = "ok"
+        if isinstance(pq_res, dict) and (pq_res.get("error") or pq_res.get("ok") is False):
+            final_st = "error"
+            err_msg = str(pq_res.get("error") or "print action returned ok=False")[:400]
+        else:
+            final_st = "ok"
     except Exception as exc:
         err_msg = str(exc)[:400]
 

@@ -125,7 +125,7 @@ interface OrdersPrintQueueProps {
 const PREFS_STORAGE_KEY = 'ehk_print_prefs_v1';
 const DEFAULT_LABEL_PRINTER = 'TSC DA310';
 const DEFAULT_INVOICE_PRINTER = 'HP LaserJet Pro MFP M126 plus series';
-const DEFAULT_MRP_PRINTER = 'TSC DA310 (Copy 2)';
+const DEFAULT_MRP_PRINTER = 'TSC DA310 (Copy 1)';
 
 const DEFAULT_LABEL_SETTINGS: PrinterAdvancedSettings = {
   paper: '4x6',
@@ -425,7 +425,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
             let nextMrp = prev.mrpPrinter && valid.has(prev.mrpPrinter) ? prev.mrpPrinter : '';
             if (!nextMrp) {
               const mrpP =
-                pList.find((p) => p.name.toLowerCase().includes('copy 2')) ||
+                pList.find((p) => p.name.toLowerCase().includes('copy 1')) ||
                 pList.find((p) => p.is_label_printer) ||
                 pList[0];
               nextMrp = mrpP?.name || '';
@@ -1032,7 +1032,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
           {showInvoiceAdv && renderAdvancedPanel('invoice')}
         </div>
 
-        {/* DF SMALL LABEL Printer Card (50x25mm, 1-up, TSC DA310 (Copy 2)) */}
+        {/* DF SMALL LABEL Printer Card (50x25mm, 1-up, TSC DA310 (Copy 1)) */}
         <div className="rounded-lg border border-emerald-200/80 bg-success-soft p-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-fg">
@@ -1050,7 +1050,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
           >
             {printers.length === 0 ? (
               <option value={prefs.mrpPrinter}>
-                {prefs.mrpPrinter || 'TSC DA310 (Copy 2)'}
+                {prefs.mrpPrinter || 'TSC DA310 (Copy 1)'}
               </option>
             ) : (
               printers.map((p) => (

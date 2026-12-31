@@ -1398,8 +1398,13 @@ def load_print_config() -> dict[str, Any]:
         "auto_move_printed": True,
         "label_printer": DEFAULT_LABEL_PRINTER,
         "invoice_printer": DEFAULT_INVOICE_PRINTER,
+        "df_small_label_printer": DEFAULT_DF_SMALL_LABEL_PRINTER,
+        "mrp_printer": DEFAULT_DF_SMALL_LABEL_PRINTER,
+        "df_large_label_printer": DEFAULT_DF_LARGE_LABEL_PRINTER,
         "label_settings": dict(DEFAULT_LABEL_SETTINGS),
         "invoice_settings": dict(DEFAULT_INVOICE_SETTINGS),
+        "df_small_label_settings": dict(DEFAULT_DF_SMALL_LABEL_SETTINGS),
+        "df_large_label_settings": dict(DEFAULT_DF_LARGE_LABEL_SETTINGS),
     }
     try:
         client = _get_supabase_client()
@@ -1420,10 +1425,21 @@ def load_print_config() -> dict[str, Any]:
             cfg["label_printer"] = parsed["label_printer"].strip()[:120]
         if isinstance(parsed.get("invoice_printer"), str) and parsed["invoice_printer"].strip():
             cfg["invoice_printer"] = parsed["invoice_printer"].strip()[:120]
+        sm_raw = str(parsed.get("df_small_label_printer") or parsed.get("mrp_printer") or "").strip()[:120]
+        if sm_raw and "copy 2" not in sm_raw.lower():
+            cfg["df_small_label_printer"] = sm_raw
+            cfg["mrp_printer"] = sm_raw
+        lg_raw = str(parsed.get("df_large_label_printer") or "").strip()[:120]
+        if lg_raw:
+            cfg["df_large_label_printer"] = lg_raw
         if isinstance(parsed.get("label_settings"), dict):
             cfg["label_settings"] = {**DEFAULT_LABEL_SETTINGS, **parsed["label_settings"]}
         if isinstance(parsed.get("invoice_settings"), dict):
             cfg["invoice_settings"] = {**DEFAULT_INVOICE_SETTINGS, **parsed["invoice_settings"]}
+        if isinstance(parsed.get("df_small_label_settings"), dict):
+            cfg["df_small_label_settings"] = {**DEFAULT_DF_SMALL_LABEL_SETTINGS, **parsed["df_small_label_settings"]}
+        if isinstance(parsed.get("df_large_label_settings"), dict):
+            cfg["df_large_label_settings"] = {**DEFAULT_DF_LARGE_LABEL_SETTINGS, **parsed["df_large_label_settings"]}
     except Exception:
         # Fail closed (keep auto_print_enabled=False on missing/unreachable config)
         cfg["auto_print_enabled"] = False
@@ -1478,7 +1494,7 @@ def maybe_auto_print_after_process(
                 gen = generate_df_mrp_for_invoice(inv_path, tp_dir, channel="DF", batch_code=bcode, fmt=mrp_fmt)
                 if gen.get("file_name") and _safe_resolve_pdf(tp_dir, gen["file_name"]) is not None:
                     mrp_generated.append(gen["file_name"])
-                    # Pause auto-printing of small_mrp until TSC DA310 (Copy 2) paper size is set to 50x25mm
+                    # Pause auto-printing of small_mrp until TSC DA310 (Copy 1) paper size is set to 50x25mm
                     # (A5 MRP, shipping labels, invoices, and the BarTender CSV remain active).
                     auto_print_small = os.getenv("AUTO_PRINT_SMALL_MRP", "0").strip().lower() in ("1", "true", "yes")
                     gen_meta = _parse_pdf_filename(gen["file_name"])
@@ -1508,9 +1524,13 @@ def maybe_auto_print_after_process(
         existing,
         label_printer=str(cfg.get("label_printer") or DEFAULT_LABEL_PRINTER),
         invoice_printer=str(cfg.get("invoice_printer") or DEFAULT_INVOICE_PRINTER),
-        mrp_printer=str(cfg.get("mrp_printer") or "TSC DA310 (Copy 2)"),
+        mrp_printer=str(cfg.get("df_small_label_printer") or cfg.get("mrp_printer") or DEFAULT_DF_SMALL_LABEL_PRINTER),
+        df_small_label_printer=str(cfg.get("df_small_label_printer") or cfg.get("mrp_printer") or DEFAULT_DF_SMALL_LABEL_PRINTER),
+        df_large_label_printer=str(cfg.get("df_large_label_printer") or DEFAULT_DF_LARGE_LABEL_PRINTER),
         label_settings=cfg.get("label_settings") if isinstance(cfg.get("label_settings"), dict) else None,
         invoice_settings=cfg.get("invoice_settings") if isinstance(cfg.get("invoice_settings"), dict) else None,
+        df_small_label_settings=cfg.get("df_small_label_settings") if isinstance(cfg.get("df_small_label_settings"), dict) else None,
+        df_large_label_settings=cfg.get("df_large_label_settings") if isinstance(cfg.get("df_large_label_settings"), dict) else None,
         auto_move_printed=cfg.get("auto_move_printed", True) is not False,
     )
     return {"auto_printed": True, "mrp_generated": mrp_generated, "mrp_missing_count": mrp_missing_total, **res}
@@ -1615,7 +1635,7 @@ def print_items_on_pc(
                 continue
             meta = _parse_pdf_filename(sp.name)
             kind = meta["kind"]
-            if kind == "invoices":
+            if kind == "invoices" or meta.get("channel") == "DOC":
                 target_printer = _pick_printer(eff_invoice_printer, "invoice")
                 opts = {**DEFAULT_INVOICE_SETTINGS, **(invoice_settings if isinstance(invoice_settings, dict) else {})}
             elif kind == "mrp_a5":
@@ -2094,7 +2114,11 @@ def auto_resolve_missing_mrp_alerts(
                     [fname],
                     label_printer=str(cfg.get("label_printer") or DEFAULT_LABEL_PRINTER),
                     invoice_printer=str(cfg.get("invoice_printer") or DEFAULT_INVOICE_PRINTER),
-                    mrp_printer=str(cfg.get("mrp_printer") or "TSC DA310 (Copy 2)"),
+                    mrp_printer=str(cfg.get("df_small_label_printer") or cfg.get("mrp_printer") or DEFAULT_DF_SMALL_LABEL_PRINTER),
+                    df_small_label_printer=str(cfg.get("df_small_label_printer") or cfg.get("mrp_printer") or DEFAULT_DF_SMALL_LABEL_PRINTER),
+                    df_large_label_printer=str(cfg.get("df_large_label_printer") or DEFAULT_DF_LARGE_LABEL_PRINTER),
+                    df_small_label_settings=cfg.get("df_small_label_settings") if isinstance(cfg.get("df_small_label_settings"), dict) else None,
+                    df_large_label_settings=cfg.get("df_large_label_settings") if isinstance(cfg.get("df_large_label_settings"), dict) else None,
                     auto_move_printed=cfg.get("auto_move_printed", True) is not False,
                 )
                 printed_files.extend(res.get("printed") or [])
@@ -2936,6 +2960,10 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
                 label_printer=label_printer,
                 invoice_printer=invoice_printer,
                 mrp_printer=mrp_printer,
+                df_small_label_printer=mrp_printer,
+                df_large_label_printer=df_large_label_printer,
+                df_small_label_settings=df_small_label_settings,
+                df_large_label_settings=df_large_label_settings,
                 auto_move_printed=auto_move_printed,
             )
         sync_print_queue_manifest(date_str, force=True)

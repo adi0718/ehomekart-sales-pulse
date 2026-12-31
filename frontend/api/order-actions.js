@@ -1124,12 +1124,12 @@ export default async function handler(req, res) {
         auto_move_printed: inc.auto_move_printed !== false,
         label_printer: cleanPrinter(inc.label_printer) || 'TSC DA310',
         invoice_printer: cleanPrinter(inc.invoice_printer) || 'HP LaserJet Pro MFP M126 plus series',
-        df_small_label_printer: cleanPrinter(inc.df_small_label_printer || inc.mrp_printer) || 'TSC DA310 (Copy 2)',
+        df_small_label_printer: cleanPrinter(inc.df_small_label_printer || inc.mrp_printer) || 'TSC DA310 (Copy 1)',
         df_large_label_printer: cleanPrinter(inc.df_large_label_printer || inc.invoice_printer) || 'HP LaserJet Pro MFP M126 plus series',
         df_mrp_mode: ['small', 'large', 'both'].includes(String(inc.df_mrp_mode || inc.mrp_format || '').toLowerCase())
           ? String(inc.df_mrp_mode || inc.mrp_format).toLowerCase()
           : 'small',
-        mrp_printer: cleanPrinter(inc.df_small_label_printer || inc.mrp_printer) || 'TSC DA310 (Copy 2)',
+        mrp_printer: cleanPrinter(inc.df_small_label_printer || inc.mrp_printer) || 'TSC DA310 (Copy 1)',
         mrp_format: String(inc.mrp_format || inc.df_mrp_mode || '').toLowerCase() === 'a5' || String(inc.df_mrp_mode || '').toLowerCase() === 'large' ? 'a5' : 'small',
         df_small_label_settings: cleanSettings(inc.df_small_label_settings) || {
           paper: '50x25mm',
