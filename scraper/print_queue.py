@@ -1349,7 +1349,7 @@ def open_printer_preferences(printer_name: str) -> dict[str, Any]:
 
 DEFAULT_LABEL_PRINTER = "TSC DA310"
 DEFAULT_INVOICE_PRINTER = "HP LaserJet Pro MFP M126 plus series"
-DEFAULT_DF_SMALL_LABEL_PRINTER = "TSC DA310 (Copy 2)"
+DEFAULT_DF_SMALL_LABEL_PRINTER = "TSC DA310 (Copy 1)"
 DEFAULT_DF_LARGE_LABEL_PRINTER = "HP LaserJet Pro MFP M126 plus series"
 DEFAULT_DF_SMALL_LABEL_SETTINGS: dict[str, Any] = {
     "paper": "auto",
@@ -2767,10 +2767,18 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             cfg_printers = load_print_config() or {}
         except Exception:
             cfg_printers = {}
-        eff_lbl = label_printer or str(cfg_printers.get("label_printer") or "")
-        eff_inv = invoice_printer or str(cfg_printers.get("invoice_printer") or "")
-        eff_sm = mrp_printer or str(cfg_printers.get("df_small_label_printer") or cfg_printers.get("mrp_printer") or "")
-        eff_lg = df_large_label_printer or str(cfg_printers.get("df_large_label_printer") or eff_inv)
+        eff_lbl = label_printer or str(cfg_printers.get("label_printer") or DEFAULT_LABEL_PRINTER)
+        eff_inv = invoice_printer or str(cfg_printers.get("invoice_printer") or DEFAULT_INVOICE_PRINTER)
+        eff_sm = (
+            mrp_printer
+            or str(cfg_printers.get("df_small_label_printer") or cfg_printers.get("mrp_printer") or "")
+            or DEFAULT_DF_SMALL_LABEL_PRINTER
+        )
+        eff_lg = (
+            df_large_label_printer
+            or str(cfg_printers.get("df_large_label_printer") or "")
+            or DEFAULT_DF_LARGE_LABEL_PRINTER
+        )
         for p, meta, pgs in matched_files:
             kind_low = str(meta.get("kind") or "").lower()
             is_inv = kind_low in ("invoice", "invoices")

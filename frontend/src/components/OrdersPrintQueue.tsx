@@ -2026,6 +2026,11 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                         batch_ids: selectedItems.map((b) => b.code),
                         channel: pickerChannel === 'ALL' ? '' : pickerChannel,
                         doc_types: activeDocs,
+                        label_printer: prefs.labelPrinter,
+                        invoice_printer: prefs.invoicePrinter,
+                        df_small_label_printer: prefs.mrpPrinter,
+                        df_large_label_printer: prefs.invoicePrinter,
+                        mrp_printer: prefs.mrpPrinter,
                         ...(sourcePrintId ? { print_id: sourcePrintId } : {}),
                       },
                     });
