@@ -33,6 +33,8 @@ import {
   fetchOpsRunsForOrdersTab,
   fetchOpsSchedulesFromSupabase,
   fetchOpsWorkersFromSupabase,
+  isPrintQueueJob,
+  isPrintQueueRun,
   supabase,
 } from '../lib/supabase';
 import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
@@ -625,7 +627,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         { event: '*', schema: 'public', table: 'ops_runs' },
         (payload) => {
           const row = payload.new as OpsRun | undefined;
-          if (!row?.id) return;
+          if (!row?.id || isPrintQueueRun(row)) return;
           setOpsRuns((prev) =>
             mergeNonSyncAndSync(
               [row, ...prev.filter((r) => r.id !== row.id)],
@@ -655,7 +657,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
         { event: '*', schema: 'public', table: 'ops_jobs' },
         (payload) => {
           const row = payload.new as OpsJob | undefined;
-          if (!row?.id) return;
+          if (!row?.id || isPrintQueueJob(row)) return;
           setOpsJobs((prev) =>
             mergeNonSyncAndSync(
               [row, ...prev.filter((j) => j.id !== row.id)],
@@ -1145,9 +1147,10 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
   const canDispatch = onlineWorkers.length > 0 || hasGithubPat;
 
   const syncAgeInfo = useMemo(() => {
+    const requiredChannels = OMS_ONLY_MODE ? ['oms'] : ['oms', 'flipkart', 'amazon_sc'];
     const chLabels: Record<string, string> = { oms: 'OMS', flipkart: 'Flipkart', amazon_sc: 'Amazon SC' };
     const ages: { ch: string; ms: number; ageMin: number }[] = [];
-    for (const ch of ['oms', 'flipkart', 'amazon_sc']) {
+    for (const ch of requiredChannels) {
       const ts = syncOkByChannel[ch];
       const ms = ts ? new Date(ts).getTime() : 0;
       if (ms > 0 && !Number.isNaN(ms)) {
@@ -1198,7 +1201,7 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
     const cadenceMap: Record<string, number> = isDayIst
       ? { oms: 30, flipkart: 45, amazon_sc: 60 }
       : { oms: 120, flipkart: 120, amazon_sc: 120 };
-    const missingAny = ages.length < 3;
+    const missingAny = ages.length < requiredChannels.length;
     const worstRatio = ages.reduce((mx, a) => {
       const cad = cadenceMap[a.ch] || 60;
       return Math.max(mx, a.ageMin / cad);
@@ -2281,20 +2284,33 @@ export const OrderProcessingTab: React.FC<OrderProcessingTabProps> = ({
                     );
                   })()}
                 </div>
-                {opsWorkers.some(
-                  (w) => Boolean((w as unknown as { meta_json?: { reload_recommended?: boolean } }).meta_json?.reload_recommended)
-                ) && (
-                  <div
-                    className="mb-1.5 px-2 py-1 rounded-md border text-[10px] font-semibold"
-                    style={{
-                      backgroundColor: 'var(--warning-soft, rgba(245,158,11,0.16))',
-                      borderColor: 'color-mix(in srgb, var(--warning, #f59e0b) 40%, transparent)',
-                      color: 'var(--warning, #b45309)',
-                    }}
-                  >
-                    Code updated on disk — reload workers to activate latest fixes.
-                  </div>
-                )}
+                {(() => {
+                  const activeLaneSet = new Set<string>(
+                    (OMS_ONLY_MODE ? OMS_ONLY_WORKER_LANES : FULL_WORKER_LANES).map((l) => l.id)
+                  );
+                  if (OMS_ONLY_MODE) activeLaneSet.add('background');
+                  const anyActiveNeedsReload = opsWorkers.some((w) => {
+                    const hb = w.last_heartbeat_at ? new Date(w.last_heartbeat_at).getTime() : 0;
+                    if (!hb || nowTickMs - hb > 120_000 || w.status === 'offline') return false;
+                    const lane = String(w.host || '').split(':')[1] || '';
+                    if (OMS_ONLY_MODE && lane && !activeLaneSet.has(lane)) return false;
+                    return Boolean(
+                      (w as unknown as { meta_json?: { reload_recommended?: boolean } }).meta_json?.reload_recommended
+                    );
+                  });
+                  return anyActiveNeedsReload ? (
+                    <div
+                      className="mb-1.5 px-2 py-1 rounded-md border text-[10px] font-semibold"
+                      style={{
+                        backgroundColor: 'var(--warning-soft, rgba(245,158,11,0.16))',
+                        borderColor: 'color-mix(in srgb, var(--warning, #f59e0b) 40%, transparent)',
+                        color: 'var(--warning, #b45309)',
+                      }}
+                    >
+                      Code updated on disk — reload workers to activate latest fixes.
+                    </div>
+                  ) : null;
+                })()}
                 <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-1 gap-1">
                   {laneRows.map(({ id, label, state }) => (
                     <div

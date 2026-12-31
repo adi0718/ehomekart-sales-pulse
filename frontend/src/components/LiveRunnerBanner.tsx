@@ -14,6 +14,8 @@ import {
   fetchOpsJobsFromSupabase,
   fetchOpsRunsFromSupabase,
   fetchOpsWorkersFromSupabase,
+  isPrintQueueJob,
+  isPrintQueueRun,
   supabase,
 } from '../lib/supabase';
 import { LiveRunPanel, type LiveRunFallbackInfo } from './LiveRunPanel';
@@ -63,7 +65,7 @@ interface LiveRunnerInfo {
 interface LiveRunnerBannerProps {
   session: Session | null;
   isDemoMode: boolean;
-  category: 'orders' | 'ads';
+  category: 'orders' | 'ads' | 'print';
   activeTrigger: ActiveTriggerHint | null;
   latestLog: AdsBudgetLog | null;
   opsRuns?: OpsRun[];
@@ -221,15 +223,19 @@ const LiveRunnerBannerInner: React.FC<LiveRunnerBannerProps> = ({
     () =>
       effectiveOpsJobs.filter((j) => {
         if (j.status !== 'queued') return false;
-        return category === 'ads' ? j.type === 'ads' : ['pick', 'process', 'scan', 'sync'].includes(j.type);
+        if (category === 'print') return isPrintQueueJob(j);
+        if (category === 'ads') return j.type === 'ads';
+        return ['pick', 'process', 'scan', 'sync'].includes(j.type) && !isPrintQueueJob(j);
       }),
     [effectiveOpsJobs, category]
   );
   const relevantOpsRuns = useMemo(
     () =>
-      effectiveOpsRuns.filter((r) =>
-        category === 'ads' ? r.job_type === 'ads' : ['pick', 'process', 'scan', 'sync'].includes(r.job_type)
-      ),
+      effectiveOpsRuns.filter((r) => {
+        if (category === 'print') return isPrintQueueRun(r);
+        if (category === 'ads') return r.job_type === 'ads';
+        return ['pick', 'process', 'scan', 'sync'].includes(r.job_type) && !isPrintQueueRun(r);
+      }),
     [effectiveOpsRuns, category]
   );
 
@@ -422,8 +428,8 @@ const LiveRunnerBannerInner: React.FC<LiveRunnerBannerProps> = ({
 
   return (
     <div className="space-y-2">
-      {/* Compact Live Office PC Worker Strip (hidden on Orders & Ads tabs) */}
-      {category !== 'orders' && category !== 'ads' && (
+      {/* Compact Live Office PC Worker Strip (hidden on Orders, Ads & Print tabs) */}
+      {category !== 'orders' && category !== 'ads' && category !== 'print' && (
       <div className="bg-subtle/90 rounded-xl border border-line px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 font-semibold text-fg-2">

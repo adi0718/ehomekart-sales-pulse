@@ -30,6 +30,7 @@ const AllOrdersCptTab = React.lazy(() =>
   import('./components/AllOrdersCptTab').then((m) => ({ default: m.AllOrdersCptTab }))
 );
 import { OrdersPrintLogs } from './components/OrdersPrintLogs';
+import { LiveRunnerBanner } from './components/LiveRunnerBanner';
 const AccountingCsvTab = React.lazy(() =>
   import('./components/AccountingCsvTab').then((m) => ({ default: m.AccountingCsvTab }))
 );
@@ -919,6 +920,13 @@ export function App() {
           </Suspense>
         ) : activeTab === 'print' ? (
           <div className="space-y-3">
+            <LiveRunnerBanner
+              session={session}
+              isDemoMode={demoMode}
+              category="print"
+              activeTrigger={null}
+              latestLog={null}
+            />
             <OrdersPrintQueue
               session={session}
               onCountChange={setPrintQueueCount}

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { OpsJob, OpsRun } from '../types';
 import { formatIstDateShort, formatIstTime, getIstDateStr } from '../lib/logFilters';
+import { isPrintQueueJob, isPrintQueueRun } from '../lib/supabase';
 
 interface OrdersJobHistoryProps {
   jobs: OpsJob[];
@@ -189,7 +190,8 @@ const OrdersJobHistoryInner: React.FC<OrdersJobHistoryProps> = ({
       // Ads logs belong exclusively on the Ads Bot tab, never in Orders
       if (j.type === 'ads') return false;
       // Print Queue logs belong exclusively in Print Logs, never in Orders -> Sync Logs
-      if ((j.channel || '').toLowerCase() === 'print_queue') return false;
+      const linkedRun = runByJobId.get(j.id);
+      if (isPrintQueueJob(j) || (linkedRun && isPrintQueueRun(linkedRun))) return false;
       if (logCategory === 'orders') {
         if (j.type !== 'pick' && j.type !== 'process') return false;
       } else {

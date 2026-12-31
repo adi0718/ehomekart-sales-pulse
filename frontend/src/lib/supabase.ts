@@ -203,6 +203,24 @@ export async function fetchActiveOpsJobsAndWorkers(): Promise<{
   };
 }
 
+export function isPrintQueueJob(j: Partial<OpsJob>): boolean {
+  const ch = String(j.channel || '').trim().toLowerCase();
+  if (ch === 'print_queue' || ch === 'print') return true;
+  const p = j.params && typeof j.params === 'object' ? (j.params as Record<string, unknown>) : null;
+  if (p && p.print_action) return true;
+  const host = String(j.worker_host || '').trim().toLowerCase();
+  return host.endsWith(':print');
+}
+
+export function isPrintQueueRun(r: Partial<OpsRun>): boolean {
+  const ch = String(r.channel || '').trim().toLowerCase();
+  if (ch === 'print_queue' || ch === 'print') return true;
+  const step = String(r.current_step || '').trim().toLowerCase();
+  if (step.startsWith('print_queue')) return true;
+  const host = String(r.runner_host || '').trim().toLowerCase();
+  return host.endsWith(':print');
+}
+
 export async function fetchOpsRunsForOrdersTab(
   orderLimit = 30,
   syncLimit = 15,
@@ -219,6 +237,7 @@ export async function fetchOpsRunsForOrdersTab(
     .from('ops_runs')
     .select(OPS_RUN_LIST_COLS)
     .in('job_type', ['sync', 'scan'])
+    .neq('channel', 'print_queue')
     .order('started_at', { ascending: false })
     .limit(syncLimit);
   if (sinceHours !== null && sinceHours > 0) {
@@ -235,7 +254,7 @@ export async function fetchOpsRunsForOrdersTab(
     ...((syncRes.data as unknown as Partial<OpsRun>[]) || []),
   ]) {
     const r = { ...raw, log_tail: typeof raw?.log_tail === 'string' ? raw.log_tail : '' } as OpsRun;
-    if (r?.id) merged.set(r.id, r);
+    if (r?.id && !isPrintQueueRun(r)) merged.set(r.id, r);
   }
   return Array.from(merged.values()).sort(
     (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime()
@@ -258,6 +277,7 @@ export async function fetchOpsJobsForOrdersTab(
     .from('ops_jobs')
     .select(OPS_JOB_LIST_COLS)
     .in('type', ['sync', 'scan'])
+    .neq('channel', 'print_queue')
     .order('id', { ascending: false })
     .limit(syncLimit);
   if (sinceHours !== null && sinceHours > 0) {
@@ -270,7 +290,7 @@ export async function fetchOpsJobsForOrdersTab(
   if (syncRes.error) console.warn('Could not load sync ops_jobs:', syncRes.error.message);
   const merged = new Map<number, OpsJob>();
   for (const j of [...((orderRes.data as OpsJob[]) || []), ...((syncRes.data as OpsJob[]) || [])]) {
-    if (j?.id) merged.set(j.id, j);
+    if (j?.id && !isPrintQueueJob(j)) merged.set(j.id, j);
   }
   return Array.from(merged.values()).sort((a, b) => b.id - a.id);
 }
