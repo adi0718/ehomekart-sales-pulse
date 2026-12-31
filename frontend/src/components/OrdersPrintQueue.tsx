@@ -183,8 +183,9 @@ function loadSavedPrefs(): SavedPrintPrefs {
 
 function fmtPrinterStatus(status?: string | number): string {
   const s = String(status ?? '').trim().toLowerCase();
-  if (!s || s === '0' || s === 'normal' || s === 'idle' || s === 'ready') return 'Ready';
   if (s === '7' || s === 'offline' || s.includes('offline')) return 'Offline';
+  if (s === 'disconnected' || s.includes('disconnect')) return 'Disconnected';
+  if (!s || s === '0' || s === 'normal' || s === 'idle' || s === 'ready') return 'Ready · Connected';
   if (s === '3' || s === 'error' || s.includes('error')) return 'Error';
   return String(status);
 }

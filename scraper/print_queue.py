@@ -460,11 +460,17 @@ def _list_windows_printers() -> list[dict[str, Any]]:
                 "powershell",
                 "-NoProfile",
                 "-Command",
-                "Get-Printer | Select-Object Name,Default,PrinterStatus | ConvertTo-Json -Compress",
+                "$pnp = @(Get-PnpDevice -Class Printer,USB -Status OK -ErrorAction SilentlyContinue | ForEach-Object { $_.FriendlyName }); "
+                "Get-Printer | Select-Object Name,Default,PrinterStatus,PortName | ForEach-Object { "
+                "$n = $_.Name; $base = ($n -replace '\\s*\\(Copy \\d+\\)\\s*$', '').Trim(); "
+                "$conn = ($_.PrinterStatus -ne 'Offline' -and $_.PrinterStatus -ne 7) -and "
+                "($pnp | Where-Object { $_ -like \"*$base*\" -or ($n -match 'Copy 1' -and $_ -like '*USB Group*') } | Select-Object -First 1); "
+                "[PSCustomObject]@{ Name=$n; Default=$_.Default; PrinterStatus=\"$($_.PrinterStatus)\"; Connected=[bool]$conn } "
+                "} | ConvertTo-Json -Compress",
             ],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=15,
             creationflags=_SUBPROC_NO_WINDOW,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
@@ -477,12 +483,21 @@ def _list_windows_printers() -> list[dict[str, Any]]:
             name = str(p.get("Name") or "").strip()
             if not name or name.lower() in ("microsoft print to pdf", "microsoft xps document writer", "fax", "onenote (desktop)"):
                 continue
-            status = str(p.get("PrinterStatus") or "Normal")
+            raw_status = str(p.get("PrinterStatus") or "Normal")
+            is_connected = bool(p.get("Connected", True))
+            if raw_status.lower() in ("offline", "7"):
+                status = "Offline"
+                is_connected = False
+            elif not is_connected:
+                status = "Disconnected"
+            else:
+                status = "Ready"
             is_label = bool(re.search(r"tsc|zebra|thermal|label|argox|godex|dyno|dymo", name, re.I))
             out.append({
                 "name": name,
                 "default": bool(p.get("Default")),
                 "status": status,
+                "connected": is_connected,
                 "is_label_printer": is_label,
             })
         out.sort(key=lambda x: (not x["is_label_printer"], x["name"].lower()))
@@ -2677,39 +2692,53 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         if not batch_ids or not doc_types_raw:
             return {"action": "reprint_batches", "error": "batch_ids and doc_types are required", "printed": []}
 
-        # Map doc_types to _parse_pdf_filename kinds
+        # Map doc_types to _parse_pdf_filename kinds (covers both legacy and current tokens)
         kind_map = {
             "shipping_label": {"label", "labels"},
             "invoice": {"invoice", "invoices"},
-            "small_mrp": {"small_mrp", "mrp"},
-            "large_mrp": {"large_mrp", "mrpa5"},
+            "small_mrp": {"small_mrp", "mrp", "mrp_small"},
+            "large_mrp": {"large_mrp", "mrpa5", "mrp_a5"},
         }
         allowed_kinds: set[str] = set()
         for dt in doc_types_raw:
             allowed_kinds.update(kind_map.get(dt, {dt}))
 
-        matched_files: list[tuple[Path, dict[str, Any], int]] = []
-        for p in sorted(pr_dir.glob("*.pdf"), key=lambda x: x.stat().st_mtime, reverse=True):
-            if not p.is_file() or p.stat().st_size == 0:
-                continue
-            meta = _parse_pdf_filename(p.name)
-            code_up = str(meta.get("code") or meta.get("batch_code") or "").strip().upper()
-            ch_up = str(meta.get("channel") or "").strip().upper()
-            kind_low = str(meta.get("kind") or "").strip().lower()
-            if channel_filter and channel_filter != "ALL" and ch_up != channel_filter:
-                continue
-            # Match exact batch code or filename containing token
-            name_up = p.name.upper()
-            batch_match = any(bid == code_up or bid in name_up for bid in batch_ids)
-            if not batch_match:
-                continue
-            if kind_low not in allowed_kinds:
-                continue
-            pgs = _pdf_page_count(p)
-            matched_files.append((p, meta, pgs))
+        # Normalize batch IDs: accept both "B19" and "2026-12-31-19"
+        norm_batch_ids: set[str] = set()
+        for bid in batch_ids:
+            norm_batch_ids.add(bid)
+            m_full = re.match(r"^\d{4}-\d{2}-\d{2}-(\d+)$", bid)
+            if m_full:
+                norm_batch_ids.add(f"B{m_full.group(1)}")
+
+        def _scan_printed(use_ch_filter: bool) -> list[tuple[Path, dict[str, Any], int]]:
+            hits: list[tuple[Path, dict[str, Any], int]] = []
+            for p in sorted(pr_dir.glob("*.pdf"), key=lambda x: x.stat().st_mtime, reverse=True):
+                if not p.is_file() or p.stat().st_size == 0:
+                    continue
+                meta = _parse_pdf_filename(p.name)
+                code_up = str(meta.get("code") or meta.get("batch_code") or "").strip().upper()
+                ch_up = str(meta.get("channel") or "").strip().upper()
+                kind_low = str(meta.get("kind") or "").strip().lower()
+                if use_ch_filter and channel_filter and channel_filter != "ALL" and ch_up != channel_filter:
+                    continue
+                name_up = p.name.upper()
+                batch_match = any(bid == code_up or bid in name_up for bid in norm_batch_ids)
+                if not batch_match:
+                    continue
+                if kind_low not in allowed_kinds:
+                    continue
+                pgs = _pdf_page_count(p)
+                hits.append((p, meta, pgs))
+            return hits
+
+        matched_files = _scan_printed(use_ch_filter=True)
+        if not matched_files and channel_filter:
+            # Fallback: UI may send stale default channel (e.g., "DF") for an FK batch ID
+            matched_files = _scan_printed(use_ch_filter=False)
 
         if not matched_files:
-            return {"action": "reprint_batches", "error": "No matching printed PDFs found", "printed": []}
+            return {"action": "reprint_batches", "error": "No matching printed PDFs found", "batches": sorted(norm_batch_ids), "printed": []}
 
         total_pages = sum(pg for _, _, pg in matched_files)
         names = [p.name for p, _, _ in matched_files]
@@ -2717,8 +2746,8 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         for p, meta, pgs in matched_files:
             kind_low = str(meta.get("kind") or "").lower()
             is_inv = kind_low in ("invoice", "invoices")
-            is_sm = kind_low in ("small_mrp", "mrp")
-            is_lg = kind_low in ("large_mrp", "mrpa5")
+            is_sm = kind_low in ("small_mrp", "mrp", "mrp_small")
+            is_lg = kind_low in ("large_mrp", "mrpa5", "mrp_a5")
             target_printer = (
                 invoice_printer if is_inv
                 else (small_mrp_printer if is_sm else (large_mrp_printer if is_lg else (label_printer or printer)))
