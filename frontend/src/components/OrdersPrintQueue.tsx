@@ -181,6 +181,14 @@ function loadSavedPrefs(): SavedPrintPrefs {
   };
 }
 
+function fmtPrinterStatus(status?: string | number): string {
+  const s = String(status ?? '').trim().toLowerCase();
+  if (!s || s === '0' || s === 'normal' || s === 'idle' || s === 'ready') return 'Ready';
+  if (s === '7' || s === 'offline' || s.includes('offline')) return 'Offline';
+  if (s === '3' || s === 'error' || s.includes('error')) return 'Error';
+  return String(status);
+}
+
 const CHANNEL_BADGE: Record<string, string> = {
   FLEX: 'bg-accent-soft text-accent-text border-accent/35',
   DF: 'bg-accent-soft text-accent-text border-accent/35',
@@ -974,6 +982,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                   {p.is_label_printer ? '[LBL] ' : ''}
                   {p.name}
                   {p.default ? ' (Default)' : ''}
+                  {` — ${fmtPrinterStatus(p.status)}`}
                 </option>
               ))
             )}
@@ -1014,6 +1023,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                   {p.is_label_printer ? '[LBL] ' : ''}
                   {p.name}
                   {p.default ? ' (Default)' : ''}
+                  {` — ${fmtPrinterStatus(p.status)}`}
                 </option>
               ))
             )}
@@ -1047,6 +1057,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                   {p.is_label_printer ? '[LBL] ' : ''}
                   {p.name}
                   {p.default ? ' (Default)' : ''}
+                  {` — ${fmtPrinterStatus(p.status)}`}
                 </option>
               ))
             )}
@@ -1091,6 +1102,7 @@ const OrdersPrintQueueInner: React.FC<OrdersPrintQueueProps> = ({ session, onCou
                   {p.is_label_printer ? '[LBL] ' : ''}
                   {p.name}
                   {p.default ? ' (Default)' : ''}
+                  {` — ${fmtPrinterStatus(p.status)}`}
                 </option>
               ))
             )}
