@@ -1516,6 +1516,7 @@ def print_items_on_pc(
     df_large_label_settings: dict[str, Any] | None = None,
     auto_move_printed: bool = True,
     allow_duplicates: bool = False,
+    source_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
     Send selected PDFs to their dedicated Windows printers (Labels -> label_printer,
@@ -1530,6 +1531,7 @@ def print_items_on_pc(
         raise RuntimeError("Direct printing is only supported on Windows office-pc.")
     d = (date_str or today_ist_str()).strip()
     tp_dir, pr_dir, _ = _get_day_dirs(d)
+    src_dir = source_dir if source_dir is not None else tp_dir
     if not allow_duplicates:
         try:
             dups = find_duplicate_shipments_in_print_job(d, files)
@@ -1592,7 +1594,7 @@ def print_items_on_pc(
 
     try:
         for fn in files:
-            sp = _safe_resolve_pdf(tp_dir, fn)
+            sp = _safe_resolve_pdf(src_dir, fn)
             if sp is None:
                 continue
             meta = _parse_pdf_filename(sp.name)
@@ -2744,26 +2746,41 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
         total_pages = sum(pg for _, _, pg in matched_files)
         names = [p.name for p, _, _ in matched_files]
         printed_results: list[dict[str, Any]] = []
+        cfg_printers: dict[str, Any] = {}
+        try:
+            cfg_printers = load_print_config() or {}
+        except Exception:
+            cfg_printers = {}
+        eff_lbl = label_printer or str(cfg_printers.get("label_printer") or "")
+        eff_inv = invoice_printer or str(cfg_printers.get("invoice_printer") or "")
+        eff_sm = mrp_printer or str(cfg_printers.get("df_small_label_printer") or cfg_printers.get("mrp_printer") or "")
+        eff_lg = df_large_label_printer or str(cfg_printers.get("df_large_label_printer") or eff_inv)
         for p, meta, pgs in matched_files:
             kind_low = str(meta.get("kind") or "").lower()
             is_inv = kind_low in ("invoice", "invoices")
             is_sm = kind_low in ("small_mrp", "mrp", "mrp_small")
             is_lg = kind_low in ("large_mrp", "mrpa5", "mrp_a5")
             target_printer = (
-                invoice_printer if is_inv
-                else (small_mrp_printer if is_sm else (large_mrp_printer if is_lg else (label_printer or printer)))
+                eff_inv if is_inv
+                else (eff_sm if is_sm else (eff_lg if is_lg else (eff_lbl or printer)))
             )
             if not dry_run:
-                res = print_pdfs_batch(
+                res = print_items_on_pc(
                     date_str,
                     [p.name],
-                    source_dir="PRINTED",
                     printer_name=target_printer or printer,
-                    label_printer=label_printer,
-                    invoice_printer=invoice_printer,
-                    small_mrp_printer=small_mrp_printer,
-                    large_mrp_printer=large_mrp_printer,
+                    label_printer=eff_lbl,
+                    invoice_printer=eff_inv,
+                    mrp_printer=eff_sm,
+                    df_small_label_printer=eff_sm,
+                    df_large_label_printer=eff_lg,
+                    label_settings=label_settings,
+                    invoice_settings=invoice_settings,
+                    df_small_label_settings=df_small_label_settings,
+                    df_large_label_settings=df_large_label_settings,
                     auto_move_printed=False,
+                    allow_duplicates=True,
+                    source_dir=pr_dir,
                 )
             else:
                 res = {"dry_run": True, "file": p.name, "pages": pgs}
@@ -2776,7 +2793,7 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             "batches": batch_ids,
             "doc_types": doc_types_raw,
             "pages": total_pages,
-            "printer": label_printer or invoice_printer or printer or "default",
+            "printer": eff_lbl or eff_inv or printer or "default",
             "status": "ok",
             "requested_by": str(params.get("requested_by") or "portal"),
         })
