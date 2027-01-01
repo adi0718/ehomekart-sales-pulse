@@ -14,6 +14,8 @@ import {
   Play,
   Briefcase,
   Calendar,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import type { AdsBudgetLog } from '../types';
 import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
@@ -145,6 +147,32 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const [perfPreset, setPerfPreset] = useState<PerfPreset>('today');
   const [customPerfDate, setCustomPerfDate] = useState<string>(() => getIstDateStr(new Date()));
   const [perfLoading, setPerfLoading] = useState<boolean>(false);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem('ads_bot_collapsed_sections');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? { ...parsed, ad_perf: parsed.ad_perf ?? false } : { ad_perf: false };
+    } catch {
+      return { ad_perf: false };
+    }
+  });
+  const toggleSection = (key: string) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem('ads_bot_collapsed_sections', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+  const Chevron = ({ id }: { id: string }) =>
+    collapsedSections[id] ? (
+      <ChevronRight className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+    ) : (
+      <ChevronDown className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+    );
   const [portSort, setPortSort] = useState<{ key: 'name' | 'spend' | 'sales' | 'acos'; dir: 'asc' | 'desc' }>({ key: 'sales', dir: 'desc' });
   const [campSort, setCampSort] = useState<{ key: 'name' | 'spend' | 'sales' | 'acos'; dir: 'asc' | 'desc' }>({ key: 'sales', dir: 'desc' });
   const toggleSort = (
@@ -628,8 +656,12 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
 
         {/* Card 2: Current Active Tiered Rule */}
         <div className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-fg-muted">
+          <div
+            onClick={() => toggleSection('boost_rule')}
+            className="flex items-center justify-between text-xs font-medium text-fg-muted cursor-pointer select-none"
+          >
             <span className="flex items-center gap-1.5">
+              <Chevron id="boost_rule" />
               <Zap className="w-3.5 h-3.5 text-accent-text" />
               Active 30m Boost Rule
             </span>
@@ -637,18 +669,26 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               Next in {minsToNext30m}m
             </span>
           </div>
-          <div className="mt-2 text-lg font-bold text-fg font-mono-num">
-            +{activePct}% every 30 min
-          </div>
-          <p className="mt-1 text-[11px] text-fg-muted">
-            {activeRuleLabel} (+{activePct}% on Out of budget)
-          </p>
+          {!collapsedSections['boost_rule'] && (
+            <>
+              <div className="mt-2 text-lg font-bold text-fg font-mono-num">
+                +{activePct}% every 30 min
+              </div>
+              <p className="mt-1 text-[11px] text-fg-muted">
+                {activeRuleLabel} (+{activePct}% on Out of budget)
+              </p>
+            </>
+          )}
         </div>
 
         {/* Card 3: Updates Executed Today */}
         <div className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-fg-muted">
+          <div
+            onClick={() => toggleSection('updates_today')}
+            className="flex items-center justify-between text-xs font-medium text-fg-muted cursor-pointer select-none"
+          >
             <span className="flex items-center gap-1.5">
+              <Chevron id="updates_today" />
               <TrendingUp className="w-3.5 h-3.5 text-success" />
               Updates Today
             </span>
@@ -656,18 +696,26 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               {todayLogs.length} runs
             </span>
           </div>
-          <div className="mt-2 text-lg font-bold text-fg font-mono-num">
-            {todayBoostActions.length} Boosts · {totalCampaignsBoostedToday} Campaigns
-          </div>
-          <p className="mt-1 text-[11px] text-fg-muted">
-            Account: <span className="font-semibold text-fg-2">ehomekart AMS</span>
-          </p>
+          {!collapsedSections['updates_today'] && (
+            <>
+              <div className="mt-2 text-lg font-bold text-fg font-mono-num">
+                {todayBoostActions.length} Boosts · {totalCampaignsBoostedToday} Campaigns
+              </div>
+              <p className="mt-1 text-[11px] text-fg-muted">
+                Account: <span className="font-semibold text-fg-2">ehomekart AMS</span>
+              </p>
+            </>
+          )}
         </div>
 
         {/* Ad Performance: Date-range selector + KPIs + Date-wise + Portfolio + Top Campaigns */}
         <div className="col-span-full bg-card rounded-xl border border-line p-3.5 shadow-2xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-bold text-fg flex items-center gap-1.5">
+            <div
+              onClick={() => toggleSection('ad_perf')}
+              className="text-xs font-bold text-fg flex items-center gap-1.5 cursor-pointer select-none"
+            >
+              <Chevron id="ad_perf" />
               <TrendingUp className="w-3.5 h-3.5 text-success" />
               Ad Performance
               <span className="text-[10.5px] font-normal font-mono-num text-fg-muted ml-1">
@@ -720,6 +768,8 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             </div>
           </div>
 
+          {!collapsedSections['ad_perf'] && (
+          <>
           <div className="grid grid-cols-3 gap-2">
             <div className="rounded-lg border border-line bg-subtle/60 px-2.5 py-2">
               <div className="text-[10px] font-medium text-fg-muted">Total Spend</div>
@@ -885,23 +935,33 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               </div>
             </div>
           </div>
+          </>
+          )}
         </div>
 
         {/* Card 4: Last Run Status */}
         <div className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-medium text-fg-muted">
+          <div
+            onClick={() => toggleSection('latest_status')}
+            className="flex items-center justify-between text-xs font-medium text-fg-muted cursor-pointer select-none"
+          >
             <span className="flex items-center gap-1.5">
+              <Chevron id="latest_status" />
               <Activity className="w-3.5 h-3.5 text-accent-text" />
               Latest Check Status
             </span>
             {latestLog && renderStatusBadge(latestLog.status, latestLog.dry_run)}
           </div>
-          <div className="mt-2 text-lg font-bold text-fg font-mono-num">
-            {latestLog ? formatIstTime(latestLog.run_at) : isLoading ? 'Loading...' : 'No runs yet'}
-          </div>
-          <p className="mt-1 text-[11px] text-fg-muted truncate" title={latestLog?.message || ''}>
-            {latestLog?.message || 'Cloud worker runs every 30 min & 12:01 AM IST'}
-          </p>
+          {!collapsedSections['latest_status'] && (
+            <>
+              <div className="mt-2 text-lg font-bold text-fg font-mono-num">
+                {latestLog ? formatIstTime(latestLog.run_at) : isLoading ? 'Loading...' : 'No runs yet'}
+              </div>
+              <p className="mt-1 text-[11px] text-fg-muted truncate" title={latestLog?.message || ''}>
+                {latestLog?.message || 'Cloud worker runs every 30 min & 12:01 AM IST'}
+              </p>
+            </>
+          )}
         </div>
       </section>
 
@@ -909,7 +969,11 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
       {!isDemoMode && (
         <section className="bg-card rounded-xl border border-line p-3.5 shadow-2xs space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold text-fg uppercase tracking-wide flex items-center gap-1.5">
+            <h3
+              onClick={() => toggleSection('strategy_mode')}
+              className="text-xs font-semibold text-fg uppercase tracking-wide flex items-center gap-1.5 cursor-pointer select-none"
+            >
+              <Chevron id="strategy_mode" />
               <Zap className="w-3.5 h-3.5 text-fg-muted" />
               Ads Strategy Mode
             </h3>
@@ -952,6 +1016,8 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               </button>
             </div>
           </div>
+          {!collapsedSections['strategy_mode'] && (
+          <>
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-fg-2">
             <label className="inline-flex items-center gap-1.5">
               Stop boost &gt;
@@ -1023,13 +1089,19 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               })}
             </div>
           )}
+          </>
+          )}
         </section>
       )}
 
       {/* Daily Automation Rule Schedule Bar */}
       <section className="bg-card rounded-xl border border-line p-3.5 shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+        <div
+          onClick={() => toggleSection('schedule')}
+          className="flex flex-wrap items-center justify-between gap-2 mb-2.5 cursor-pointer select-none"
+        >
           <h3 className="text-xs font-semibold text-fg uppercase tracking-wide flex items-center gap-1.5">
+            <Chevron id="schedule" />
             <Clock className="w-3.5 h-3.5 text-fg-muted" />
             Daily Automation Schedule (IST)
           </h3>
@@ -1038,6 +1110,8 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           </span>
         </div>
 
+        {!collapsedSections['schedule'] && (
+        <>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2">
           <div
             className={`rounded-lg border px-3 py-2 flex items-center justify-between text-xs ${
@@ -1175,13 +1249,19 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             onClearTrigger={() => setActiveTrigger(null)}
           />
         </div>
+        </>
+        )}
       </section>
 
       {/* Activity Log of the Day */}
       <section className="bg-card rounded-xl border border-line shadow-2xs overflow-hidden">
         <div className="px-4 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-fg">
+          <div
+            onClick={() => toggleSection('activity_log')}
+            className="cursor-pointer select-none"
+          >
+            <h2 className="text-sm font-semibold text-fg flex items-center gap-1.5">
+              <Chevron id="activity_log" />
               Amazon Ads Budget Log ({filteredLogs.length})
             </h2>
             <p className="text-[11px] text-fg-muted">
@@ -1223,7 +1303,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           </div>
         </div>
 
-        {filteredLogs.length === 0 ? (
+        {!collapsedSections['activity_log'] && (filteredLogs.length === 0 ? (
           <div className="py-10 px-4 text-center text-xs text-fg-muted">
             No Amazon Ads budget runs recorded for this day yet. Updates will appear here automatically after the next 30-minute or 12:01 AM IST run.
           </div>
@@ -1333,7 +1413,7 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
               </table>
             </div>
           </>
-        )}
+        ))}
       </section>
     </div>
   );

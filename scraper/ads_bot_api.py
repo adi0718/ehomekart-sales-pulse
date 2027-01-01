@@ -1451,7 +1451,7 @@ def run_bot(
     should_sync_snapshots = (
         bool(sync_snapshots)
         if sync_snapshots is not None
-        else bool(should_log_supabase and sb_url and sb_key)
+        else bool(sb_url and sb_key)
     )
 
     for label, profile_id in profiles:
@@ -1680,8 +1680,10 @@ def run_bot(
                 current_ist,
                 opener=opener,
             )
+            print(f"[INFO] Ads snapshot sync result: {json.dumps(snapshot_sync)}", flush=True)
         except Exception as exc:
-            print(f"[WARN] Ads snapshot sync skipped due to error: {exc}", file=sys.stderr)
+            print(f"[WARN] Ads snapshot sync skipped due to error: {exc}", flush=True)
+            snapshot_sync = {"saved": False, "error": str(exc)}
 
     return {
         "timestampIst": current_ist.isoformat(),
