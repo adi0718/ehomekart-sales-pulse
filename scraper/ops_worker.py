@@ -88,7 +88,7 @@ LANE_IDLE_MAX_POLL_SEC: dict[str, float] = {
     "sync_oms": 30.0,
     "background": 30.0,
 }
-_HEARTBEAT_KEEPALIVE_SEC = 90.0  # Stay well below UI 120s online TTL while cutting unchanged upserts 3x
+_HEARTBEAT_KEEPALIVE_SEC = 75.0  # Stay safely below UI 120s online TTL (max 105s even at 30s idle poll)
 _LAST_HEARTBEAT_STATE: dict[str, tuple[Any, float]] = {}
 
 
@@ -538,37 +538,52 @@ def _upsert_heartbeat(
     busy_profiles: list[str] | None = None,
     lane: str | None = None,
 ) -> None:
-    disk_ver = _compute_scraper_code_version()
-    meta: dict[str, Any] = {
-        "pid": os.getpid(),
-        "busy_profiles": busy_profiles or [],
-        "platform": os.name,
-        "code_version": _LOADED_CODE_VERSION,
-        "disk_code_version": disk_ver,
-        "reload_recommended": bool(_LOADED_CODE_VERSION and disk_ver and disk_ver != _LOADED_CODE_VERSION),
-    }
-    ram_mb = _get_ram_free_mb_cached()
-    if ram_mb > 0:
-        meta["ram_free_mb"] = ram_mb
-    if lane:
-        meta["lane"] = lane
-        if lane != "print":
-            meta["busy_portals"] = probe_busy_portal_locks()
-            meta["active_browser_slots"] = probe_active_browser_slots()
-            meta["max_browsers"] = get_max_concurrent_browsers()
-    hb_sig = (
-        status,
-        active_job_id,
-        tuple(sorted(busy_profiles or [])),
-        bool(meta.get("reload_recommended")),
-        tuple(sorted(meta.get("busy_portals") or [])),
-        int(meta.get("active_browser_slots") or 0),
-    )
-    now_hb = time.time()
-    prev_hb = _LAST_HEARTBEAT_STATE.get(host)
-    if prev_hb is not None and prev_hb[0] == hb_sig and (now_hb - prev_hb[1]) < _HEARTBEAT_KEEPALIVE_SEC:
-        return
     try:
+        disk_ver = _compute_scraper_code_version()
+        norm_profiles = sorted(str(x) for x in (busy_profiles or []))
+        meta: dict[str, Any] = {
+            "pid": os.getpid(),
+            "busy_profiles": busy_profiles or [],
+            "platform": os.name,
+            "code_version": _LOADED_CODE_VERSION,
+            "disk_code_version": disk_ver,
+            "reload_recommended": bool(_LOADED_CODE_VERSION and disk_ver and disk_ver != _LOADED_CODE_VERSION),
+        }
+        ram_mb = _get_ram_free_mb_cached()
+        if ram_mb > 0:
+            meta["ram_free_mb"] = ram_mb
+        norm_portals: tuple[str, ...] = ()
+        norm_slots: tuple[str, ...] = ()
+        if lane:
+            meta["lane"] = lane
+            if lane != "print":
+                busy_portals = probe_busy_portal_locks()
+                active_slots = probe_active_browser_slots()
+                meta["busy_portals"] = busy_portals
+                meta["active_browser_slots"] = active_slots
+                meta["max_browsers"] = get_max_concurrent_browsers()
+                norm_portals = tuple(sorted(str(x) for x in (busy_portals or [])))
+                if isinstance(active_slots, (list, tuple, set)):
+                    norm_slots = tuple(sorted(str(x) for x in active_slots))
+                elif active_slots is not None:
+                    norm_slots = (str(active_slots),)
+        hb_sig = (
+            status,
+            active_job_id,
+            tuple(norm_profiles),
+            bool(meta.get("reload_recommended")),
+            norm_portals,
+            norm_slots,
+        )
+        now_hb = time.time()
+        prev_hb = _LAST_HEARTBEAT_STATE.get(host)
+        if (
+            status != "offline"
+            and prev_hb is not None
+            and prev_hb[0] == hb_sig
+            and (now_hb - prev_hb[1]) < _HEARTBEAT_KEEPALIVE_SEC
+        ):
+            return
         client.table("ops_workers").upsert(
             {
                 "host": host,
