@@ -1618,14 +1618,49 @@ def print_items_on_pc(
     eff_invoice_printer = (invoice_printer or "").strip() or (
         DEFAULT_INVOICE_PRINTER if DEFAULT_INVOICE_PRINTER in valid_names else fallback
     )
-    eff_mrp_printer = (df_small_label_printer or mrp_printer or "").strip() or (
-        DEFAULT_DF_SMALL_LABEL_PRINTER if DEFAULT_DF_SMALL_LABEL_PRINTER in valid_names else ""
-    )
+    req_mrp_printer = (df_small_label_printer or mrp_printer or "").strip()
+    if (not req_mrp_printer) or (
+        req_mrp_printer.lower() == eff_label_printer.lower()
+        and DEFAULT_DF_SMALL_LABEL_PRINTER.lower() != eff_label_printer.lower()
+    ):
+        cfg_mrp = ""
+        try:
+            cfg_mrp = str(load_print_config().get("df_small_label_printer") or "").strip()
+        except Exception:
+            cfg_mrp = ""
+        if cfg_mrp and cfg_mrp.lower() != eff_label_printer.lower() and cfg_mrp in valid_names:
+            if req_mrp_printer:
+                print(
+                    f"[print_queue] Guard: ignoring stale small-MRP printer {req_mrp_printer!r} "
+                    f"(same as label printer); using config {cfg_mrp!r}",
+                    flush=True,
+                )
+            eff_mrp_printer = cfg_mrp
+        elif DEFAULT_DF_SMALL_LABEL_PRINTER in valid_names:
+            if req_mrp_printer:
+                print(
+                    f"[print_queue] Guard: ignoring stale small-MRP printer {req_mrp_printer!r} "
+                    f"(same as label printer); using {DEFAULT_DF_SMALL_LABEL_PRINTER!r}",
+                    flush=True,
+                )
+            eff_mrp_printer = DEFAULT_DF_SMALL_LABEL_PRINTER
+        else:
+            eff_mrp_printer = ""
+    else:
+        eff_mrp_printer = req_mrp_printer
     eff_df_large_printer = (df_large_label_printer or "").strip() or (
         DEFAULT_DF_LARGE_LABEL_PRINTER if DEFAULT_DF_LARGE_LABEL_PRINTER in valid_names else eff_invoice_printer
     )
 
     def _pick_printer(preferred: str, kind: str) -> str:
+        if kind == "df_small_label":
+            name = (preferred or "").strip()
+            if not name or name not in valid_names:
+                raise RuntimeError(
+                    f"Small MRP printer {name or DEFAULT_DF_SMALL_LABEL_PRINTER!r} is missing or not installed "
+                    f"(refusing to fall back to label/default printer)."
+                )
+            return name
         name = (preferred or "").strip() or fallback
         if not name:
             raise RuntimeError(f"No {kind} printer selected and no default printer available.")
@@ -1749,6 +1784,11 @@ def print_items_on_pc(
                 used_acrobat = True
                 spooled_with_acrobat = True
             else:
+                if kind == "mrp_small":
+                    raise RuntimeError(
+                        f"Refusing os.startfile default-printer fallback for small MRP {sp.name} "
+                        f"(requires raw TSPL / SumatraPDF on {target_printer!r})."
+                    )
                 for _ in range(copies):
                     os.startfile(str(sp), "print")  # type: ignore[attr-defined]
                 used_acrobat = True
