@@ -1632,12 +1632,27 @@ def _select_rows_and_bulk_action(
     count = cbs.count()
     if count == 0:
         return 0
+    selected_count = 0
     for idx in range(count):
-        if not cbs.nth(idx).is_checked():
-            cbs.nth(idx).check(force=True)
+        cb = cbs.nth(idx)
+        val = (cb.get_attribute("value") or "").strip()
+        try:
+            if cb.is_disabled():
+                print(f"[WARN] Skipping disabled checkbox value={val or idx}")
+                continue
+            if cb.is_checked():
+                selected_count += 1
+                continue
+            cb.check(force=True)
+            selected_count += 1
+        except Exception as exc:
+            print(f"[WARN] Checkbox value={val or idx} could not be checked ({exc}); skipping")
+    if selected_count == 0:
+        print(f"[INFO] 0 selectable orders left for action={action_value}; continuing to next step.")
+        return 0
     page.wait_for_timeout(400)
     _click_bulk_action_and_confirm(page, action_value, skipped_out=skipped_out)
-    return count
+    return selected_count
 
 
 def _parse_sla_date(sla_text: str) -> date | None:
@@ -1813,9 +1828,15 @@ def _select_specific_ids_and_submit(
             cb = cbs.nth(idx)
             val = (cb.get_attribute("value") or "").strip()
             if val in remaining:
-                if not cb.is_checked():
-                    cb.check(force=True)
-                submitted_this_pass.add(val)
+                try:
+                    if cb.is_disabled():
+                        print(f"[WARN] Skipping disabled checkbox value={val or idx}")
+                        continue
+                    if not cb.is_checked():
+                        cb.check(force=True)
+                    submitted_this_pass.add(val)
+                except Exception as exc:
+                    print(f"[WARN] Checkbox value={val or idx} could not be checked ({exc}); skipping")
 
         if not submitted_this_pass:
             no_progress += 1
