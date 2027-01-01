@@ -87,11 +87,18 @@ def find_ghost_batches(
             if not isinstance(info, dict):
                 continue
             bid = str(info.get("batch_id") or "").strip().upper()
+            bname = str(info.get("batch_name") or "").strip().upper()
             kind = str(info.get("kind") or "").strip().lower()
-            if bid and kind:
-                index_by_batch.setdefault(bid, set()).add(
-                    "label" if "label" in kind else ("invoice" if "invoice" in kind else kind)
-                )
+            norm_kind = "label" if "label" in kind else ("invoice" if "invoice" in kind else kind)
+            if not norm_kind:
+                continue
+            for key in (bid, bname):
+                if key:
+                    index_by_batch.setdefault(key, set()).add(norm_kind)
+                    if key.isdigit():
+                        index_by_batch.setdefault(f"B{key}", set()).add(norm_kind)
+                    elif key.startswith("B") and key[1:].isdigit():
+                        index_by_batch.setdefault(key[1:], set()).add(norm_kind)
 
     ghosts: list[dict[str, Any]] = []
     for row in ready_batches or []:
@@ -107,7 +114,12 @@ def find_ghost_batches(
         tokens: set[str] = set()
         for val in (batch_id, batch_name):
             if val:
-                tokens.add(val.upper())
+                up_val = val.upper()
+                tokens.add(up_val)
+                if up_val.isdigit():
+                    tokens.add(f"B{up_val}")
+                elif up_val.startswith("B") and up_val[1:].isdigit():
+                    tokens.add(up_val[1:])
                 sc = _short_code(val)
                 if sc:
                     tokens.add(sc)
@@ -263,7 +275,14 @@ def reconcile_ghost_batches(
     `ops_attention` row (`kind='ghost_batch_missing_docs'`) if still missing.
     """
     d_ist = (date_ist or _today_ist_str()).strip()
-    saved_files, raw_idx = _collect_day_files(d_ist)
+    next_d_ist = (datetime.strptime(d_ist, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+    saved_files: list[str] = []
+    raw_idx: dict[str, dict[str, Any]] = {}
+    for scan_date in (d_ist, next_d_ist):
+        day_files, day_idx = _collect_day_files(scan_date)
+        saved_files.extend(day_files)
+        for k, v in day_idx.items():
+            raw_idx[f"{scan_date}:{k}"] = v
     ready_batches = _collect_ready_batches_from_supabase(client, d_ist)
     ghosts = find_ghost_batches(ready_batches, saved_files, raw_index_files=raw_idx)
 
