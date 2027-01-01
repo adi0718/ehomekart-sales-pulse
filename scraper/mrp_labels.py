@@ -861,9 +861,16 @@ def format_mrp_pdf_filename(qty: int, batch_code: str, *, fmt: str = "small", hh
     ts = re.sub(r"[^0-9]", "", hhmm or "")[:4] or _now_ist().strftime("%H%M")
     q = max(1, int(qty or 1))
     b = re.sub(r"[^A-Za-z0-9]+", "", str(batch_code or "1")) or "1"
+    # Match Labels/Invoices naming: long numeric OMSGuru batch IDs (>=5 digits) have no leading 'B'.
+    if re.fullmatch(r"B?(\d{5,})", b, re.I):
+        b_tag = re.sub(r"^B", "", b, flags=re.I)
+    elif re.fullmatch(r"B\d{1,4}", b, re.I):
+        b_tag = f"B{b[1:]}"
+    else:
+        b_tag = f"B{b}"
     if str(fmt or "").strip().lower() in ("a5", "large", "a5_6up"):
-        return f"DF_{ts}_MRPA5_{q}_B{b}.pdf"
-    return f"DF_{ts}_MRP{q}_B{b}.pdf"
+        return f"DF_{ts}_MRPA5_{q}_{b_tag}.pdf"
+    return f"DF_{ts}_MRP{q}_{b_tag}.pdf"
 
 
 def write_df_bartender_csv(

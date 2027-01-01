@@ -542,6 +542,15 @@ def _parse_pdf_filename(name: str) -> dict[str, Any]:
 
     kind = "labels" if ("label" in low or "lbl" in low) else ("invoices" if ("invoice" in low or "inv" in low) else "other")
 
+    def _norm_df_code(raw: str) -> str:
+        c = str(raw or "").strip()
+        m_long = re.fullmatch(r"B?(\d{5,})", c, re.I)
+        if m_long:
+            return m_long.group(1)
+        if re.fullmatch(r"\d{1,4}", c):
+            return f"B{c}"
+        return c
+
     time_str = ""
     m_mrp = re.match(
         r"^(?:MERGED_)?DF_(\d{4})_(MRPA5|A5_MRP|SMALL_MRP|MRP)_?(\d+)_(?:B?(.+))$",
@@ -553,7 +562,7 @@ def _parse_pdf_filename(name: str) -> dict[str, Any]:
         mrp_token = m_mrp.group(2).upper()
         is_a5 = mrp_token in ("MRPA5", "A5_MRP")
         code = m_mrp.group(4) or ""
-        normalized_code = f"B{code}" if code and not code.upper().startswith("B") else code
+        normalized_code = _norm_df_code(code) if code else ""
         return {
             "channel": "DF",
             "time": f"{hhmm[:2]}:{hhmm[2:]}",
@@ -587,6 +596,8 @@ def _parse_pdf_filename(name: str) -> dict[str, Any]:
         time_str = f"{hhmm[:2]}:{hhmm[2:]}"
         kind = m_new.group(3).lower()
         code = m_new.group(5) or ""
+        if ch == "DF" and code:
+            code = _norm_df_code(code)
         return {
             "channel": ch,
             "time": time_str,
