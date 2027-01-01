@@ -351,5 +351,153 @@ class TestSupabaseAndWrapper(unittest.TestCase):
         self.assertNotIn("--apply", override_args)
 
 
+class _RawBytesResponse:
+    def __init__(self, status: int, data: bytes) -> None:
+        self.status = status
+        self._raw = data
+        self.headers = {}
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def getcode(self) -> int:
+        return self.status
+
+    def __enter__(self) -> "_RawBytesResponse":
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        return False
+
+
+class TestSnapshotSyncCadence(unittest.TestCase):
+    def test_plan_snapshot_sync_dates_skips_finalized_older_days(self) -> None:
+        history = {
+            "2026-12-29": {"date_ist": "2026-12-29", "finalized": True},
+            "2026-12-30": {"date_ist": "2026-12-30", "finalized": True},
+            "2026-12-31": {"date_ist": "2026-12-31", "finalized": False},
+            "2027-01-01": {"date_ist": "2027-01-01", "finalized": False},
+        }
+        dates = ads_bot_api.plan_snapshot_sync_dates(history, "2027-01-01", lookback_days=3)
+        self.assertEqual(dates, ["2026-12-31", "2027-01-01"])
+
+    def test_aggregate_daily_report_rows_builds_portfolios_and_top_campaigns(self) -> None:
+        rows = [
+            {
+                "date": "2027-01-01",
+                "campaignId": "C1",
+                "campaignName": "Camp Alpha",
+                "portfolioId": "P1",
+                "cost": 100.0,
+                "sales14d": 500.0,
+            },
+            {
+                "date": "2027-01-01",
+                "campaignId": "C2",
+                "campaignName": "Camp Beta",
+                "portfolioId": "P1",
+                "cost": 50.0,
+                "sales14d": 100.0,
+            },
+            {
+                "date": "2026-12-31",
+                "campaignId": "C1",
+                "campaignName": "Camp Alpha",
+                "portfolioId": "",
+                "cost": 200.0,
+                "sales14d": 400.0,
+            },
+        ]
+        out = ads_bot_api.aggregate_daily_report_rows(
+            rows,
+            {"P1": "Toys"},
+            today_ist="2027-01-01",
+            updated_at_iso="2027-01-01T23:50:00+05:30",
+        )
+        self.assertFalse(out["2027-01-01"]["finalized"])
+        self.assertTrue(out["2026-12-31"]["finalized"])
+        self.assertEqual(out["2027-01-01"]["total_spend"], 150.0)
+        self.assertEqual(out["2027-01-01"]["total_sales"], 600.0)
+        self.assertEqual(out["2027-01-01"]["acos"], 25.0)
+        self.assertEqual(out["2027-01-01"]["portfolios"][0]["name"], "Toys")
+        self.assertEqual(out["2027-01-01"]["top_campaigns"][0]["name"], "Camp Alpha")
+        self.assertEqual(out["2026-12-31"]["portfolios"][0]["name"], "No Portfolio")
+
+    def test_sync_ads_performance_snapshots_only_requests_unfinalized_and_today(self) -> None:
+        import gzip
+
+        cfg = {
+            **DUMMY_CONFIG,
+            "supabase_url": "https://example.supabase.co",
+            "supabase_key": "test-service-key",
+        }
+        existing_history = {
+            "updated_at": "2026-12-31T23:00:00+05:30",
+            "days": {
+                "2026-12-25": {"date_ist": "2026-12-25", "finalized": True, "total_spend": 10, "total_sales": 50},
+                "2026-12-26": {"date_ist": "2026-12-26", "finalized": True, "total_spend": 10, "total_sales": 50},
+                "2026-12-27": {"date_ist": "2026-12-27", "finalized": True, "total_spend": 10, "total_sales": 50},
+                "2026-12-28": {"date_ist": "2026-12-28", "finalized": True, "total_spend": 10, "total_sales": 50},
+                "2026-12-29": {"date_ist": "2026-12-29", "finalized": True, "total_spend": 10, "total_sales": 50},
+                "2026-12-30": {"date_ist": "2026-12-30", "finalized": True, "total_spend": 10, "total_sales": 50},
+                "2026-12-31": {"date_ist": "2026-12-31", "finalized": False, "total_spend": 0, "total_sales": 0},
+            },
+        }
+        report_payload = gzip.compress(
+            json.dumps(
+                [
+                    {
+                        "date": "2026-12-31",
+                        "campaignId": "C1",
+                        "campaignName": "YearEnd",
+                        "portfolioId": "P1",
+                        "cost": 120.0,
+                        "sales14d": 480.0,
+                    },
+                    {
+                        "date": "2027-01-01",
+                        "campaignId": "C2",
+                        "campaignName": "NewYear",
+                        "portfolioId": "P1",
+                        "cost": 80.0,
+                        "sales14d": 400.0,
+                    },
+                ]
+            ).encode("utf-8")
+        )
+        opener = FakeOpener(
+            [
+                FakeResponse(200, existing_history),
+                FakeResponse(202, {"reportId": "rep-123"}),
+                FakeResponse(200, {"status": "COMPLETED", "url": "https://s3.example/rep-123.json.gz"}),
+                _RawBytesResponse(200, report_payload),
+                FakeResponse(200, {"ok": True}),  # POST ads_daily_history.json
+                FakeResponse(200, {"ok": True}),  # POST ads_daily_snapshot.json
+            ]
+        )
+        res = ads_bot_api.sync_ads_performance_snapshots(
+            cfg,
+            "tok",
+            [("seller", "2708673347457029")],
+            {"2708673347457029": {"P1": "Core"}},
+            datetime(2027, 1, 1, 23, 50, tzinfo=ads_bot_api.IST),
+            lookback_days=7,
+            opener=opener,
+            sleep_fn=lambda _: None,
+        )
+        self.assertTrue(res["saved"])
+        self.assertEqual(res["syncedDates"], ["2026-12-31", "2027-01-01"])
+        # Verify the report request asked only for 2026-12-31 .. 2027-01-01
+        report_req = json.loads(opener.requests[1]["body"])
+        self.assertEqual(report_req["startDate"], "2026-12-31")
+        self.assertEqual(report_req["endDate"], "2027-01-01")
+        # Verify saved history finalized 2026-12-31 and left 2027-01-01 unfinalized
+        saved_hist = json.loads(opener.requests[4]["body"])
+        self.assertTrue(saved_hist["days"]["2026-12-31"]["finalized"])
+        self.assertEqual(saved_hist["days"]["2026-12-31"]["total_spend"], 120.0)
+        self.assertFalse(saved_hist["days"]["2027-01-01"]["finalized"])
+        self.assertEqual(saved_hist["days"]["2027-01-01"]["total_sales"], 400.0)
+
+
 if __name__ == "__main__":
     unittest.main()

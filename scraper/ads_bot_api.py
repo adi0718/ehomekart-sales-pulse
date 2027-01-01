@@ -22,11 +22,15 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+import gzip
 import json
 import os
+import re
 import sys
+import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 import urllib.parse
+import urllib.request
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
@@ -82,6 +86,14 @@ BILLING_ALERT_STATUSES = frozenset(
 
 SUPABASE_STORAGE_BUCKET = "bot-sessions"
 SUPABASE_STATE_OBJECT = "ads_bot_state.json"
+SUPABASE_DAILY_SNAPSHOT_OBJECT = "ads_daily_snapshot.json"
+SUPABASE_DAILY_HISTORY_OBJECT = "ads_daily_history.json"
+
+ADS_REPORT_MEDIA_TYPE = "application/vnd.createasyncreportrequest.v3+json"
+DEFAULT_SNAPSHOT_LOOKBACK_DAYS = 7
+MAX_SNAPSHOT_HISTORY_DAYS = 400
+MAX_PORTFOLIOS_PER_DAY = 25
+MAX_CAMPAIGNS_PER_DAY = 10
 
 DEFAULT_STATE_FILE = os.path.join(_THIS_DIR, "ads_bot_state.json")
 DEFAULT_AUDIT_FILE = os.path.join(_THIS_DIR, "ads_bot_audit.jsonl")
@@ -376,6 +388,383 @@ def log_summary_to_supabase(
     except AdsApiError as exc:
         print(f"[WARN] Could not insert summary into ads_budget_logs: {exc}", file=sys.stderr)
         return False
+
+
+# ---------------------------------------------------------------------------
+# Daily Ad Performance snapshot sync (Today live + older days once/day)
+# ---------------------------------------------------------------------------
+
+def plan_snapshot_sync_dates(
+    history_days: Dict[str, Dict[str, Any]],
+    today_ist: str,
+    lookback_days: int = DEFAULT_SNAPSHOT_LOOKBACK_DAYS,
+) -> List[str]:
+    """Return sorted YYYY-MM-DD dates to fetch from Amazon Ads Reporting API.
+
+    - Today (IST): always synced on every run/change.
+    - Older days (today - lookback_days .. today - 1): synced ONLY if missing or
+      not yet marked `finalized: True` (once-a-day cadence after midnight IST).
+    """
+    base = datetime.strptime(today_ist, "%Y-%m-%d").date()
+    dates: List[str] = []
+    for offset in range(max(0, int(lookback_days)), 0, -1):
+        d_str = (base - timedelta(days=offset)).strftime("%Y-%m-%d")
+        entry = history_days.get(d_str)
+        if not isinstance(entry, dict) or not entry.get("finalized"):
+            dates.append(d_str)
+    dates.append(today_ist)
+    return dates
+
+
+def _compute_acos(spend: float, sales: float) -> float:
+    return round((spend / sales) * 100.0, 2) if sales > 0 else 0.0
+
+
+def aggregate_daily_report_rows(
+    rows: Iterable[Dict[str, Any]],
+    portfolio_names: Optional[Dict[str, str]],
+    today_ist: str,
+    updated_at_iso: str,
+) -> Dict[str, Dict[str, Any]]:
+    """Aggregate SP daily campaign report rows into per-date snapshot dicts."""
+    p_names = portfolio_names or {}
+    buckets: Dict[str, Dict[str, Any]] = {}
+
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        d_str = str(row.get("date") or "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d_str):
+            continue
+        cost = max(0.0, float(row.get("cost") or 0.0))
+        sales = max(0.0, float(row.get("sales14d") or row.get("sales7d") or row.get("sales") or 0.0))
+        camp_name = str(row.get("campaignName") or row.get("campaignId") or "Unknown Campaign").strip()
+        pid = str(row.get("portfolioId") or "").strip()
+        port_name = str(p_names.get(pid) or (f"Portfolio {pid}" if pid else "No Portfolio")).strip()
+
+        b = buckets.setdefault(
+            d_str,
+            {"spend": 0.0, "sales": 0.0, "portfolios": {}, "campaigns": {}},
+        )
+        b["spend"] += cost
+        b["sales"] += sales
+
+        pb = b["portfolios"].setdefault(port_name, {"spend": 0.0, "sales": 0.0})
+        pb["spend"] += cost
+        pb["sales"] += sales
+
+        cb = b["campaigns"].setdefault(camp_name, {"spend": 0.0, "sales": 0.0})
+        cb["spend"] += cost
+        cb["sales"] += sales
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for d_str, b in buckets.items():
+        total_spend = round(b["spend"], 2)
+        total_sales = round(b["sales"], 2)
+        portfolios = [
+            {
+                "name": name,
+                "spend": round(vals["spend"], 2),
+                "sales": round(vals["sales"], 2),
+                "acos": _compute_acos(vals["spend"], vals["sales"]),
+            }
+            for name, vals in b["portfolios"].items()
+            if vals["spend"] > 0 or vals["sales"] > 0
+        ]
+        portfolios.sort(key=lambda x: (x["sales"], x["spend"]), reverse=True)
+
+        campaigns = [
+            {
+                "name": name,
+                "spend": round(vals["spend"], 2),
+                "sales": round(vals["sales"], 2),
+                "acos": _compute_acos(vals["spend"], vals["sales"]),
+            }
+            for name, vals in b["campaigns"].items()
+            if vals["spend"] > 0 or vals["sales"] > 0
+        ]
+        campaigns.sort(key=lambda x: (x["sales"], x["spend"]), reverse=True)
+
+        out[d_str] = {
+            "date_ist": d_str,
+            "updated_at": updated_at_iso,
+            "finalized": d_str < today_ist,
+            "total_spend": total_spend,
+            "total_sales": total_sales,
+            "acos": _compute_acos(total_spend, total_sales),
+            "portfolios": portfolios[:MAX_PORTFOLIOS_PER_DAY],
+            "top_campaigns": campaigns[:MAX_CAMPAIGNS_PER_DAY],
+        }
+    return out
+
+
+def merge_daily_history(
+    existing_days: Dict[str, Dict[str, Any]],
+    new_days: Dict[str, Dict[str, Any]],
+    max_days: int = MAX_SNAPSHOT_HISTORY_DAYS,
+) -> Dict[str, Dict[str, Any]]:
+    """Merge new snapshot entries into history and retain the newest max_days."""
+    merged: Dict[str, Dict[str, Any]] = {
+        str(k): dict(v) for k, v in (existing_days or {}).items() if isinstance(v, dict)
+    }
+    for d_str, entry in (new_days or {}).items():
+        if isinstance(entry, dict):
+            merged[str(d_str)] = dict(entry)
+    keys = sorted(merged.keys())
+    if len(keys) > max_days:
+        keys = keys[-max_days:]
+    return {k: merged[k] for k in keys}
+
+
+def load_ads_daily_history(
+    config: Dict[str, str],
+    opener: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Load compact daily Ads performance history from Supabase Storage."""
+    url, key = _supabase_creds(config)
+    if not url or not key:
+        return {}
+    try:
+        endpoint = f"{url}/storage/v1/object/{SUPABASE_STORAGE_BUCKET}/{SUPABASE_DAILY_HISTORY_OBJECT}"
+        _, data = http_request_json(
+            "GET",
+            endpoint,
+            headers=_supabase_headers(key),
+            accepted_statuses=(200,),
+            max_retries=2,
+            opener=opener,
+        )
+        if isinstance(data, dict) and isinstance(data.get("days"), dict):
+            return {
+                str(k): v for k, v in data["days"].items() if isinstance(v, dict)
+            }
+    except AdsApiError:
+        pass
+    return {}
+
+
+def save_ads_daily_history(
+    config: Dict[str, str],
+    days: Dict[str, Dict[str, Any]],
+    today_ist: str,
+    updated_at_iso: str,
+    opener: Optional[Callable[..., Any]] = None,
+) -> bool:
+    """Persist daily history + legacy today-only snapshot to Supabase Storage."""
+    url, key = _supabase_creds(config)
+    if not url or not key:
+        return False
+    saved_ok = True
+    try:
+        hist_url = f"{url}/storage/v1/object/{SUPABASE_STORAGE_BUCKET}/{SUPABASE_DAILY_HISTORY_OBJECT}"
+        headers = _supabase_headers(key)
+        headers["x-upsert"] = "true"
+        payload = {"updated_at": updated_at_iso, "days": days}
+        http_request_json(
+            "POST",
+            hist_url,
+            headers=headers,
+            body_bytes=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            accepted_statuses=(200, 201),
+            max_retries=2,
+            opener=opener,
+        )
+    except AdsApiError as exc:
+        print(f"[WARN] Could not save {SUPABASE_DAILY_HISTORY_OBJECT}: {exc}", file=sys.stderr)
+        saved_ok = False
+
+    today_entry = days.get(today_ist)
+    if isinstance(today_entry, dict):
+        try:
+            snap_url = f"{url}/storage/v1/object/{SUPABASE_STORAGE_BUCKET}/{SUPABASE_DAILY_SNAPSHOT_OBJECT}"
+            headers = _supabase_headers(key)
+            headers["x-upsert"] = "true"
+            http_request_json(
+                "POST",
+                snap_url,
+                headers=headers,
+                body_bytes=json.dumps(today_entry, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                accepted_statuses=(200, 201),
+                max_retries=2,
+                opener=opener,
+            )
+        except AdsApiError as exc:
+            print(f"[WARN] Could not save {SUPABASE_DAILY_SNAPSHOT_OBJECT}: {exc}", file=sys.stderr)
+            saved_ok = False
+    return saved_ok
+
+
+def fetch_sp_daily_report(
+    config: Dict[str, str],
+    access_token: str,
+    profile_id: str,
+    start_date: str,
+    end_date: str,
+    *,
+    opener: Optional[Callable[..., Any]] = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    max_poll_attempts: int = 18,
+    poll_interval_s: float = 5.0,
+) -> List[Dict[str, Any]]:
+    """Request, poll, and download a daily SP campaign report (Reporting v3)."""
+    api_host = config["api_host"].rstrip("/")
+    req_url = f"{api_host}/reporting/reports"
+    headers = build_ads_headers(
+        config,
+        access_token,
+        profile_id=profile_id,
+        content_type=ADS_REPORT_MEDIA_TYPE,
+        accept=ADS_REPORT_MEDIA_TYPE,
+    )
+    body = {
+        "name": f"ehk_sp_daily_{start_date}_{end_date}",
+        "startDate": start_date,
+        "endDate": end_date,
+        "configuration": {
+            "adProduct": "SPONSORED_PRODUCTS",
+            "groupBy": ["campaign"],
+            "columns": ["date", "campaignId", "campaignName", "portfolioId", "cost", "sales14d"],
+            "reportTypeId": "spCampaigns",
+            "timeUnit": "DAILY",
+            "format": "GZIP_JSON",
+        },
+    }
+    report_id = ""
+    try:
+        _, created = http_request_json(
+            "POST",
+            req_url,
+            headers=headers,
+            body_bytes=json.dumps(body).encode("utf-8"),
+            accepted_statuses=(200, 201, 202),
+            max_retries=2,
+            opener=opener,
+        )
+        report_id = str((created or {}).get("reportId") or "").strip()
+    except AdsApiError as exc:
+        if getattr(exc, "status_code", None) == 425:
+            m = re.search(r"duplicate of\s*:\s*([A-Za-z0-9-]+)", str(exc), re.I)
+            if m:
+                report_id = m.group(1)
+            else:
+                raise
+        else:
+            raise
+
+    if not report_id:
+        raise AdsApiError(f"Reporting v3 did not return reportId for profile {profile_id}")
+
+    status_url = f"{api_host}/reporting/reports/{urllib.parse.quote(report_id, safe='')}"
+    poll_headers = build_ads_headers(
+        config,
+        access_token,
+        profile_id=profile_id,
+        accept=ADS_REPORT_MEDIA_TYPE,
+    )
+    download_url = ""
+    for attempt in range(max_poll_attempts):
+        _, status_data = http_request_json(
+            "GET",
+            status_url,
+            headers=poll_headers,
+            accepted_statuses=(200,),
+            max_retries=2,
+            opener=opener,
+        )
+        status = str((status_data or {}).get("status") or "").upper()
+        if status == "COMPLETED":
+            download_url = str((status_data or {}).get("url") or "").strip()
+            break
+        if status == "FAILURE":
+            raise AdsApiError(f"Reporting v3 report {report_id} failed: {status_data.get('failureReason')}")
+        if attempt + 1 < max_poll_attempts:
+            sleep_fn(poll_interval_s)
+
+    if not download_url:
+        raise AdsApiError(f"Reporting v3 report {report_id} timed out waiting for COMPLETED")
+
+    open_fn = opener or urllib.request.urlopen
+    dl_req = urllib.request.Request(url=download_url, method="GET")
+    with open_fn(dl_req, timeout=45) as resp:
+        raw_bytes = resp.read()
+    try:
+        raw_text = gzip.decompress(raw_bytes).decode("utf-8", errors="replace")
+    except OSError:
+        raw_text = raw_bytes.decode("utf-8", errors="replace")
+    parsed = json.loads(raw_text) if raw_text.strip() else []
+    return parsed if isinstance(parsed, list) else []
+
+
+def sync_ads_performance_snapshots(
+    config: Dict[str, str],
+    access_token: str,
+    profiles: List[Tuple[str, str]],
+    portfolio_names_by_profile: Dict[str, Dict[str, str]],
+    current_ist: datetime,
+    *,
+    lookback_days: int = DEFAULT_SNAPSHOT_LOOKBACK_DAYS,
+    opener: Optional[Callable[..., Any]] = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> Dict[str, Any]:
+    """Smart daily snapshot sync: today on every run, older days finalized once/day."""
+    today_ist = now_ist(current_ist).strftime("%Y-%m-%d")
+    updated_at_iso = now_ist(current_ist).isoformat(timespec="seconds")
+    existing_days = load_ads_daily_history(config, opener=opener)
+    sync_dates = plan_snapshot_sync_dates(existing_days, today_ist, lookback_days=lookback_days)
+    if not sync_dates:
+        return {"syncedDates": [], "saved": False}
+
+    sync_set = set(sync_dates)
+    start_date, end_date = sync_dates[0], sync_dates[-1]
+    combined_rows: List[Dict[str, Any]] = []
+    combined_portfolios: Dict[str, str] = {}
+    fetch_ok = True
+
+    for label, profile_id in profiles:
+        p_map = portfolio_names_by_profile.get(profile_id) or {}
+        combined_portfolios.update(p_map)
+        try:
+            rows = fetch_sp_daily_report(
+                config,
+                access_token,
+                profile_id,
+                start_date,
+                end_date,
+                opener=opener,
+                sleep_fn=sleep_fn,
+            )
+            for r in rows:
+                if isinstance(r, dict) and str(r.get("date") or "").strip() in sync_set:
+                    combined_rows.append(r)
+        except AdsApiError as exc:
+            fetch_ok = False
+            print(f"[WARN] Could not fetch SP daily report for {label} ({profile_id}): {exc}", file=sys.stderr)
+
+    new_days = aggregate_daily_report_rows(
+        combined_rows,
+        combined_portfolios,
+        today_ist=today_ist,
+        updated_at_iso=updated_at_iso,
+    )
+    if fetch_ok:
+        for d_str in sync_dates:
+            if d_str not in new_days:
+                new_days[d_str] = {
+                    "date_ist": d_str,
+                    "updated_at": updated_at_iso,
+                    "finalized": d_str < today_ist,
+                    "total_spend": 0.0,
+                    "total_sales": 0.0,
+                    "acos": 0.0,
+                    "portfolios": [],
+                    "top_campaigns": [],
+                }
+    elif not new_days:
+        return {"syncedDates": sync_dates, "saved": False, "fetchOk": False}
+
+    merged_days = merge_daily_history(existing_days, new_days)
+    saved = save_ads_daily_history(config, merged_days, today_ist, updated_at_iso, opener=opener)
+    return {"syncedDates": sync_dates, "saved": saved, "fetchOk": fetch_ok, "updatedDays": sorted(new_days.keys())}
 
 
 # ---------------------------------------------------------------------------
@@ -1033,6 +1422,7 @@ def run_bot(
     seller_reset_budget: Decimal = RESET_BUDGET_INR,
     vendor_reset_budget: Decimal = RESET_BUDGET_INR,
     record_log: bool = False,
+    sync_snapshots: Optional[bool] = None,
     state_file: str = DEFAULT_STATE_FILE,
     audit_file: str = DEFAULT_AUDIT_FILE,
     now: Optional[datetime] = None,
@@ -1053,9 +1443,16 @@ def run_bot(
 
     audit_entries: List[Dict[str, Any]] = []
     profile_summaries: List[Dict[str, Any]] = []
+    portfolio_names_by_profile: Dict[str, Dict[str, str]] = {}
     has_errors = False
     state_dirty = False
     should_log_supabase = bool(apply_changes or record_log)
+    sb_url, sb_key = _supabase_creds(config)
+    should_sync_snapshots = (
+        bool(sync_snapshots)
+        if sync_snapshots is not None
+        else bool(should_log_supabase and sb_url and sb_key)
+    )
 
     for label, profile_id in profiles:
         summary: Dict[str, Any] = {
@@ -1106,6 +1503,11 @@ def run_bot(
                 elif ad_type == "portfolios":
                     raw_items = list_portfolios(config, access_token, profile_id, opener=opener)
                     norm = [normalize_portfolio(r) for r in raw_items]
+                    portfolio_names_by_profile[profile_id] = {
+                        str(p.get("portfolioId") or ""): str(p.get("name") or "")
+                        for p in norm
+                        if p.get("portfolioId")
+                    }
                 else:
                     continue
                 scanned_by_type[ad_type] = norm
@@ -1267,6 +1669,20 @@ def run_bot(
         save_state_with_supabase(config, state_file, state, opener=opener)
     append_audit_entries(audit_file, audit_entries)
 
+    snapshot_sync: Optional[Dict[str, Any]] = None
+    if should_sync_snapshots:
+        try:
+            snapshot_sync = sync_ads_performance_snapshots(
+                config,
+                access_token,
+                profiles,
+                portfolio_names_by_profile,
+                current_ist,
+                opener=opener,
+            )
+        except Exception as exc:
+            print(f"[WARN] Ads snapshot sync skipped due to error: {exc}", file=sys.stderr)
+
     return {
         "timestampIst": current_ist.isoformat(),
         "mode": mode,
@@ -1275,6 +1691,7 @@ def run_bot(
         "profiles": profile_summaries,
         "entries": audit_entries,
         "hasErrors": has_errors,
+        "snapshotSync": snapshot_sync,
     }
 
 

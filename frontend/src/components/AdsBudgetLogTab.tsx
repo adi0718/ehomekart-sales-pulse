@@ -13,6 +13,7 @@ import {
   KeyRound,
   Play,
   Briefcase,
+  Calendar,
 } from 'lucide-react';
 import type { AdsBudgetLog } from '../types';
 import { LiveRunnerBanner, type ActiveTriggerHint } from './LiveRunnerBanner';
@@ -28,6 +29,8 @@ interface AdsPerfRow {
 
 interface AdsDailySnapshot {
   date_ist?: string;
+  start_date?: string;
+  end_date?: string;
   updated_at?: string;
   total_spend?: number;
   total_sales?: number;
@@ -35,6 +38,17 @@ interface AdsDailySnapshot {
   portfolios?: AdsPerfRow[];
   top_campaigns?: AdsPerfRow[];
 }
+
+interface AdsDaySummary {
+  date_ist: string;
+  total_spend: number;
+  total_sales: number;
+  acos: number;
+  finalized?: boolean;
+  updated_at?: string;
+}
+
+type PerfPreset = 'today' | 'last3' | 'last7' | 'this_month' | 'last_month' | 'this_year' | 'custom';
 
 interface AdsBudgetLogTabProps {
   logs: AdsBudgetLog[];
@@ -80,6 +94,30 @@ function formatHm12(hhmm: string): string {
   return `${h12}:${String(mRaw).padStart(2, '0')} ${suffix}`;
 }
 
+function addDaysIst(dateStr: string, deltaDays: number): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+}
+
+function getPresetRange(preset: PerfPreset, todayIst: string, customDate: string): { start: string; end: string } {
+  const [yStr, mStr] = todayIst.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr); // 1-12
+  if (preset === 'today') return { start: todayIst, end: todayIst };
+  if (preset === 'last3') return { start: addDaysIst(todayIst, -2), end: todayIst };
+  if (preset === 'last7') return { start: addDaysIst(todayIst, -6), end: todayIst };
+  if (preset === 'this_month') return { start: `${yStr}-${mStr}-01`, end: todayIst };
+  if (preset === 'last_month') {
+    const prevStart = new Date(Date.UTC(year, month - 2, 1));
+    const prevEnd = new Date(Date.UTC(year, month - 1, 0));
+    return { start: prevStart.toISOString().slice(0, 10), end: prevEnd.toISOString().slice(0, 10) };
+  }
+  if (preset === 'this_year') return { start: `${yStr}-01-01`, end: todayIst };
+  const target = customDate || todayIst;
+  return { start: target, end: target };
+}
+
 function formatIstDateShort(dateStr: string): string {
   if (!dateStr) return '';
   const parts = dateStr.split('-');
@@ -103,6 +141,10 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const [overrideMsg, setOverrideMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [activeTrigger, setActiveTrigger] = useState<ActiveTriggerHint | null>(null);
   const [dailySnap, setDailySnap] = useState<AdsDailySnapshot | null>(null);
+  const [dailyRows, setDailyRows] = useState<AdsDaySummary[]>([]);
+  const [perfPreset, setPerfPreset] = useState<PerfPreset>('today');
+  const [customPerfDate, setCustomPerfDate] = useState<string>(() => getIstDateStr(new Date()));
+  const [perfLoading, setPerfLoading] = useState<boolean>(false);
   const [portSort, setPortSort] = useState<{ key: 'name' | 'spend' | 'sales' | 'acos'; dir: 'asc' | 'desc' }>({ key: 'sales', dir: 'desc' });
   const [campSort, setCampSort] = useState<{ key: 'name' | 'spend' | 'sales' | 'acos'; dir: 'asc' | 'desc' }>({ key: 'sales', dir: 'desc' });
   const toggleSort = (
@@ -124,28 +166,46 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
   const arrowFor = (cfg: { key: string; dir: 'asc' | 'desc' }, key: string) =>
     cfg.key === key ? (cfg.dir === 'asc' ? ' ▲' : ' ▼') : '';
 
+  const perfTodayIst = getIstDateStr(new Date());
+  const perfRange = useMemo(
+    () => getPresetRange(perfPreset, perfTodayIst, customPerfDate),
+    [perfPreset, perfTodayIst, customPerfDate]
+  );
+
   useEffect(() => {
     if (isDemoMode || !session?.access_token) return;
     let cancelled = false;
+    setPerfLoading(true);
     fetch('/api/order-actions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${session.access_token}`,
       },
-      body: JSON.stringify({ action: 'get_ads_snapshot' }),
+      body: JSON.stringify({
+        action: 'get_ads_snapshot',
+        start_date: perfRange.start,
+        end_date: perfRange.end,
+      }),
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!cancelled && data?.snapshot && typeof data.snapshot === 'object') {
+        if (cancelled) return;
+        if (data?.snapshot && typeof data.snapshot === 'object') {
           setDailySnap(data.snapshot as AdsDailySnapshot);
+        } else {
+          setDailySnap(null);
         }
+        setDailyRows(Array.isArray(data?.days) ? (data.days as AdsDaySummary[]) : []);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setPerfLoading(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [isDemoMode, session?.access_token, logs.length]);
+  }, [isDemoMode, session?.access_token, perfRange.start, perfRange.end, perfPreset === 'today' ? logs.length : 0]);
   const [adsCfg, setAdsCfg] = useState<AdsBotConfig>({
     reset_budget: 100,
     reset_window_start: '00:00',
@@ -604,16 +664,60 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
           </p>
         </div>
 
-        {/* Today's Ad Performance: Spend / Sales / ACOS + Portfolio + Top 5 Campaigns */}
+        {/* Ad Performance: Date-range selector + KPIs + Date-wise + Portfolio + Top Campaigns */}
         <div className="col-span-full bg-card rounded-xl border border-line p-3.5 shadow-2xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-bold text-fg flex items-center gap-1.5">
               <TrendingUp className="w-3.5 h-3.5 text-success" />
-              Today&apos;s Ad Performance
+              Ad Performance
+              <span className="text-[10.5px] font-normal font-mono-num text-fg-muted ml-1">
+                {perfRange.start === perfRange.end
+                  ? perfRange.start
+                  : `${perfRange.start} → ${perfRange.end}`}
+                {perfLoading ? ' · Loading…' : ''}
+              </span>
             </div>
-            <span className="text-[10.5px] font-mono-num text-fg-muted">
-              {dailySnap?.date_ist ? `${dailySnap.date_ist}` : 'Waiting for next Ads Bot snapshot'}
-            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: 'today', label: 'Today' },
+                  { id: 'last3', label: 'Last 3d' },
+                  { id: 'last7', label: 'Last 7d' },
+                  { id: 'this_month', label: 'This Month' },
+                  { id: 'last_month', label: 'Last Month' },
+                  { id: 'this_year', label: 'This Year' },
+                ] as { id: PerfPreset; label: string }[]
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPerfPreset(p.id)}
+                  className={`px-2 py-0.5 rounded-md border text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                    perfPreset === p.id
+                      ? 'bg-accent-soft border-accent/40 text-accent-text'
+                      : 'bg-subtle border-line text-fg-2 hover:text-fg'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+              <label className="inline-flex items-center gap-1 ml-1 text-[10.5px] text-fg-muted">
+                <Calendar className="w-3 h-3" />
+                <input
+                  type="date"
+                  value={perfPreset === 'custom' ? customPerfDate : perfRange.end}
+                  max={todayIst}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setCustomPerfDate(e.target.value);
+                      setPerfPreset('custom');
+                    }
+                  }}
+                  aria-label="Select specific Ad Performance date"
+                  className="px-1.5 py-0.5 rounded-md border border-line bg-subtle text-fg text-[10.5px] font-mono-num"
+                />
+              </label>
+            </div>
           </div>
 
           <div className="grid grid-cols-3 gap-2">
@@ -637,15 +741,84 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            {/* Date-wise Performance Table */}
+            <div className="rounded-lg border border-line overflow-hidden">
+              <div className="px-2.5 py-1.5 bg-subtle text-[11px] font-bold text-fg-2 flex items-center justify-between gap-1.5">
+                <span className="flex items-center gap-1.5">
+                  <Calendar className="w-3 h-3" />
+                  Date-wise Performance
+                </span>
+                <span className="text-[10px] font-normal font-mono-num text-fg-muted">
+                  {dailyRows.length} day{dailyRows.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="overflow-x-auto max-h-60 overflow-y-auto">
+                <table className="w-full text-[11px]">
+                  <thead className="text-fg-muted border-b border-line sticky top-0 bg-card">
+                    <tr>
+                      <th className="text-left px-2.5 py-1 font-semibold">Date</th>
+                      <th className="text-right px-2 py-1 font-semibold">Spend</th>
+                      <th className="text-right px-2 py-1 font-semibold">Sales</th>
+                      <th className="text-right px-2.5 py-1 font-semibold">ACOS</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {dailyRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-2.5 py-3 text-center text-fg-muted">
+                          No snapshot for selected range
+                        </td>
+                      </tr>
+                    ) : (
+                      dailyRows.map((row) => (
+                        <tr
+                          key={row.date_ist}
+                          onClick={() => {
+                            setCustomPerfDate(row.date_ist);
+                            setPerfPreset('custom');
+                          }}
+                          className="border-t border-line/60 hover:bg-subtle/60 cursor-pointer"
+                          title={`Click to view ${row.date_ist}`}
+                        >
+                          <td className="px-2.5 py-1 font-medium text-fg font-mono-num whitespace-nowrap">
+                            {row.date_ist}
+                          </td>
+                          <td className="px-2 py-1 text-right font-mono-num">₹{Math.round(row.total_spend || 0).toLocaleString('en-IN')}</td>
+                          <td className="px-2 py-1 text-right font-mono-num">₹{Math.round(row.total_sales || 0).toLocaleString('en-IN')}</td>
+                          <td className="px-2.5 py-1 text-right font-mono-num">{row.total_sales > 0 ? `${Number(row.acos || 0).toFixed(1)}%` : '—'}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                  {dailyRows.length > 0 && (
+                    <tfoot className="border-t-2 border-line bg-subtle/70 font-bold text-fg">
+                      <tr>
+                        <td className="px-2.5 py-1">Total</td>
+                        <td className="px-2 py-1 text-right font-mono-num">
+                          ₹{Math.round(dailySnap?.total_spend || 0).toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-2 py-1 text-right font-mono-num">
+                          ₹{Math.round(dailySnap?.total_sales || 0).toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-2.5 py-1 text-right font-mono-num">
+                          {dailySnap?.total_sales ? `${Number(dailySnap.acos || 0).toFixed(1)}%` : '—'}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+            </div>
+
             <div className="rounded-lg border border-line overflow-hidden">
               <div className="px-2.5 py-1.5 bg-subtle text-[11px] font-bold text-fg-2 flex items-center gap-1.5">
                 <Briefcase className="w-3 h-3" />
                 Portfolio Performance
               </div>
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto max-h-60 overflow-y-auto">
                 <table className="w-full text-[11px]">
-                  <thead className="text-fg-muted border-b border-line">
+                  <thead className="text-fg-muted border-b border-line sticky top-0 bg-card">
                     <tr>
                       <th onClick={() => toggleSort(setPortSort, 'name')} className="text-left px-2.5 py-1 font-semibold cursor-pointer select-none hover:text-fg">Portfolio{arrowFor(portSort, 'name')}</th>
                       <th onClick={() => toggleSort(setPortSort, 'spend')} className="text-right px-2 py-1 font-semibold cursor-pointer select-none hover:text-fg">Spend{arrowFor(portSort, 'spend')}</th>
@@ -678,11 +851,11 @@ export const AdsBudgetLogTab: React.FC<AdsBudgetLogTabProps> = ({
             <div className="rounded-lg border border-line overflow-hidden">
               <div className="px-2.5 py-1.5 bg-subtle text-[11px] font-bold text-fg-2 flex items-center gap-1.5">
                 <Zap className="w-3 h-3" />
-                Top 5 Campaigns of the Day
+                Top 5 Campaigns
               </div>
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto max-h-60 overflow-y-auto">
                 <table className="w-full text-[11px]">
-                  <thead className="text-fg-muted border-b border-line">
+                  <thead className="text-fg-muted border-b border-line sticky top-0 bg-card">
                     <tr>
                       <th onClick={() => toggleSort(setCampSort, 'name')} className="text-left px-2.5 py-1 font-semibold cursor-pointer select-none hover:text-fg">Campaign{arrowFor(campSort, 'name')}</th>
                       <th onClick={() => toggleSort(setCampSort, 'spend')} className="text-right px-2 py-1 font-semibold cursor-pointer select-none hover:text-fg">Spend{arrowFor(campSort, 'spend')}</th>

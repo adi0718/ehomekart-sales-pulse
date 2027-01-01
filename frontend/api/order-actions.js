@@ -1513,18 +1513,122 @@ export default async function handler(req, res) {
   }
 
   if (action === 'get_ads_snapshot') {
+    const isIsoDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    const startDate = isIsoDate(body.start_date) ? body.start_date : null;
+    const endDate = isIsoDate(body.end_date) ? body.end_date : null;
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const computeAcos = (spend, sales) => (sales > 0 ? round2((spend / sales) * 100) : 0);
+    const storageHeaders = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
+
     try {
-      const snapResp = await fetch(
-        `${supabaseUrl}/storage/v1/object/bot-sessions/ads_daily_snapshot.json`,
-        { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` }, cache: 'no-store' }
+      let daysMap = {};
+      const histResp = await fetch(
+        `${supabaseUrl}/storage/v1/object/bot-sessions/ads_daily_history.json`,
+        { headers: storageHeaders, cache: 'no-store' }
       );
-      if (!snapResp.ok) {
-        return res.status(200).json({ ok: true, snapshot: null });
+      if (histResp.ok) {
+        const hist = await histResp.json();
+        if (hist && typeof hist.days === 'object' && hist.days !== null) {
+          daysMap = hist.days;
+        }
       }
-      const snapshot = await snapResp.json();
-      return res.status(200).json({ ok: true, snapshot });
+      if (Object.keys(daysMap).length === 0) {
+        const snapResp = await fetch(
+          `${supabaseUrl}/storage/v1/object/bot-sessions/ads_daily_snapshot.json`,
+          { headers: storageHeaders, cache: 'no-store' }
+        );
+        if (snapResp.ok) {
+          const single = await snapResp.json();
+          if (single && typeof single === 'object') {
+            const dKey = isIsoDate(single.date_ist) ? single.date_ist : null;
+            if (dKey) {
+              daysMap = { [dKey]: single };
+            } else {
+              return res.status(200).json({ ok: true, snapshot: single, days: [], available_range: null });
+            }
+          }
+        }
+      }
+
+      const allKeys = Object.keys(daysMap).filter(isIsoDate).sort();
+      if (allKeys.length === 0) {
+        return res.status(200).json({ ok: true, snapshot: null, days: [], available_range: null });
+      }
+      const availableRange = { min_date: allKeys[0], max_date: allKeys[allKeys.length - 1] };
+
+      const filteredKeys = allKeys
+        .filter((d) => (!startDate || d >= startDate) && (!endDate || d <= endDate))
+        .sort()
+        .reverse(); // newest first
+
+      let totalSpend = 0;
+      let totalSales = 0;
+      let latestUpdatedAt = '';
+      const portMap = new Map();
+      const campMap = new Map();
+      const days = [];
+
+      for (const d of filteredKeys) {
+        const entry = daysMap[d] || {};
+        const dSpend = Number(entry.total_spend || 0);
+        const dSales = Number(entry.total_sales || 0);
+        totalSpend += dSpend;
+        totalSales += dSales;
+        if (entry.updated_at && (!latestUpdatedAt || entry.updated_at > latestUpdatedAt)) {
+          latestUpdatedAt = String(entry.updated_at);
+        }
+        days.push({
+          date_ist: d,
+          total_spend: round2(dSpend),
+          total_sales: round2(dSales),
+          acos: computeAcos(dSpend, dSales),
+          finalized: Boolean(entry.finalized),
+          updated_at: entry.updated_at || '',
+        });
+        for (const p of Array.isArray(entry.portfolios) ? entry.portfolios : []) {
+          const nm = String(p?.name || '').trim();
+          if (!nm) continue;
+          const prev = portMap.get(nm) || { spend: 0, sales: 0 };
+          prev.spend += Number(p?.spend || 0);
+          prev.sales += Number(p?.sales || 0);
+          portMap.set(nm, prev);
+        }
+        for (const c of Array.isArray(entry.top_campaigns) ? entry.top_campaigns : []) {
+          const nm = String(c?.name || '').trim();
+          if (!nm) continue;
+          const prev = campMap.get(nm) || { spend: 0, sales: 0 };
+          prev.spend += Number(c?.spend || 0);
+          prev.sales += Number(c?.sales || 0);
+          campMap.set(nm, prev);
+        }
+      }
+
+      const toSortedRows = (map, limit) =>
+        Array.from(map.entries())
+          .map(([name, v]) => ({
+            name,
+            spend: round2(v.spend),
+            sales: round2(v.sales),
+            acos: computeAcos(v.spend, v.sales),
+          }))
+          .sort((a, b) => (b.sales - a.sales) || (b.spend - a.spend))
+          .slice(0, limit);
+
+      const snapshot = {
+        date_ist: filteredKeys[0] || endDate || startDate || '',
+        start_date: startDate || (filteredKeys[filteredKeys.length - 1] ?? ''),
+        end_date: endDate || (filteredKeys[0] ?? ''),
+        updated_at: latestUpdatedAt,
+        total_spend: round2(totalSpend),
+        total_sales: round2(totalSales),
+        acos: computeAcos(totalSpend, totalSales),
+        portfolios: toSortedRows(portMap, 25),
+        top_campaigns: toSortedRows(campMap, 10),
+      };
+
+      return res.status(200).json({ ok: true, snapshot, days, available_range: availableRange });
     } catch {
-      return res.status(200).json({ ok: true, snapshot: null });
+      return res.status(200).json({ ok: true, snapshot: null, days: [], available_range: null });
     }
   }
 
