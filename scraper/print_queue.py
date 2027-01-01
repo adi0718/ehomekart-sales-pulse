@@ -2877,6 +2877,9 @@ def execute_print_queue_action(params: dict[str, Any]) -> dict[str, Any]:
             return hits
 
         matched_files = _scan_printed(use_ch_filter=True)
+        # Fallback when Reprint Picker passes a stale/default channel (e.g. "DF" for a Flex P-picklist).
+        if not matched_files and channel_filter and channel_filter != "ALL":
+            matched_files = _scan_printed(use_ch_filter=False)
 
         if not matched_files:
             return {"ok": False, "action": "reprint_batches", "error": "No matching printed PDFs found", "batches": sorted(norm_batch_ids), "printed": []}
